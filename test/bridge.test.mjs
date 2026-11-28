@@ -518,15 +518,64 @@ test("压缩后首个请求补足缺块，投影随分支、再次压缩和恢�
   assert.deepEqual(rebuilt.at(-1), first.at(-1));
 });
 
-test("Pi 1.7.0 Responses 离线重放多次请求的前缀与工具声明", async (t) => {
+function installedPiPackage() {
   const pi = findExecutable("pi");
-  if (!pi || spawnSync(pi, ["--version"], { encoding: "utf8" }).stdout?.trim() !== "1.7.0") {
-    return t.skip("需要本机 Pi 1.7.0 的 Responses 转换器");
-  }
+  if (!pi || spawnSync(pi, ["--version"], { encoding: "utf8" }).stdout?.trim() !== "1.7.0") return;
   const launcher = realpathSync(pi);
   const release = join(dirname(launcher), "../install/releases/1.7.0");
-  const anchor = pathToFileURL(existsSync(release) ? join(release, "index.js") : launcher);
-  const agent = findPackageJSON("@earendil-works/pi-coding-agent", anchor);
+  return findPackageJSON("@earendil-works/pi-coding-agent", pathToFileURL(existsSync(release) ? join(release, "index.js") : launcher));
+}
+
+test("Pi 1.7.0 离线工具批次先返回全部结果，随后在下一次请求前消费 steer", async (t) => {
+  const pkg = installedPiPackage();
+  if (!pkg) return t.skip("需要本机 Pi 1.7.0 的消息队列");
+  const core = findPackageJSON("@earendil-works/pi-agent-core", pathToFileURL(pkg));
+  const { Agent } = await import(pathToFileURL(join(dirname(core), "dist/agent.js")));
+  const { AgentSession } = await import(pathToFileURL(join(dirname(pkg), "dist/core/agent-session.js")));
+  const dir = project(t);
+  const queued = Promise.withResolvers();
+  const bridge = await loadBridge(t, dir, { onMessage(message, options) {
+    AgentSession.prototype.sendCustomMessage.call({ agent, isStreaming: agent.state.isStreaming,
+      _startRun: ({ message }) => agent.prompt(message),
+    }, message, options).then(queued.resolve, queued.reject);
+  } });
+  const shim = join(emptyDir(t), "knit");
+  writeFileSync(shim, "#!/bin/sh\necho finished\n", { mode: 0o755 });
+  process.env.PATH = `${dirname(shim)}:${process.env.PATH}`;
+  const calls = ["one", "two"].map((id) => ({ type: "toolCall", id, name: "work", arguments: {} }));
+  const agent = new Agent({
+    initialState: { tools: [{ name: "work", description: "本地工作", parameters: { type: "object", properties: {} }, async execute(id) {
+      if (id === "one") {
+        await bridge.tool("knit_run", { action: "start", taskId: "fixture" });
+        await queued.promise;
+        await bridge.fire("session_compact", { reason: "threshold" });
+      }
+      return { content: [{ type: "text", text: id }] };
+    } }] },
+    toolExecution: "sequential",
+    streamFn: (_model, context) => {
+      const content = context.messages.some((msg) => msg.role === "assistant") ? [] : calls;
+      const message = { role: "assistant", content, stopReason: content.length ? "toolUse" : "stop", timestamp: 0 };
+      return { async *[Symbol.asyncIterator]() { yield { type: "done", message }; }, result: async () => message };
+    },
+  });
+  agent.subscribe((event) => event.type === "message_end" && bridge.fire("message_end", event));
+  await agent.prompt("执行两项工作");
+  assert.deepEqual(agent.state.messages.filter((m) => ["assistant", "toolResult", "custom"].includes(m.role))
+    .map((m) => m.toolCallId ?? m.customType ?? m.stopReason), ["toolUse", "one", "two", "knit.run-ended", "stop"]);
+  await bridge.fire("agent_settled", { aborted: true });
+  await bridge.fire("session_compact", { reason: "manual" });
+  assert.equal(bridge.messages.length, 1);
+  const idleTurn = Promise.withResolvers();
+  agent.subscribe((event) => { if (event.type === "agent_end") idleTurn.resolve(); });
+  await bridge.tool("knit_run", { action: "start", taskId: "next" });
+  await idleTurn.promise;
+  assert.deepEqual(agent.state.messages.slice(-2).map((m) => m.customType ?? m.stopReason), ["knit.run-ended", "stop"]);
+});
+
+test("Pi 1.7.0 Responses 离线重放多次请求的前缀与工具声明", async (t) => {
+  const agent = installedPiPackage();
+  if (!agent) return t.skip("需要本机 Pi 1.7.0 的 Responses 转换器");
   assert.equal(JSON.parse(readFileSync(agent)).version, "1.7.0");
   const ai = findPackageJSON("@earendil-works/pi-ai", pathToFileURL(agent));
   const { prepareResponsesPrompt } = await import(pathToFileURL(join(dirname(ai), "dist/api/openai-responses-shared.js")));

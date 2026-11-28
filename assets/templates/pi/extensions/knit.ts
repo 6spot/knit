@@ -1,11 +1,11 @@
 /**
  * Knit 的 Pi 桥接。由 knit init 生成，knit init --force 会把它恢复成模板。
  *
- * 只做转交：工具的每个动作对应一条 knit 命令，工具的结果就是命令的输出。
+ * 每个工具动作对应一条 knit 命令，成功派发后附上本会话的等待提示。
  * 只 import Node 自带的模块，只用去掉之后不影响运行的类型写法：Pi 去掉类型之后直接运行这个文件。
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,6 +15,11 @@ interface ToolResult {
   content: { type: "text"; text: string }[];
   details: undefined;
   isError?: true;
+}
+
+interface ToolResultContent {
+  content: { type: string; text?: string }[];
+  structuredContent?: unknown;
 }
 
 interface Pi {
@@ -30,13 +35,14 @@ interface Pi {
   on(event: "before_agent_start", handler: (event: TurnStart, ctx: Context) => Promise<{ message: ContextMessage } | undefined>): void;
   on(event: "turn_end", handler: (event: { toolResults: unknown[]; entries: unknown[]; context?: { contextMessages: VisibleMessage[] } }, ctx: Context) => Promise<{ entries: unknown[] } | undefined>): void;
   on(event: "context_with_system", handler: (event: { messages: VisibleMessage[] }, ctx: Context) => Promise<{ messages: VisibleMessage[] } | undefined>): void;
-  on(event: "tool_call", handler: (event: { toolName: string; input: Record<string, unknown> }, ctx: Context) => Promise<{ block: true; reason: string } | undefined>): void;
+  on(event: "tool_call", handler: (event: { toolName: string; toolCallId: string; input: Record<string, unknown> }, ctx: Context) => Promise<{ block: true; reason: string } | undefined>): void;
+  on(event: "tool_result", handler: (event: ToolResultContent & { toolName: string; toolCallId: string; isError: boolean }) => ToolResultContent | undefined): void;
+  on(event: "tool_execution_end", handler: (event: { toolCallId: string }) => void): void;
+  on(event: "message_end", handler: (event: { message: VisibleMessage }) => void): void;
+  on(event: "agent_settled", handler: (event: { aborted: boolean }, ctx: Context) => void): void;
+  on(event: "session_compact", handler: (event: { reason: "manual" | "threshold" | "overflow" }, ctx: Context) => void): void;
   on(event: "session_shutdown", handler: () => Promise<void>): void;
-  /** 这条消息进模型的上下文。followUp：智能体正在做事时等它这一轮做完再送到；triggerTurn：空闲时立即触发一轮。 */
-  sendMessage(
-    message: { customType: string; content: string; display: boolean },
-    options: { deliverAs: "followUp"; triggerTurn: boolean },
-  ): void;
+  sendMessage(message: RunNotice, options: { deliverAs: "steer"; triggerTurn: true }): void;
 }
 
 /** `sections` 是按名字存的几段系统提示，可以直接改；内容没变的段 Pi 不会重发。 */
@@ -85,6 +91,27 @@ interface ContextMessage {
   content: string;
   details: { version: 1; digests: Digests };
 }
+
+interface RunNotice {
+  customType: "knit.run-ended";
+  details: { taskId: string; notificationId: string };
+  content: string;
+  display: true;
+}
+
+interface PendingNotice {
+  message: RunNotice;
+  retried: boolean;
+}
+
+interface ShellRunAction {
+  action: "start" | "cancel";
+  taskId: string;
+  needsReceipt?: true;
+}
+
+const waitingHint = "执行者在后台运行。无其他工作时直接结束当前轮，等待自动通知，无需反复调用限时 wait 或 status。";
+const steer = { deliverAs: "steer", triggerTurn: true } as const;
 
 interface CommandResult {
   code: number;
@@ -147,6 +174,19 @@ export default function knitBridge(pi: Pi): void {
   if (process.env.KNIT_PI_EXECUTOR === "1") return;
   // 正在等执行结束的 knit run wait，按任务 id 记。派发成功时才启动：这个函数可能在没有会话的调用里运行。
   const waiting = new Map<string, BatchWait>();
+  const pending = new Map<string, PendingNotice>();
+  const shellCalls = new Map<string, { run: ShellRunAction; finish: (success: boolean) => void }[]>();
+  const session = { closed: false, checkAfterCompaction: false };
+  const trackRun = (action: RunParams["action"], taskId: string) => {
+    const batch = action === "cancel" ? waiting.get(taskId) : undefined;
+    const cancel = batch && Promise.withResolvers<void>();
+    if (batch && cancel) batch.cancel = Promise.all([batch.cancel, cancel.promise]);
+    return (success: boolean) => {
+      if (success && action === "cancel" && (!batch || waiting.get(taskId) === batch)) stopWaiting(waiting, taskId);
+      cancel?.resolve();
+      if (success && !session.closed && action === "start") notifyWhenEnded(pi, waiting, pending, taskId);
+    };
+  };
 
   pi.registerTool<TaskParams>({
     name: "knit_task",
@@ -180,7 +220,7 @@ export default function knitBridge(pi: Pi): void {
     name: "knit_run",
     label: "Knit run",
     description:
-      "派发和查看执行者。start 派发任务的下一个环节，立即返回，执行者在后台做，结束时你会收到一条消息。并行审查全部结束后，按通知里的报告和结论裁决，用 instruction 把修改清单交给下一次 start，可用 stage 指定裁决目标环节；fresh 为 true 时强制新会话；status 看上一次或正在跑的执行和下一步；cancel 停掉正在跑的执行并记为失败，可用 runId 指定单个执行。",
+      `派发和查看执行者。start 派发任务的下一个环节，立即返回。${waitingHint}并行审查全部结束后，按通知里的报告和结论裁决，用 instruction 把修改清单交给下一次 start，可用 stage 指定裁决目标环节；fresh 为 true 时强制新会话；status 看上一次或正在跑的执行和下一步；cancel 停掉正在跑的执行并记为失败，可用 runId 指定单个执行。`,
     parameters: {
       type: "object",
       properties: {
@@ -195,7 +235,13 @@ export default function knitBridge(pi: Pi): void {
       },
       required: ["action", "taskId"],
     },
-    execute: (_toolCallId, params, _signal, _onUpdate, ctx) => run(pi, waiting, params, ctx),
+    execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+      const finish = params.action === "cancel" && params.runId !== undefined ? undefined : trackRun(params.action, params.taskId);
+      const result = await run(params, ctx);
+      finish?.(!result.isError);
+      if (!result.isError && params.action === "start") result.content[0]!.text += `\n${waitingHint}`;
+      return result;
+    },
   });
 
   pi.registerTool<DeliverParams>({
@@ -288,10 +334,69 @@ export default function knitBridge(pi: Pi): void {
       return { block: true, reason: "无法核对交付授权。请用 --authorization 引用当前会话中用户的整条消息或完整一行。只需预览时请用 knit deliver --preview <id>。" };
     }
     if (typeof command === "string") event.input.command = command;
+    if (response.runActions?.length && !session.closed) {
+      shellCalls.set(event.toolCallId, response.runActions.map((run) => ({ run, finish: trackRun(run.action, run.taskId) })));
+    }
+  });
+
+  pi.on("tool_result", (event) => {
+    const calls = shellCalls.get(event.toolCallId);
+    if (!calls || event.toolName !== "bash") return;
+    shellCalls.delete(event.toolCallId);
+    const lines = event.content.flatMap((part) => part.text?.split("\n") ?? []);
+    const started = calls.map(({ run, finish }) => {
+      const success = !event.isError && (!run.needsReceipt || lines.some((line) => run.action === "start"
+        ? line.startsWith("已派发 ") && line.includes(`（${run.taskId}）：`)
+        : line.includes(`（${run.taskId}）的执行 `)));
+      finish(success);
+      return success && run.action === "start";
+    });
+    if (started.includes(true)) {
+      // Pi 替换显示内容时会清除未随结果返回的 structuredContent。
+      return { content: [...event.content, { type: "text", text: waitingHint }], structuredContent: event.structuredContent };
+    }
+  });
+  // 被其他扩展拦下或在执行前中止的调用只收到 tool_execution_end。
+  pi.on("tool_execution_end", ({ toolCallId }) => {
+    shellCalls.get(toolCallId)?.forEach(({ finish }) => finish(false));
+    shellCalls.delete(toolCallId);
+  });
+
+  pi.on("message_end", ({ message }) => {
+    if (message.role === "custom") pending.delete(notificationId(message));
+  });
+  const recover = (ctx: Context) => {
+    if (!pending.size) return;
+    const recorded = new Set(ctx.sessionManager.getBranch().filter((entry) => entry.type === "custom_message").map(notificationId));
+    pending.forEach((notice, id) => {
+      if (recorded.has(id)) {
+        pending.delete(id);
+        return;
+      }
+      if (notice.retried) return;
+      notice.retried = true;
+      pi.sendMessage(notice.message, steer);
+    });
+  };
+  pi.on("agent_settled", (event, ctx) => {
+    if (event.aborted || session.checkAfterCompaction) recover(ctx);
+    session.checkAfterCompaction = false;
+  });
+  pi.on("session_compact", (event, ctx) => {
+    // Pi 的阈值和溢出压缩会继续消费原队列，等该次运行结束再核对遗漏。
+    if (event.reason === "threshold" || event.reason === "overflow") {
+      session.checkAfterCompaction = pending.size > 0;
+      return;
+    }
+    recover(ctx);
   });
 
   // 会话重新加载或重开之后不接着等：结果在下一轮的上下文里能看到，也可以用 status 查。
   pi.on("session_shutdown", async () => {
+    session.closed = true;
+    pending.clear();
+    shellCalls.forEach((calls) => calls.forEach(({ finish }) => finish(false)));
+    shellCalls.clear();
     [...waiting.keys()].forEach((taskId) => stopWaiting(waiting, taskId));
   });
 }
@@ -365,12 +470,20 @@ function contextDelta(blocks: Blocks, messages: VisibleMessage[]): ContextMessag
   return { customType: "knit.context", display: false, details: { version: 1, digests }, content: ["[Knit 上下文]", ...content].join("\n\n") };
 }
 
-function parseHookResult(stdout: string): { quotes?: string[]; command?: string } | undefined {
+function notificationId(message: { customType?: string; details?: unknown }): string {
+  const details = message.details;
+  if (message.customType !== "knit.run-ended" || !details || typeof details !== "object" || !("notificationId" in details)) return "";
+  return typeof details.notificationId === "string" ? details.notificationId : "";
+}
+
+function parseHookResult(stdout: string): { quotes?: string[]; command?: string; runActions?: ShellRunAction[] } | undefined {
   try {
     const result = JSON.parse(stdout);
     if (!result || (result.command === undefined && result.quotes === undefined)) return;
     if (result.command !== undefined && typeof result.command !== "string") return;
     if (result.quotes !== undefined && !(Array.isArray(result.quotes) && result.quotes.every((q: unknown) => typeof q === "string"))) return;
+    if (result.runActions !== undefined && !(Array.isArray(result.runActions) && result.runActions.every((run: Partial<ShellRunAction> | null) =>
+      run && (run.action === "start" || run.action === "cancel") && typeof run.taskId === "string" && (run.needsReceipt === undefined || run.needsReceipt === true)))) return;
     return result;
   } catch {
     return;
@@ -421,12 +534,12 @@ async function task(pi: Pi, params: TaskParams, ctx: Context): Promise<ToolResul
 
 interface BatchWait {
   child: ChildProcess;
-  cancel?: Promise<CommandResult>;
+  cancel?: Promise<unknown>;
 }
 
-async function run(pi: Pi, waiting: Map<string, BatchWait>, params: RunParams, ctx: Context): Promise<ToolResult> {
+async function run(params: RunParams, ctx: Context): Promise<ToolResult> {
   if (!params.taskId) return failure(`knit_run 的 ${params.action} 要有 taskId`);
-  const pending = runKnit(
+  const result = await runKnit(
     [
       "run", params.action, params.taskId,
       ...(params.action === "cancel" && params.runId !== undefined ? [`--run=${params.runId}`] : []),
@@ -442,16 +555,11 @@ async function run(pi: Pi, waiting: Map<string, BatchWait>, params: RunParams, c
       ? { ...process.env, KNIT_SESSION_AGENT: "pi", PI_PROVIDER: ctx.model?.provider, PI_MODEL: ctx.model?.id, PI_REASONING_LEVEL: ctx.thinkingLevel }
       : process.env,
   );
-  const batch = params.action === "cancel" && params.runId === undefined ? waiting.get(params.taskId) : undefined;
-  if (batch) batch.cancel = pending;
-  const result = await pending;
-  if (batch && result.code === 0 && waiting.get(params.taskId) === batch) stopWaiting(waiting, params.taskId);
-  if (params.action === "start" && result.code === 0) notifyWhenEnded(pi, waiting, params.taskId);
   return toResult(result);
 }
 
 /** run wait 等到整批成员入账，stdout 包含各自的报告路径和结果。每次派发只启动一个等待进程。 */
-function notifyWhenEnded(pi: Pi, waiting: Map<string, BatchWait>, taskId: string): void {
+function notifyWhenEnded(pi: Pi, waiting: Map<string, BatchWait>, pending: Map<string, PendingNotice>, taskId: string): void {
   // 上一次执行刚结束、它的等待还没退出时：换成等这一次的。
   stopWaiting(waiting, taskId);
   const wait = startKnit(["run", "wait", taskId]);
@@ -462,17 +570,12 @@ function notifyWhenEnded(pi: Pi, waiting: Map<string, BatchWait>, taskId: string
     if (batch.cancel) await batch.cancel;
     if (waiting.get(taskId) !== batch) return;
     waiting.delete(taskId);
-    pi.sendMessage(
-      {
-        customType: "knit.run-ended",
-        content:
-          ended.code === 0
-            ? `Knit 的执行结束了：\n${ended.stdout.trimEnd()}`
-            : `等不到 ${taskId} 的执行结束：\n${ended.stderr.trimEnd()}`,
-        display: true,
-      },
-      { deliverAs: "followUp", triggerTurn: true },
-    );
+    const message: RunNotice = {
+      customType: "knit.run-ended", details: { taskId, notificationId: randomUUID() }, display: true,
+      content: ended.code === 0 ? `Knit 的执行结束了：\n${ended.stdout.trimEnd()}` : `等不到 ${taskId} 的执行结束：\n${ended.stderr.trimEnd()}`,
+    };
+    pending.set(message.details.notificationId, { message, retried: false });
+    pi.sendMessage(message, steer);
   });
 }
 

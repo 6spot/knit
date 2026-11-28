@@ -32,6 +32,12 @@ export async function loadBridge(t, dir, { onMessage = () => {}, executor = fals
   const initialized = knit(dir, "init", "--pi");
   assert.equal(initialized.code, 0, initialized.stderr);
 
+  const bridge = await import(pathToFileURL(join(dir, ".pi", "extensions", "knit.ts")).href);
+  return bridgeSession(bridge, onMessage, projection, sessionManager);
+}
+
+async function bridgeSession(bridge, onMessage, projection, sessionManager) {
+  const sessionId = randomUUID();
   const tools = new Map();
   const handlers = new Map();
   const entries = [];
@@ -52,7 +58,7 @@ export async function loadBridge(t, dir, { onMessage = () => {}, executor = fals
     ] };
   };
   const ctx = { sessionManager: { getBranch: () => sessionManager?.getBranch() ?? entries,
-    getSessionId: () => sessionManager?.getSessionId() ?? "test-session",
+    getSessionId: () => sessionManager?.getSessionId() ?? sessionId,
     ...(projection ? { [projection]: projectContext } : {}),
   } };
   const append = (entry) => {
@@ -67,7 +73,6 @@ export async function loadBridge(t, dir, { onMessage = () => {}, executor = fals
     assert.equal(entry.type, "custom_message");
     return sessionManager.appendCustomMessageEntry(entry.customType, entry.content, entry.display, entry.details);
   };
-  const bridge = await import(pathToFileURL(join(dir, ".pi", "extensions", "knit.ts")).href);
   const api = {
     registerTool: (tool) => tools.set(tool.name, tool),
     on: (event, handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
@@ -80,6 +85,7 @@ export async function loadBridge(t, dir, { onMessage = () => {}, executor = fals
   await bridge.default(api);
 
   return {
+    openSession: () => bridgeSession(bridge, () => {}, projection),
     reload: async (restoredManager = sessionManager) => {
       sessionManager = restoredManager;
       tools.clear();

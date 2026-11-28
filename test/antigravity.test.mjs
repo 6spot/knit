@@ -492,7 +492,7 @@ test("后台同一 stream 会话只补报一次，省略 agy 参数，run wait �
   const bridge = await loadBridge(t, f.root, { onMessage: (message, options) => {
     assert.equal(lastRun(f.root, f.task).verdict, "pass");
     assert.match(message.content, /^Agent: antigravity$/m);
-    assert.deepEqual(options, { deliverAs: "followUp", triggerTurn: true });
+    assert.deepEqual(options, { deliverAs: "steer", triggerTurn: true });
   } });
   f.configure();
   process.env.KNIT_FAKE_AGY = JSON.stringify({ retry: true });

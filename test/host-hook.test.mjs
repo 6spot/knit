@@ -147,7 +147,7 @@ test("普通命令不加载 shell 解析器，Knit 命令仍使用既有解析�
     assert.deepEqual(await inspectHostCommand(command, environment), { command: `env ${environment.session} ${command}`, quotes: [] });
   }
   const start = "knit run start id";
-  assert.deepEqual(await inspectHostCommand(start, environment), { command: `env ${environment.start} ${start}`, quotes: [] });
+  assert.deepEqual(await inspectHostCommand(start, environment), { command: `env ${environment.start} ${start}`, quotes: [], runActions: [{ action: "start", taskId: "id" }] });
 });
 
 test("静态命令样本经包装、间接输入和动态名称时仍触发对应门禁", async () => {

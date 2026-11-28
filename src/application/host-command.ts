@@ -4,6 +4,8 @@ import { shellQuote } from "../infrastructure/process.js";
 
 const quoteHint = "请直接运行 knit deliver <id> --authorization '用户同意交付的原话'，填写当前会话用户消息的整条或完整一行。只需预览时用 knit deliver --preview <id>。文案可以用单引号按原样传入，或用 --message-file <文件> 读取";
 
+type RunAction = { action: "start" | "cancel"; taskId: string; needsReceipt?: true };
+
 type HostCommand =
   | { kind: "session"; offset: number }
   | { kind: "start" | "validateEnv"; offset: number; explicit: boolean };
@@ -97,7 +99,7 @@ function indirect(context: string, mentionsKnit = context.includes("knit")) {
   return { kind: "indirect" as const, delivery: mentionsKnit && context.includes("deliver"), start: mentionsKnit && /run[\s\S]*start/.test(context) };
 }
 
-function inspectCall(call: CallExpr, source: string, context: string, index: (byte: number) => number): CommandCheck | null {
+function inspectCall(call: CallExpr, source: string, context: string, index: (byte: number) => number, onRun: (action: RunAction) => void): CommandCheck | null {
   const resolved = executableIndex(call.args.map((word) => ({ word, raw: source.slice(index(word.start), index(word.end)), value: literal(word.parts) })));
   if (resolved === null) return { kind: "indirect", delivery: true, start: true };
   const args = resolved.args;
@@ -120,6 +122,12 @@ function inspectCall(call: CallExpr, source: string, context: string, index: (by
       values.length === 3 && values[0] === "run" && values[1] === "start")) return null;
   // 唯一的任务参数只占一个 argv。若它成为选项，则 CLI 缺少任务 ID。
   if (values.length === 3 && values[0] === "deliver" && values[1] === null && quotedScalar.test(words[1]!.raw) && values[2] === "--preview") return null;
+  const action = values[1];
+  if (values[0] === "run" && (action === "start" || action === "cancel")) {
+    const run = knitArguments(words.slice(2), ["--model", "--thinking", "--instruction", "--instruction-file", "--stage", "--dir", "--run"]);
+    const [taskId] = run.operands;
+    if (taskId && run.operands.length === 1 && taskId !== "-h" && !run.flags.has("--help") && !run.flags.has("--run")) onRun({ action, taskId });
+  }
   const { operands, flags, preview, uncertain, directories } = knitArguments(words);
   if (operands[0] === null) return { kind: "delivery", quote: "" };
   if (operands[0] === "deliver") {
@@ -141,7 +149,7 @@ function inspectCall(call: CallExpr, source: string, context: string, index: (by
 
 const quotedScalar = /^"(?:[^"$`\\]|\\[\s\S]|\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*(?::-[\w ./-]*)?\}))*"$/;
 
-function knitArguments(words: Argument[]) {
+function knitArguments(words: Argument[], valueFlags = ["--dir", "--authorization", "--message", "--message-file", "--use"]) {
   const flags = new Map<string, string | null>();
   const operands: (string | null)[] = [];
   const directories: Argument[] = [];
@@ -154,7 +162,7 @@ function knitArguments(words: Argument[]) {
       break;
     }
     const flag = word?.split("=", 1)[0] ?? /^"?(--[\w-]+)=/.exec(input.raw)?.[1];
-    if (flag && ["--dir", "--authorization", "--message", "--message-file", "--use"].includes(flag)) {
+    if (flag && valueFlags.includes(flag)) {
       const arg = word === flag ? words[++i] : { ...input,
         raw: input.raw.startsWith(`${flag}=`) ? input.raw.slice(flag.length + 1) : input.raw,
         value: word?.slice(flag.length + 1) ?? null,
@@ -186,7 +194,8 @@ export function canSkipHostCommand(command: string): boolean {
 }
 
 async function inspectHost(command: string, environment: Partial<Record<HostCommand["kind"], string>> = {}) {
-  if (canSkipHostCommand(command)) return { command, quotes: [], hasStart: false };
+  const runActions: RunAction[] = [];
+  if (canSkipHostCommand(command)) return { command, quotes: [], hasStart: false, runActions };
   const quotes: string[] = [];
   const starts: boolean[] = [];
   const { parse, createSourceIndex, walk, BinCmdOperator } = await import("sh-syntax");
@@ -208,7 +217,12 @@ async function inspectHost(command: string, environment: Partial<Record<HostComm
       if (node.type === "Stmt" && enclosing) pipelines.set(node, enclosing);
       if (node.type !== "CallExpr") return;
       const scope = enclosing ?? parent ?? node;
-      const call = inspectCall(node, source, source.slice(index(scope.start), index(scope.end)).replace(/['"]/g, ""), index);
+      const call = inspectCall(node, source, source.slice(index(scope.start), index(scope.end)).replace(/['"]/g, ""), index, (action) => {
+        // 复合命令的成功退出码可能来自另一条语句，结果钩子须再核对 Knit 回执。
+        const stmt = tree.stmts[0];
+        const direct = source === command && tree.stmts.length === 1 && stmt?.cmd === node && !stmt.negated && !stmt.background;
+        runActions.push(direct ? action : { ...action, needsReceipt: true });
+      });
       if (call === null) return;
       if (call.kind === "script") { nested.push(call); return; }
       if (call.kind === "indirect") {
@@ -237,12 +251,12 @@ async function inspectHost(command: string, environment: Partial<Record<HostComm
     return edits.sort((a, b) => b.start - a.start).reduce((text, edit) =>
       text.slice(0, edit.start) + edit.text + text.slice(edit.end), source);
   }
-  return { command: await inspect(command), quotes, hasStart: starts.length > 0 };
+  return { command: await inspect(command), quotes, hasStart: starts.length > 0, runActions };
 }
 
 export async function inspectHostCommand(command: string, environment: Partial<Record<HostCommand["kind"], string>> = {}) {
-  const { command: updated, quotes } = await inspectHost(command, environment);
-  return { command: updated, quotes };
+  const { command: updated, quotes, runActions } = await inspectHost(command, environment);
+  return { command: updated, quotes, ...(runActions.length && { runActions }) };
 }
 
 export async function checkHostCommand(command: string, userMessages: () => readonly string[],

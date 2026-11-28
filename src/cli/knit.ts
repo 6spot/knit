@@ -77,8 +77,8 @@ async function runHook(host: (typeof HOST_SPECS)[number], event: string) {
   }
   const { checkHostCommand, inspectHostCommand } = await import("../application/host-command.js");
   if (call.quotesOnly === true) {
-    const { quotes, command } = await inspectHostCommand(call.input.command);
-    process.stdout.write(JSON.stringify(command === call.input.command ? { quotes } : { quotes, command }));
+    const { quotes, command, runActions } = await inspectHostCommand(call.input.command);
+    process.stdout.write(JSON.stringify({ quotes, runActions, ...(command !== call.input.command && { command }) }));
     return;
   }
   const checked = await checkHostCommand(call.input.command, () => call.messages
