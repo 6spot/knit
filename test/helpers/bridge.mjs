@@ -13,7 +13,7 @@ const cli = fileURLToPath(new URL("../../dist/cli/knit.js", import.meta.url));
  * `PATH` 最前面放一个指向 `dist/cli/knit.js` 的 `knit`，测试结束时改回去。
  * 返回 `{ tool, fire, entries, messages, definitions }`：调用工具、触发事件、会话记录、桥接发出的消息及工具声明。
  */
-export async function loadBridge(t, dir, { onMessage = () => {}, executor = false, projection = "buildSessionContext", sessionManager } = {}) {
+export async function loadBridge(t, dir, { onMessage = () => {}, executor = false, projection = "buildSessionContext", sessionManager, withStatus = false } = {}) {
   const bin = mkdtempSync(join(tmpdir(), "knit-bin-"));
   const path = process.env.PATH;
   const inheritedExecutor = process.env.KNIT_PI_EXECUTOR;
@@ -33,10 +33,10 @@ export async function loadBridge(t, dir, { onMessage = () => {}, executor = fals
   assert.equal(initialized.code, 0, initialized.stderr);
 
   const bridge = await import(pathToFileURL(join(dir, ".pi", "extensions", "knit.ts")).href);
-  return bridgeSession(bridge, onMessage, projection, sessionManager);
+  return bridgeSession(bridge, onMessage, projection, sessionManager, withStatus);
 }
 
-async function bridgeSession(bridge, onMessage, projection, sessionManager) {
+async function bridgeSession(bridge, onMessage, projection, sessionManager, withStatus) {
   const sessionId = randomUUID();
   const tools = new Map();
   const handlers = new Map();
@@ -57,7 +57,9 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager) {
       }),
     ] };
   };
-  const ctx = { sessionManager: { getBranch: () => sessionManager?.getBranch() ?? entries,
+  const statuses = [];
+  const ctx = { ...(withStatus ? { ui: { setStatus: (key, value) => statuses.push([key, value]) } } : {}),
+    sessionManager: { getBranch: () => sessionManager?.getBranch() ?? entries,
     getSessionId: () => sessionManager?.getSessionId() ?? sessionId,
     ...(projection ? { [projection]: projectContext } : {}),
   } };
@@ -85,7 +87,7 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager) {
   await bridge.default(api);
 
   return {
-    openSession: () => bridgeSession(bridge, () => {}, projection),
+    openSession: () => bridgeSession(bridge, () => {}, projection, undefined, withStatus),
     reload: async (restoredManager = sessionManager) => {
       sessionManager = restoredManager;
       tools.clear();
@@ -118,6 +120,7 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager) {
     },
     get entries() { return ctx.sessionManager.getBranch(); },
     messages,
+    statuses,
     events: [...handlers.keys()],
     definitions: [...tools.values()],
   };

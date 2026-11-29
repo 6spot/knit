@@ -227,7 +227,7 @@ test("Pi Bash 钩子仅为需要核对的命令启动 CLI", async (t) => {
   }
 });
 
-test("Pi 取消失败或只取消一个成员时继续等待整批通知", async (t) => {
+test("无 UI 时取消失败或只取消一个成员，保留派发回执并继续等待整批通知", async (t) => {
   const { bridge } = await bridged(t);
   const bin = emptyDir(t);
   const release = join(bin, "finished");
@@ -239,7 +239,9 @@ esac\n`, { mode: 0o755 });
   process.env.PATH = `${bin}:${process.env.PATH}`;
   const run = (params) => bridge.tool("knit_run", { taskId: "fixture", ...params });
   try {
-    assert.equal((await run({ action: "start" })).isError, undefined);
+    const started = await run({ action: "start" });
+    assert.equal(started.isError, undefined);
+    assert.match(text(started), /等待自动通知/);
     assert.equal((await run({ action: "cancel" })).isError, true);
     assert.equal((await run({ action: "cancel", runId: "first" })).isError, undefined);
     assert.deepEqual(bridge.messages, []);
@@ -506,6 +508,37 @@ test("用户明确要求后用现有工具建草稿、写需求，成功或失�
   assert.deepEqual(snapshot(join(dir, ".knit")), beforeFailure);
   assert.deepEqual(bridge.entries, current);
   assert.deepEqual(paths((await sectionsAfterTurn(bridge)).knit), DISCUSSION_PATHS);
+});
+
+test("启动中的已选任务复用上下文，重复读取保留计时，新的执行重新计时", async (t) => {
+  const dir = project(t);
+  const bridge = await loadBridge(t, dir, { withStatus: true });
+  const task = readyTask(dir);
+  await bridge.tool("knit_task", { action: "use", taskId: task.id });
+  const bin = emptyDir(t);
+  const data = join(bin, "context.json");
+  const blocks = contextBlocks(buildSessionContext(dir, task.id));
+  const starting = (runId) => writeFileSync(data, JSON.stringify({ ...blocks, status: [
+    `任务: 加问候语（${task.id}）`, "状态: active(implement)", `正在启动: 实现（${runId}）`, "Agent: pi", `目录: ${task.dir}`,
+  ].join("\n") }));
+  writeFileSync(join(bin, "knit"), `#!/bin/sh\ncat '${data}'\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${process.env.PATH}`;
+  const calls = recordKnitCommands(t);
+  t.mock.timers.enable({ apis: ["Date", "setInterval"] });
+  starting("r-123456789abc");
+  await sectionsAfterTurn(bridge);
+  const footer = (duration) => ["knit", `Knit: 执行中 ${task.id} 实现（${duration}）`];
+  assert.deepEqual(bridge.statuses.at(-1), footer("<1m"));
+  t.mock.timers.tick(120_000);
+  await endReadTurn(bridge);
+  assert.deepEqual(bridge.statuses.at(-1), footer("2m"));
+  starting("r-abcdef012345");
+  await endReadTurn(bridge);
+  assert.deepEqual(bridge.statuses.at(-1), footer("<1m"));
+  writeFileSync(data, JSON.stringify(blocks));
+  await sectionsAfterTurn(bridge);
+  assert.deepEqual(bridge.statuses.at(-1), ["knit", undefined]);
+  assert.deepEqual(calls, Array(4).fill(["context", "--json", task.id, "--dir", realpathSync(dir)]));
 });
 
 test("选中任务逐次读取，失效 ID 保留讨论规范，取消选择恢复未选提示", async (t) => {

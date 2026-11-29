@@ -150,6 +150,7 @@ const waitersOf = (task) => pgrep(`run wait ${task.id}`);
  */
 async function notificationBridge(t, script) {
   const { dir, bridge, outside } = await bridged(t, script, {
+    withStatus: true,
     onMessage: (message, options) => {
       const run = scanTasks(dir).flatMap((task) => task.record?.runs ?? []).find((run) => message.content.includes(run.id));
       assert.ok(run, "通知指向实际执行记录");
@@ -201,6 +202,7 @@ test("桥接派发透传模型、思考等级、多行指令与 fresh，立即�
   try {
     assert.equal(text(started), `已派发 加问候语（${task.id}）：实现（${run.id}）\n${worktreeLine(dir, task)}会话记录：${RUNS_DIR}/${run.id}/session/\n${hint}`);
     assert.equal(run.endedAt, null);
+    assert.deepEqual(bridge.statuses, [["knit", `Knit: 执行中 ${task.id} 实现（<1m）`]]);
     assert.deepEqual(bridge.messages, []);
   } finally {
     writeFileSync(join(outside, "go"), "");
@@ -236,6 +238,7 @@ test("桥接派发透传模型、思考等级、多行指令与 fresh，立即�
   await waitUntil(() => waitersOf(task).length === 0, "knit run wait 退出");
   assert.equal(bridge.messages.length, 1);
   assert.deepEqual(other.messages, []);
+  assert.deepEqual(bridge.statuses.at(-1), ["knit", undefined]);
   const original = bridge.messages[0];
   await bridge.fire("agent_settled", { aborted: false });
   assert.equal(bridge.messages.length, 1);
@@ -265,6 +268,7 @@ test("两个任务同时执行，直接和嵌套 Bash 只通知发起会话", as
     shell(bridge, dir, `AGY_CLI_DISABLE_AUTO_UPDATE=true KNIT_AGY_BIN=fixture knit run start ${tasks[0].id}`, "shell-1"),
     shell(bridge, dir, `env KNIT_AGY_BIN=fixture knit run start ${tasks[1].id}`, "codemode/0", "codemode"),
   ]);
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
   for (const call of calls.reverse()) {
     assert.equal(call.result.status, 0, call.result.stderr);
     assert.doesNotMatch(call.result.stdout, /自动通知/);
@@ -277,7 +281,15 @@ test("两个任务同时执行，直接和嵌套 Bash 只通知发起会话", as
       exit_code: 0,
       wall_time_seconds: 0.1,
     });
+    if (call === calls[0]) {
+      assert.deepEqual(bridge.statuses.at(-1), ["knit", `Knit: 执行中 ${tasks[1].id} 实现（<1m）`]);
+      t.mock.timers.tick(120_000);
+    }
   }
+  assert.deepEqual(bridge.statuses.at(-1), ["knit", `Knit: 2 个任务执行中（${tasks[1].id} 2m, ${tasks[0].id} <1m）`]);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(bridge.statuses.at(-1), ["knit", `Knit: 2 个任务执行中（${tasks[1].id} 3m, ${tasks[0].id} 1m）`]);
+  const beforeEnd = bridge.statuses.length;
   await waitUntil(() => tasks.every((task) => waitersOf(task).length === 1 && pgrep(lastRun(dir, task).id).length === 2), "两个执行者和两个按任务等待的进程都在跑");
   tasks.forEach((task) => {
     assert.equal(lastRun(dir, task).endedAt, null);
@@ -288,6 +300,11 @@ test("两个任务同时执行，直接和嵌套 Bash 只通知发起会话", as
   writeFileSync(join(outside, "go"), "");
   await Promise.all(tasks.map((task) => ended(dir, task)));
   await waitUntil(() => bridge.messages.length === 2, "每个任务各收到一条通知");
+  const remaining = bridge.messages[1].message.details.taskId;
+  const minutes = remaining === tasks[1].id ? 3 : 1;
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(bridge.statuses.slice(beforeEnd), [["knit", `Knit: 执行中 ${remaining} 实现（${minutes}m）`], ["knit", undefined]]);
+  assert.deepEqual(other.statuses, []);
   const expected = tasks.map((task) => ({
     message: {
       customType: "knit.run-ended",
@@ -373,6 +390,7 @@ for (const viaShell of [false, true]) test(`${viaShell ? "嵌套 bash" : "knit_r
     assert.equal(cancelled.isError, undefined, text(cancelled));
     assert.equal(text(cancelled).split("\n")[0], `已取消 加问候语（${task.id}）的执行 ${runId}`);
   }
+  assert.deepEqual(bridge.statuses.at(-1), ["knit", undefined]);
   assert.equal(lastRun(dir, task).failure, "已取消");
   await ended(dir, task);
   await waitUntil(() => waitersOf(task).length === 0, "取消后 knit run wait 退出");
@@ -457,6 +475,7 @@ test("执行失败只报告登记的原因，找不到报告时给出诊断日�
   assert.equal(started.isError, undefined, text(started));
   await waitUntil(() => bridge.messages.length === 1, "收到失败记录");
   const run = lastRun(dir, task);
+  assert.deepEqual(bridge.statuses.at(-1), ["knit", undefined]);
   assert.equal(run.failure, "执行者出错：service unavailable");
   assert.deepEqual(bridge.messages[0].message.content.split("\n"), [
     `任务：加问候语（${task.id}）`, `实现（pi，${run.id}）：执行失败。${run.failure}`,
@@ -488,18 +507,40 @@ test("等待报错沿用派发回执和原始错误，可按 ID 查询而不宣�
   assert.equal(lastRun(dir, task).failure, null);
 });
 
-test("会话结束之后不再等", async (t) => {
+test("会话关闭停止等待和计时，重开时从已选任务上下文恢复实际时长", async (t) => {
   const { dir, bridge, outside, task } = await notificationBridge(t, (outside) => ({ waitFor: join(outside, "go") }));
 
+  await bridge.tool("knit_task", { action: "use", taskId: task.id });
+  const intervals = t.mock.method(globalThis, "setInterval");
+  const cleared = t.mock.method(globalThis, "clearInterval");
   const started = await bridge.tool("knit_run", { action: "start", taskId: task.id });
   assert.equal(started.isError, undefined, text(started));
-  await waitUntil(() => waitersOf(task).length === 1, "桥接启动 knit run wait");
-
+  await waitUntil(() => waitersOf(task).length === 1 && statusText(dir, task).includes("正在跑:"), "桥接等待执行中的任务");
+  assert.equal(intervals.mock.calls.length, 1);
+  assert.equal(intervals.mock.calls[0].result.hasRef(), false);
   await bridge.fire("session_shutdown", { reason: "reload" });
+  assert.deepEqual(bridge.statuses.at(-1), ["knit", undefined]);
+  assert.equal(cleared.mock.calls.at(-1).arguments[0], intervals.mock.calls[0].result);
+  const afterClose = bridge.statuses.length;
+  intervals.mock.restore();
+  cleared.mock.restore();
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.parse(lastRun(dir, task).startedAt) });
+  t.mock.timers.tick(180_000);
+  assert.equal(bridge.statuses.length, afterClose);
   await waitUntil(() => waitersOf(task).length === 0, "重载后 knit run wait 退出");
   assert.equal(lastRun(dir, task).endedAt, null);
+  await bridge.reload();
+  await bridge.fire("before_agent_start", {});
+  assert.deepEqual(bridge.statuses.at(-1), ["knit", `Knit: 执行中 ${task.id} 实现（3m）`]);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(bridge.statuses.at(-1), ["knit", `Knit: 执行中 ${task.id} 实现（4m）`]);
   writeFileSync(join(outside, "go"), "");
   await ended(dir, task);
+  await bridge.fire("turn_end", { toolResults: [{}] });
+  assert.deepEqual(bridge.statuses.at(-1), ["knit", undefined]);
+  const afterEnd = bridge.statuses.length;
+  t.mock.timers.tick(60_000);
+  assert.equal(bridge.statuses.length, afterEnd);
   assert.equal(lastRun(dir, task).failure, null);
   assert.deepEqual(bridge.messages, []);
   assert.deepEqual(waitersOf(task), []);

@@ -46,12 +46,12 @@ interface Pi {
   on(event: "turn_end", handler: (event: { toolResults: unknown[]; entries: unknown[]; context?: { contextMessages: VisibleMessage[] } }, ctx: Context) => Promise<{ entries: unknown[] } | undefined>): void;
   on(event: "context_with_system", handler: (event: { messages: VisibleMessage[] }, ctx: Context) => Promise<{ messages: VisibleMessage[] } | undefined>): void;
   on(event: "tool_call", handler: (event: { toolName: string; toolCallId: string; input: Record<string, unknown> }, ctx: Context) => Promise<{ block: true; reason: string } | undefined>): void;
-  on(event: "tool_result", handler: (event: ToolResultContent & { toolName: string; toolCallId: string; isError: boolean }) => ToolResultContent | undefined): void;
+  on(event: "tool_result", handler: (event: ToolResultContent & { toolName: string; toolCallId: string; isError: boolean }, ctx: Context) => ToolResultContent | undefined): void;
   on(event: "tool_execution_end", handler: (event: { toolCallId: string }) => void): void;
   on(event: "message_end", handler: (event: { message: VisibleMessage }) => void): void;
   on(event: "agent_settled", handler: (event: { aborted: boolean }, ctx: Context) => void): void;
   on(event: "session_compact", handler: (event: { reason: "manual" | "threshold" | "overflow" }, ctx: Context) => void): void;
-  on(event: "session_shutdown", handler: () => Promise<void>): void;
+  on(event: "session_shutdown", handler: (event: unknown, ctx: Context) => Promise<void>): void;
   sendMessage(message: RunNotice, options: { deliverAs: "steer"; triggerTurn: true }): void;
 }
 
@@ -61,6 +61,7 @@ interface TurnStart {
 }
 
 interface Context {
+  ui?: { setStatus?(key: string, text: string | undefined): void };
   model?: { provider: string; id: string };
   thinkingLevel?: string;
   /** 当前分支上的全部会话记录，从最早到最新；压缩之前的也在。 */
@@ -197,18 +198,35 @@ export default async function knitBridge(pi: Pi): Promise<void> {
   // 正在等执行结束的 knit run wait，按任务 id 记。派发成功时才启动：这个函数可能在没有会话的调用里运行。
   const waiting = new Map<string, BatchWait>();
   const pending = new Map<string, PendingNotice>();
-  const shellCalls = new Map<string, { run: ShellRunAction; finish: (success: boolean, lines?: string[]) => void }[]>();
+  const shellCalls = new Map<string, { run: ShellRunAction; finish: (success: boolean, lines?: string[], ui?: Context["ui"]) => void }[]>();
   const session = { closed: false, checkAfterCompaction: false };
+  const footer: { observed?: ObservedTask; timer?: NodeJS.Timeout } = {};
+  const refreshStatus = (ui: Context["ui"]) => {
+    const tasks: RunningTask[] = [...waiting.values()];
+    if (footer.observed) tasks.push(footer.observed);
+    ui?.setStatus?.("knit", runningStatus(tasks));
+    if (tasks.length && ui?.setStatus) {
+      footer.timer ??= setInterval(() => refreshStatus(ui), 15_000).unref();
+      return;
+    }
+    clearInterval(footer.timer);
+    delete footer.timer;
+  };
   const trackRun = (action: RunParams["action"], taskId: string) => {
     const batch = action === "cancel" ? waiting.get(taskId) : undefined;
     const cancel = batch && Promise.withResolvers<void>();
     if (batch && cancel) batch.cancel = Promise.all([batch.cancel, cancel.promise]);
-    return (success: boolean, lines: string[] = []) => {
-      if (success && action === "cancel" && (!batch || waiting.get(taskId) === batch)) stopWaiting(waiting, taskId);
+    return (success: boolean, lines: string[] = [], ui?: Context["ui"]) => {
+      if (success && action === "cancel" && !session.closed && (!batch || waiting.get(taskId) === batch)) {
+        stopWaiting(waiting, taskId);
+        if (footer.observed?.taskId === taskId) delete footer.observed;
+        refreshStatus(ui);
+      }
       cancel?.resolve();
       if (success && !session.closed && action === "start") {
         const receipt = lines.find((line) => line.startsWith("已派发 ") && line.includes(`（${taskId}）：`));
-        notifyWhenEnded(pi, waiting, pending, taskId, receipt);
+        if (footer.observed?.taskId === taskId) delete footer.observed;
+        notifyWhenEnded(pi, waiting, pending, taskId, receipt, () => refreshStatus(ui));
       }
     };
   };
@@ -263,7 +281,7 @@ export default async function knitBridge(pi: Pi): Promise<void> {
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
       const finish = params.action === "cancel" && params.runId !== undefined ? undefined : trackRun(params.action, params.taskId);
       const result = await run(params, ctx);
-      finish?.(!result.isError, result.content[0]!.text.split("\n"));
+      finish?.(!result.isError, result.content[0]!.text.split("\n"), ctx.ui);
       if (!result.isError && params.action === "start") result.content[0]!.text += `\n${waitingHint}`;
       return result;
     },
@@ -288,6 +306,17 @@ export default async function knitBridge(pi: Pi): Promise<void> {
   });
 
   const cache: BlockCache = {};
+  const sessionBlocks = async (ctx: Context) => {
+    const taskId = selectedTask(ctx);
+    const wasWaiting = taskId !== null && waiting.has(taskId);
+    const blocks = await readBlocks(taskId, cache);
+    if (!session.closed && ctx.ui?.setStatus && taskId === selectedTask(ctx)) {
+      footer.observed = taskId && !wasWaiting && !waiting.has(taskId)
+        ? observedTask(taskId, blocks.status, footer.observed) : undefined;
+      refreshStatus(ctx.ui);
+    }
+    return blocks;
+  };
   // 叶子之后出现新的压缩条目时，请求需重新核对。无需补块的检查只记在内存里。
   const checkedLeaf = new Map<string, string>();
   const markChecked = (ctx: Context) => {
@@ -295,7 +324,7 @@ export default async function knitBridge(pi: Pi): Promise<void> {
     if (leaf) checkedLeaf.set(ctx.sessionManager.getSessionId(), leaf.id);
   };
   pi.on("before_agent_start", async (event, ctx) => {
-    const blocks = await readBlocks(ctx, cache);
+    const blocks = await sessionBlocks(ctx);
     const visible = visibleMessages(ctx);
     const sections = event.systemPromptOptions?.sections;
     if (sections) {
@@ -312,7 +341,7 @@ export default async function knitBridge(pi: Pi): Promise<void> {
   pi.on("turn_end", async (event, ctx) => {
     if (!event.toolResults.length) return;
     const visible = event.context?.contextMessages ?? visibleMessages(ctx);
-    const message = contextDelta(await readBlocks(ctx, cache), withSavedProjection(ctx, visible));
+    const message = contextDelta(await sessionBlocks(ctx), withSavedProjection(ctx, visible));
     markChecked(ctx);
     if (message) return { entries: [...event.entries, { type: "custom_message", ...message }] };
   });
@@ -325,7 +354,7 @@ export default async function knitBridge(pi: Pi): Promise<void> {
     const saved = savedProjection(tail);
     if (saved) return { messages: insertProjection(messages, summary, saved) };
     if (tail.some((entry) => entry.id === checkedLeaf.get(ctx.sessionManager.getSessionId()))) return;
-    const message = contextDelta(await readBlocks(ctx, cache), messages);
+    const message = contextDelta(await sessionBlocks(ctx), messages);
     if (!message) {
       markChecked(ctx);
       return;
@@ -365,7 +394,7 @@ export default async function knitBridge(pi: Pi): Promise<void> {
     }
   });
 
-  pi.on("tool_result", (event) => {
+  pi.on("tool_result", (event, ctx) => {
     const calls = shellCalls.get(event.toolCallId);
     if (!calls || event.toolName !== "bash") return;
     shellCalls.delete(event.toolCallId);
@@ -374,7 +403,7 @@ export default async function knitBridge(pi: Pi): Promise<void> {
       const success = !event.isError && (!run.needsReceipt || lines.some((line) => run.action === "start"
         ? line.startsWith("已派发 ") && line.includes(`（${run.taskId}）：`)
         : line.includes(`（${run.taskId}）的执行 `)));
-      finish(success, lines);
+      finish(success, lines, ctx.ui);
       return success && run.action === "start";
     });
     if (started.includes(true)) {
@@ -418,17 +447,18 @@ export default async function knitBridge(pi: Pi): Promise<void> {
   });
 
   // 会话重新加载或重开之后不接着等：结果在下一轮的上下文里能看到，也可以用 status 查。
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (_event, ctx) => {
     session.closed = true;
     pending.clear();
     shellCalls.forEach((calls) => calls.forEach(({ finish }) => finish(false)));
     shellCalls.clear();
     [...waiting.keys()].forEach((taskId) => stopWaiting(waiting, taskId));
+    delete footer.observed;
+    refreshStatus(ctx.ui);
   });
 }
 
-async function readBlocks(ctx: Context, cache: BlockCache): Promise<Blocks> {
-  const taskId = selectedTask(ctx);
+async function readBlocks(taskId: string | null, cache: BlockCache): Promise<Blocks> {
   const fingerprint = taskId ? undefined : unselectedFingerprint();
   if (fingerprint !== undefined && cache.unselected?.fingerprint === fingerprint) return cache.unselected.blocks;
   if (!taskId) delete cache.unselected;
@@ -588,7 +618,35 @@ async function task(pi: Pi, params: TaskParams, ctx: Context): Promise<ToolResul
   );
 }
 
-interface BatchWait {
+interface RunningTask {
+  taskId: string;
+  stage?: string;
+  startedAt: number;
+}
+
+function observedTask(taskId: string, status: string, previous?: ObservedTask): ObservedTask | undefined {
+  const active = /^正在(?:跑|启动): (.+)（([^（）\r\n]+)）(?:，开始于 (\S+))?$/m.exec(status);
+  if (!active) return;
+  const runId = active[2]!;
+  const start = Date.parse(active[3] ?? "");
+  return { taskId, stage: active[1], runId, startedAt: Number.isFinite(start) ? start
+    : previous?.runId === runId ? previous.startedAt : Date.now() };
+}
+
+type ObservedTask = RunningTask & { runId: string };
+
+function runningStatus(tasks: RunningTask[]): string | undefined {
+  if (!tasks.length) return;
+  const now = Date.now();
+  const labels = tasks.map(({ taskId, stage, startedAt }) => {
+    const minutes = Math.floor((now - startedAt) / 60_000);
+    const duration = minutes < 1 ? "<1m" : `${minutes}m`;
+    return tasks.length === 1 ? `${taskId}${stage ? ` ${stage}` : ""}（${duration}）` : `${taskId} ${duration}`;
+  });
+  return tasks.length === 1 ? `Knit: 执行中 ${labels[0]}` : `Knit: ${tasks.length} 个任务执行中（${labels.join(", ")}）`;
+}
+
+interface BatchWait extends RunningTask {
   child: ChildProcess;
   cancel?: Promise<unknown>;
 }
@@ -615,17 +673,20 @@ async function run(params: RunParams, ctx: Context): Promise<ToolResult> {
 }
 
 /** run wait 等到整批成员入账，stdout 包含各自的报告路径和结果。每次派发只启动一个等待进程。 */
-function notifyWhenEnded(pi: Pi, waiting: Map<string, BatchWait>, pending: Map<string, PendingNotice>, taskId: string, receipt?: string): void {
+function notifyWhenEnded(pi: Pi, waiting: Map<string, BatchWait>, pending: Map<string, PendingNotice>, taskId: string, receipt: string | undefined, refreshStatus: () => void): void {
   // 上一次执行刚结束、它的等待还没退出时：换成等这一次的。
   stopWaiting(waiting, taskId);
   const wait = startKnit(["run", "wait", taskId, "--pi-notice"]);
-  const batch: BatchWait = { child: wait.child };
+  const stage = receipt?.split(`（${taskId}）：`).at(-1)?.replace(/（r-[^（）]+）.*$/, "");
+  const batch: BatchWait = { taskId, stage, startedAt: Date.now(), child: wait.child };
   waiting.set(taskId, batch);
+  refreshStatus();
   void wait.result.then(async (ended) => {
     // 等待与整批取消可能同时结束，先让取消结果决定是否通知。
     if (batch.cancel) await batch.cancel;
     if (waiting.get(taskId) !== batch) return;
     waiting.delete(taskId);
+    refreshStatus();
     const message: RunNotice = {
       customType: "knit.run-ended", details: { taskId, notificationId: randomUUID() }, display: true,
       content: ended.code === 0 ? ended.stdout.trimEnd() : waitErrorNotice(taskId, receipt, ended),
