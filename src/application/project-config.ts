@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import { arr, bool, int, nullable, obj, opt, str, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, int, nullable, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { schemaProblems } from "../contracts/primitives.js";
 import { WORKFLOW_CONFIG_PATH } from "../contracts/workflow.js";
 import { PITFALLS_PATH, recordPitfall } from "../domain/pitfalls.js";
@@ -13,9 +13,12 @@ import { withFileLock } from "../infrastructure/process.js";
 export const CONFIG_PATH = ".knit/config.json";
 export const DEFAULT_RUNTIME_RETAIN_DAYS = 14;
 
+const RunModeSchema = oneOf(["auto", "background"]);
+
 /** 字段都可以不写；不认识的字段算问题，写错字段名时能马上发现。 */
 const ConfigFileSchema = obj({
   handoff: opt(obj({ fileBytes: opt(int({ minimum: 1 })), totalBytes: opt(int({ minimum: 1 })) })),
+  run: opt(obj({ mode: opt(RunModeSchema) })),
   runtime: opt(obj({ retainDays: opt(nullable(int({ minimum: 0 }))) })),
   worktree: opt(obj({ setup: opt(arr(str({ pattern: "\\S" }))), setupTimeoutSeconds: opt(nullable(int({ minimum: 1 }))), autoMerge: opt(bool()) })),
 });
@@ -32,6 +35,7 @@ export const DEFAULT_HANDOFF_LIMITS: HandoffLimits = { fileBytes: 16384, totalBy
 
 export interface ProjectConfig {
   readonly handoff: HandoffLimits;
+  readonly run?: { readonly mode?: Static<typeof RunModeSchema> };
   readonly runtime?: { readonly retainDays?: number | null };
   readonly worktree?: { readonly setup?: readonly string[]; readonly setupTimeoutSeconds?: number | null; readonly autoMerge?: boolean };
 }
@@ -59,6 +63,7 @@ export function loadConfig(root: string): ConfigLoadResult {
   return {
     config: {
       handoff: { ...DEFAULT_HANDOFF_LIMITS, ...config.handoff },
+      ...(config.run === undefined ? {} : { run: config.run }),
       ...(config.runtime === undefined ? {} : { runtime: config.runtime }),
       ...(config.worktree === undefined ? {} : { worktree: config.worktree }),
     },

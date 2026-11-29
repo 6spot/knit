@@ -126,9 +126,12 @@ export function registerRunCommands(program: Command): void {
     .action(async (runId: string, options: { task: string; model?: string; thinking?: string; dir: string }) => {
       const root = knitRoot(options.dir);
       if (root === null) return;
+      const loaded = loadConfig(root);
+      if (loaded.config === null) return fail(loaded.problems);
       const workflow = loadWorkflow(root);
       if (workflow === null) return;
       const { builtinAgents } = await import("../adapters/agents.js");
+      const block = process.env.REX_BLOCK;
       const problems = await executeRun({
         root,
         taskId: options.task,
@@ -137,8 +140,8 @@ export function registerRunCommands(program: Command): void {
         model: options.model ?? null,
         thinking: options.thinking,
         agents: builtinAgents,
-        paneHost: process.env.REX_BLOCK
-          ? new (await import("../adapters/rex/pane.js")).RexPaneHost(process.env.REX_BLOCK)
+        paneHost: (loaded.config.run?.mode ?? "auto") === "auto" && block
+          ? new (await import("../adapters/rex/pane.js")).RexPaneHost(block)
           : null,
       });
       if (problems.length > 0) fail(problems);

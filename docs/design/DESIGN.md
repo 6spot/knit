@@ -34,7 +34,7 @@ Knit 管一个项目的开发周期，只做五件事：
     hooks.json              主会话钩子
     rules/AGENTS.md         主会话使用 Knit 命令的说明
   .knit/
-    config.json             交接字节上限、Worktree 设置与运行目录保留天数
+    config.json             交接字节上限、执行模式、Worktree 设置与运行目录保留天数
     workflow.yaml           流程：有哪些环节、顺序，各环节的模型、工具和角色文件，返工上限
     standards/              项目规范，一份一个文件，由项目自己写
     agents/                 角色文件，Knit 的模板：implement.md、review.md
@@ -64,10 +64,13 @@ Worktree 的项目目录名来自主检出的真实路径（解析符号链接�
 ```json
 {
   "handoff": { "fileBytes": 16384, "totalBytes": 65536 },
+  "run": { "mode": "background" },
   "runtime": { "retainDays": 14 },
   "worktree": { "setup": ["npm ci"], "setupTimeoutSeconds": null, "autoMerge": true }
 }
 ```
+
+`run.mode` 控制执行者的启动方式。默认模板省略此字段，缺省值 `"auto"` 在 Rex 中优先使用浮动窗格。设为 `"background"` 时，执行者在任何终端都直接在后台运行。其他值会使 `knit workflow validate --env`、`knit run start` 和 `knit deliver` 报告 `.knit/config.json` 的字段错误。窗格的启用条件见第 7.2 节。
 
 `runtime.retainDays` 指定交付成功后保留已归档运行目录、宿主会话状态和闲置任务锁的天数。字段缺省时保留 14 天，正整数按连续的 24 小时计算，`0` 或 `null` 关闭自动清理。负数、小数和其他类型会导致配置校验报错。清理范围见第 8.2 节。
 
@@ -315,7 +318,7 @@ Pi 和 Antigravity 按 Agent 名在 `src/adapters/agents.ts` 登记。派发读�
 - 第一次派发时，非交接的派发条件通过之后、读取交接资料之前，从主检出当时的 `HEAD` 建 Worktree；主检出没提交的改动和被忽略的目录（如 `node_modules`）不会带过去。返工、审查复用同一个 Worktree，复用前核对当前分支。分支切偏或处于 detached HEAD 时，派发返回恢复到任务分支的命令。目录不在而任务分支还在时，先 `git worktree prune`，再按原分支检出。Worktree 的 Git 元数据目录保存准备命令列表的 SHA-256 摘要。新建、重建、缺少完成标记或命令列表变化时，派发重新运行准备命令。不自动合并或清理。
 - Knit 读取的流程、项目规范、配置、角色文件、任务目录和运行资料来自主检出。`knit run start`、`knit run status` 和每轮任务状态在 Worktree 存在时都显示它的位置和分支；任务状态不变时这一行逐字不变。
 - 派发过的任务在任务 Worktree 里交付，提交留在任务分支上（第 8.2 节）；主会话要补代码改动时也在这个 Worktree 里改，不在主检出里改。
-- 后台 Pi 使用 `--mode rpc`，后台 `agy` 使用双向 stream JSON。`knit run start` 在准备命令完成并派发执行者后返回。Rex 中优先使用原生交互窗格（第 7.2 节）。
+- 后台 Pi 使用 `--mode rpc`，后台 `agy` 使用双向 stream JSON。`knit run start` 在准备命令完成并派发执行者后返回。自动模式在 Rex 中优先使用原生交互窗格（第 7.2 节）。
 - 执行者能用哪些工具，由环节的 `tools` 决定。Pi 后台 RPC 和 Rex 窗格都在启动 Pi 时设置 `KNIT_PI_EXECUTOR=1`。桥接入口读到该值就返回，跳过三个主会话工具及全部钩子的注册。`tools` 包含 `external`、写 `all` 或省略时，Pi 仍可发现其他扩展。
 - 结束时：读取报告；对比派发前后在 Worktree 拍的工作区记录，得出相对 Worktree 的改动文件路径，写入主检出的 `record.json`；推进任务状态。改动文件以对比结果为准，不依赖执行者自报。主检出里其他人的改动不计入。
 - 派发执行者要求项目在 Git 仓库里：改动文件是靠 Git 列出文件对比出来的，执行者有没有提交也靠它判断。不在 Git 仓库里的项目，任务由主会话直接做，照样可以确认、完成和交付。要让这类项目也能派发，得另外定怎么列出要对比的文件、跳过哪些目录；现在不做。
@@ -332,7 +335,7 @@ Pi 和 Antigravity 按 Agent 名在 `src/adapters/agents.ts` 登记。派发读�
 - 模型、工具或报告失败后由主会话决定是否重新派发。会话选择见第 7.1 节。
 - 执行进程意外退出时不自动恢复：`run status` 会指出，`run cancel` 把这次执行记为失败，之后才能再派发。
 - 执行目录的进程登记和工作区快照损坏时按第 7.3 节处理。
-- 看执行过程靠会话记录和 `knit run status`；主会话在 Rex 里时还可以直接看窗格（第 7.2 节）。
+- 执行过程可通过会话记录和 `knit run status` 查看。执行者在 Rex 窗格中运行时，也可以直接查看窗格（第 7.2 节）。
 
 ### 7.1 返工
 
@@ -373,7 +376,7 @@ Pi 用 `--session <路径>`，核对原生文件中的会话头、历史交接�
 
 ### 7.2 Rex 窗格
 
-Knit 使用 Rex `0.1.0-preview.25`（API revision 24）起的窗格协议。`knit run worker` 从环境读取主会话所在块的 `REX_BLOCK`。有值时通过浮动窗格启动支持窗格的原生客户端，缺少或为空时直接在后台执行。用户可以在窗格里查看过程、继续输入和处理审批。窗格和后台复用会话执行与报告规则。
+Knit 使用 Rex `0.1.0-preview.25`（API revision 24）起的窗格协议。`knit run worker` 启动时读取主检出的 `.knit/config.json`，配置无效时报告错误并退出。`run.mode` 为 `"auto"`（缺省）且主会话的 `REX_BLOCK` 非空时，worker 尝试通过浮动窗格启动支持窗格的原生客户端。`REX_BLOCK` 缺失或为空，或 `run.mode` 为 `"background"` 时，worker 跳过 `rex`，直接在后台启动客户端。用户可以在窗格里查看过程、继续输入和处理审批。窗格和后台复用会话执行与报告规则。
 
 后台进程用 `rex --autostart=false api call -s "$REX_BLOCK" <方法> <JSON>` 管理窗格。Rex CLI 根据主块定位所属会话，自动在方法参数中补全 `session_id`。后台进程用 `rex --autostart=false wait <窗格块 ID> -s "$REX_BLOCK"` 等待新窗格里的程序结束。
 

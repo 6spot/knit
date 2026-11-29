@@ -30,6 +30,22 @@ test("写了的值生效", (t) => {
   });
 });
 
+test("run.mode 可以省略，也接受 auto 和 background", (t) => {
+  for (const run of [{}, { mode: "auto" }, { mode: "background" }]) {
+    const loaded = loadConfig(projectWithConfig(t, JSON.stringify({ run })));
+    assert.deepEqual(loaded.problems, []);
+    assert.deepEqual(loaded.config.run, run);
+  }
+});
+
+test("run.mode 拒绝其他字符串和非字符串值，指出出错字段", (t) => {
+  for (const mode of ["rex", "", 0, false, null, [], {}]) {
+    const loaded = loadConfig(projectWithConfig(t, JSON.stringify({ run: { mode } })));
+    assert.equal(loaded.config, null);
+    assert.match(loaded.problems.join("\n"), /^\.knit\/config\.json：字段 run\/mode /);
+  }
+});
+
 test("setupTimeoutSeconds 接受缺省、null 和正整数秒", (t) => {
   for (const value of [undefined, null, 2, 0, -1, 0.5, "3", false, {}]) {
     const loaded = loadConfig(projectWithConfig(t, JSON.stringify({ worktree: { setupTimeoutSeconds: value } })));
@@ -103,6 +119,8 @@ test("配置写错时指出问题", (t) => {
     ['{ "handof": {} }', "handof"],
     ['{ "handoff": { "fileBytes": 0 } }', "fileBytes"],
     ['{ "model": "p/m" }', "model"],
+    ['{ "run": null }', "run"],
+    ['{ "run": { "mdoe": "auto" } }', "run/mdoe"],
     ['{ "worktree": { "autoMerge": "true" } }', "autoMerge"],
     ['{ "worktree": { "setp": [] } }', "setp"],
   ];

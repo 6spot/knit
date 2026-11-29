@@ -334,6 +334,28 @@ setInterval(() => {}, 10_000);
   }, `rex wait 进程 ${pid} 退出`);
 });
 
+test("run start 和已准备的 worker 都在启动客户端前拒绝非法 run.mode", async (t) => {
+  const root = runProject(t);
+  const pending = readyTask(root);
+  const workflow = parseWorkflow(readFileSync(join(root, ".knit/workflow.yaml"), "utf8")).workflow;
+  const prepared = prepareRun({ root, taskId: pending.id, workflow, config: loadConfig(root).config, model: null });
+  assert.deepEqual(prepared.problems, []);
+
+  const task = readyTask(root);
+  const rex = inRex(t, root);
+  rex.script({});
+  writeFileSync(join(root, ".knit/config.json"), JSON.stringify({ run: { mode: "rex" } }));
+  for (const args of [["start", task.id], ["worker", prepared.run.id, "--task", pending.id]]) {
+    const result = await rex.knit("run", ...args);
+    assert.equal(result.code, 1, result.stderr);
+    assert.match(result.stderr, /^\.knit\/config\.json：字段 run\/mode /);
+  }
+  assert.equal(existsSync(worktreeOf(root, task)), false);
+  assert.equal(lastRun(root, task), undefined);
+  assert.deepEqual(rex.calls(), []);
+  assert.deepEqual(rex.piLog(), []);
+});
+
 test("Pi 执行文件缺失时 CLI 在建立 Worktree 前拒绝派发", async (t) => {
   const root = runProject(t);
   const task = readyTask(root);
@@ -406,8 +428,9 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
     await waitUntil(() => processesOf(run.id).length === 0, `执行 ${run.id} 的进程退出`);
   });
 
-  check("在窗格里中止之后执行不结束，接着输入就接着做完", async (t) => {
+  check("显式 auto 时可在窗格里中止执行者，继续输入后交回报告", async (t) => {
     const dir = runProject(suite);
+    writeFileSync(join(dir, ".knit/config.json"), JSON.stringify({ run: { mode: "auto" } }));
     const task = readyTask(dir);
     const rex = inRex(t, dir);
     const resume = join(rex.outside, "resume");
@@ -428,6 +451,7 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
     assert.equal(readFileSync(join(dir, RUNS_DIR, run.id, "report.md"), "utf8"), "接着做完了。");
     assert.equal(rex.piLog().filter((line) => line.args !== undefined).length, 1);
     assert.equal(ended.sessionFile, `${RUNS_DIR}/${run.id}/session/fake.jsonl`);
+    assert.deepEqual(rex.panes(), []);
   });
 
   check("取消时窗格里的执行者也被停掉；窗格被关掉时记为失败", async (t) => {
@@ -578,8 +602,9 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
     });
   }
 
-  check("仅凭 REX_BLOCK 在窗格里执行、等待并清理", async (t) => {
+  check("省略 run.mode 时仅凭 REX_BLOCK 在窗格里执行、等待并清理", async (t) => {
     const dir = runProject(suite);
+    writeFileSync(join(dir, ".knit/config.json"), "{}");
     const task = readyTask(dir);
     const rex = inRex(t, dir);
     rex.script({ writes: [{ path: "src/a.ts", content: "export const a = 1;\n" }], texts: ["做完了。"] });
@@ -594,6 +619,7 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
       { verdict: null, failure: null, changedPaths: ["src/a.ts"], sessionFile: `${RUNS_DIR}/${run.id}/session/fake.jsonl` },
     );
     assert.equal(readFileSync(join(runDir, "report.md"), "utf8"), "做完了。");
+    assert.equal(existsSync(join(runDir, "pane.json")), true);
     const calls = rex.calls();
     const api = ["--autostart=false", "api", "call", "-s", rex.env.REX_BLOCK];
     const params = calls.filter(([, command]) => command === "api").map((args) => JSON.parse(args.at(-1)));
@@ -652,18 +678,26 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
     });
   });
 
-  check("缺少 REX_BLOCK 且遗留 REX_SESSION 时直接在后台执行", async (t) => {
-    const dir = runProject(suite);
-    const task = readyTask(dir);
-    const rex = inRex(t, dir, { REX_BLOCK: undefined, REX_SESSION: "session:legacy" });
-    rex.script({ texts: ["后台做完了。"] });
+  [
+    { name: "缺少 REX_BLOCK 且遗留 REX_SESSION 时直接在后台执行", run: {}, env: { REX_BLOCK: undefined, REX_SESSION: "session:legacy" } },
+    { name: "background 在有 REX_BLOCK 时也直接在后台执行", run: { mode: "background" }, env: {} },
+  ].forEach((scenario) => {
+    check(scenario.name, async (t) => {
+      const dir = runProject(suite);
+      writeFileSync(join(dir, ".knit/config.json"), JSON.stringify({ run: scenario.run }));
+      const task = readyTask(dir);
+      const rex = inRex(t, dir, scenario.env);
+      rex.script({ texts: ["后台做完了。"] });
 
-    const run = await finished(dir, task, (await start(rex, dir, task)).id);
-    assert.equal(run.failure, null);
-    assert.deepEqual(rex.calls(), []);
-    const { args } = rex.piLog()[0];
-    assert.equal(args[args.indexOf("--mode") + 1], "rpc");
-    assert.equal(readFileSync(join(dir, RUNS_DIR, run.id, "report.md"), "utf8"), "后台做完了。");
+      const run = await finished(dir, task, (await start(rex, dir, task)).id);
+      assert.equal(run.failure, null);
+      assert.deepEqual(rex.calls(), []);
+      const runDir = join(dir, RUNS_DIR, run.id);
+      assert.equal(existsSync(join(runDir, "pane.json")), false);
+      const { args } = rex.piLog()[0];
+      assert.equal(args[args.indexOf("--mode") + 1], "rpc");
+      assert.equal(readFileSync(join(runDir, "report.md"), "utf8"), "后台做完了。");
+    });
   });
 
   check("窗格开不了时，照旧在后台执行", async (t) => {
