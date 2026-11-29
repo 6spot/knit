@@ -15,7 +15,9 @@ npm run pack:install
 knit --version
 ```
 
-在仓库根目录执行。脚本先通过 `npm ci --include=dev` 按锁文件重新安装依赖，再由 `npm pack` 的 `prepack` 构建，生成并保留根目录的 `knit-<版本>.tgz`，最后从 tgz 安装到 npm 全局位置并校验安装版本。需要下载依赖；任一步失败会停止并返回非零退出码。重复执行会更新该位置已安装的 Knit。`knit init` 不带 `--force` 时只补上没有的文件，已有的不动；`knit init --force` 只重新生成桥接、`workflow.yaml` 和角色文件，覆盖前把和模板不一样的文件备份到 `.knit/.runtime/backups/<时间>/`，`config.json`、`standards/` 和 `tasks/` 任何时候都不覆盖。
+在仓库根目录执行。脚本先通过 `npm ci --include=dev` 按锁文件重新安装依赖，再由 `npm pack` 的 `prepack` 构建，生成并保留根目录的 `knit-<版本>.tgz`，最后从 tgz 安装到 npm 全局位置并校验安装版本。需要下载依赖；任一步失败会停止并返回非零退出码。重复执行会更新该位置已安装的 Knit。
+
+已有项目运行 `knit upgrade` 刷新桥接、合并配置并校验定制流程。`knit init` 只补齐缺失模板。要将全部核心模板和已启用或指定的宿主模板恢复出厂，运行 `knit init --force`，其中包括 `config.json`、`.knit/.gitignore`、流程、角色文件和共享宿主设置。升级与重置都会先将待改写的原件备份到 `.knit/.runtime/backups/<时间>/`。
 
 指定安装位置（例如使用用户目录，避免全局目录权限问题）：
 
@@ -56,6 +58,7 @@ npm install /path/to/knit-0.1.0.tgz
 
 ```text
 knit init                        生成项目的流程、角色文件和配置
+knit upgrade                     升级已有项目的桥接与配置，保留定制流程和角色文件
 knit workflow show               显示流程和每个环节的配置
 knit workflow validate           校验流程文件，有问题时逐条给出行号
 knit workflow validate --env     流程有效后只读检查本机派发环境，列出问题和修复建议

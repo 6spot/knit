@@ -13,13 +13,15 @@ import { WORKFLOW_ANCHOR_NAMES, validateAgentTarget, workflowPrompts, type Workf
 import { findExecutable, gitSync } from "../infrastructure/process.js";
 import { fail, knitRoot, loadWorkflow, projectRoot, taskLabel } from "./shared.js";
 
+function withHostOptions(command: Command): Command {
+  HOST_SPECS.toSorted((a, b) => a.optionOrder - b.optionOrder)
+    .forEach((host) => command.option(`--${host.id}`, host.optionDescription));
+  return command;
+}
+
 export function registerInitCommand(program: Command): void {
-  const init = program.command("init").description("生成项目流程、角色文件和配置；通用规范随安装包加载");
-  for (const host of HOST_SPECS.toSorted((a, b) => a.optionOrder - b.optionOrder)) {
-    init.option(`--${host.id}`, host.optionDescription);
-  }
-  init
-    .option("--force", "备份并恢复流程、角色文件以及本次指定或已有的宿主桥接")
+  withHostOptions(program.command("init").description("补齐项目流程、角色文件和配置，通用规范随安装包加载"))
+    .option("--force", "先备份，再将全部核心模板及已启用或指定的宿主模板恢复出厂（含配置和共享宿主设置）")
     .option("--dir <目录>", "项目目录", process.cwd())
     .action(async (options: HostOptions & { dir: string; force?: boolean }) => {
       const { initGuidance, initProject } = await import("../application/init.js");
@@ -37,6 +39,32 @@ export function registerInitCommand(program: Command): void {
           : [`初始化任务: ${result.task.title}（${result.task.id}，${result.task.file}）`]),
       ];
       process.stdout.write(`${lines.join("\n")}\n`);
+    });
+}
+
+export function registerUpgradeCommand(program: Command): void {
+  withHostOptions(program.command("upgrade").description("升级已有项目的桥接与配置，保留定制流程和角色文件"))
+    .option("--dir <目录>", "项目目录", process.cwd())
+    .action(async (options: HostOptions & { dir: string }) => {
+      const { upgradeProject } = await import("../application/upgrade.js");
+      try {
+        const result = upgradeProject(projectRoot(options.dir), options);
+        const lines = [
+          ...section("已补齐", result.created),
+          ...section("已更新", result.updated),
+          ...section("已合并", result.merged.flatMap((item) => [item.target,
+            ...item.details.map((detail) => `  ${detail}`), `  原件 ${result.backupDir}/${item.target}`])),
+          ...section("已保留", result.kept),
+          result.backupDir ? `备份目录 ${result.backupDir}/` : "本次无需备份",
+        ];
+        process.stdout.write(`${lines.join("\n")}\n`);
+        if (result.workflowProblems.length) return fail([
+          `流程校验失败，请按行号调整 ${WORKFLOW_CONFIG_PATH} 后运行 knit workflow validate`, ...result.workflowProblems,
+        ]);
+        process.stdout.write(`流程校验通过 ${WORKFLOW_CONFIG_PATH}\n`);
+      } catch (error) {
+        fail([error instanceof Error ? error.message : String(error)]);
+      }
     });
 }
 

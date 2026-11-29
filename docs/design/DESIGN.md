@@ -59,24 +59,24 @@ Worktree 的项目目录名来自主检出的真实路径（解析符号链接�
 
 任务状态保存在任务目录的 `task.md` 和 `record.json`。多个 Knit 进程同时写入项目避坑清单时，通过 `.knit/.runtime/locks/pitfalls.lock` 的 SQLite 文件锁依次写入。进程退出时锁会释放。
 
-`config.json` 的字段都可以不写，不认识的字段报错：
+`config.json` 的字段都可省略，读取时会报告未知字段。新项目的模板显式写出以下缺省值。
 
 ```json
 {
   "handoff": { "fileBytes": 16384, "totalBytes": 65536 },
-  "run": { "mode": "background" },
+  "run": { "mode": "auto" },
   "runtime": { "retainDays": 14 },
-  "worktree": { "setup": ["npm ci"], "setupTimeoutSeconds": null, "autoMerge": true }
+  "worktree": { "setup": [], "setupTimeoutSeconds": null, "autoMerge": false }
 }
 ```
 
-`run.mode` 控制执行者的启动方式。默认模板省略此字段，缺省值 `"auto"` 在 Rex 中优先使用浮动窗格。设为 `"background"` 时，执行者在任何终端都直接在后台运行。其他值会使 `knit workflow validate --env`、`knit run start` 和 `knit deliver` 报告 `.knit/config.json` 的字段错误。窗格的启用条件见第 7.2 节。
+`run.mode` 控制执行者的启动方式。缺省值 `"auto"` 在 Rex 中优先使用浮动窗格。设为 `"background"` 时，执行者在任何终端都直接在后台运行。其他值会使 `knit workflow validate --env`、`knit run start` 和 `knit deliver` 报告 `.knit/config.json` 的字段错误。窗格的启用条件见第 7.2 节。
 
 `runtime.retainDays` 指定交付成功后保留已归档运行目录、宿主会话状态和闲置任务锁的天数。字段缺省时保留 14 天，正整数按连续的 24 小时计算，`0` 或 `null` 关闭自动清理。负数、小数和其他类型会导致配置校验报错。清理范围见第 8.2 节。
 
-`worktree.autoMerge` 是布尔值，缺省 `false`。开着时，派发过的任务交付成功后在主检出里合并进当前分支，并删除任务 Worktree 和分支；没有 Worktree 的任务和不在 Git 仓库里的项目不变。一次交付的授权同时覆盖合并和清理，规则见第 8 节。默认配置模板不带这个开关，由项目自己打开。
+`worktree.autoMerge` 是布尔值，缺省 `false`。开着时，派发过的任务交付成功后在主检出里合并进当前分支，并删除任务 Worktree 和分支；没有 Worktree 的任务和不在 Git 仓库里的项目不变。一次交付的授权同时覆盖合并和清理，规则见第 8 节。
 
-`worktree.setup` 是可选的命令数组，数组中的每条命令必须是非空、非纯空白的字符串；空数组等同于不运行。写错时指出 `.knit/config.json` 的字段问题。默认配置模板不带准备命令，项目自己决定要运行什么；`worktree.setupTimeoutSeconds` 可选，正整数表示每条命令最多运行的秒数，缺省或 `null` 表示不限时。派发时的运行规则见第 7 节。
+`worktree.setup` 是可选的命令数组，数组中的每条命令必须是非空、非纯空白的字符串；空数组等同于不运行。写错时指出 `.knit/config.json` 的字段问题。模板中的准备命令数组为空，项目可按需填写。`worktree.setupTimeoutSeconds` 可选，正整数表示每条命令最多运行的秒数，缺省或 `null` 表示不限时。派发时的运行规则见第 7 节。
 
 执行者的模型和返工上限是流程的设置，写在 `workflow.yaml` 里（第 6.1 节），不在这个文件里。
 
@@ -86,6 +86,8 @@ Worktree 的项目目录名来自主检出的真实路径（解析符号链接�
 
 - `task.md` 是需求、状态和结果唯一的存放处。人读它，程序也读它（解析状态和完成条件，把需求部分交给执行者）。它的写法要方便人读，所以里面不放编号、摘要、标记这类内容。
 - `record.json` 只放人不需要读、程序需要的运行记录。
+
+`knit upgrade` 保留整个任务目录，包括执行记录和归档。项目还没有任务时也可以升级，创建开发规范初始化任务的入口是第 4 节的 `knit init`。升级时各类项目文件的处理规则见第 10 节。
 
 ### 3.1 task.md
 
@@ -514,7 +516,8 @@ Knit 使用 Rex `0.1.0-preview.25`（API revision 24）起的窗格协议。`kni
 命令行：
 
 ```
-knit init [--pi] [--agy] [--workbuddy] [--qoder] [--force]
+knit init [--pi] [--agy] [--workbuddy] [--qoder] [--force] [--dir <目录>]
+knit upgrade [--pi] [--agy] [--workbuddy] [--qoder] [--dir <目录>]
 knit task new | ready | close | cancel | list | show
 knit task close <id> --result <总结> [--paths <path...>] [--reason <说明>]   完成 ready 或 active 任务
 knit task close <id> --paths <path...>        给 done 任务补录改动文件，保留状态和结果
@@ -589,11 +592,17 @@ Pi 桥接有 3 个工具：
 
 1. 管理本仓库的是安装版（`npm run pack:install` 装到全局），桥接调用安装版。工作区的 `dist` 可以随意重建。
 2. 升级安装版是显式的一步，在一个任务交付之后做。
-3. 核心文件和宿主桥接的模板在 `assets/templates/`。执行者修改模板。升级安装版后，在主检出运行 `knit init --force` 更新副本，首次启用宿主时加上 `--pi`、`--agy`、`--workbuddy` 或 `--qoder`。四份内置规范在 `assets/standards/`，安装版升级后，下次读取规范就使用新版本。
+3. 核心文件和宿主桥接的模板在 `assets/templates/`。执行者修改模板。升级安装版后，在主检出运行 `knit upgrade` 更新项目副本。可用 `--dir <目录>` 选择项目，首次启用宿主时加上 `--pi`、`--agy`、`--workbuddy` 或 `--qoder`。缺少 `.knit/` 的项目先运行 `knit init`。四份内置规范在 `assets/standards/`，安装版升级后，下次读取规范就使用新版本。
 4. 测试只在临时目录里建夹具，不读本仓库的 `.knit/`、`.pi/` 和 `AGENTS.md`。测试夹具优先通过应用层入口和只读模板仓库复制构造，减少重复启动 CLI 与 `git init` 子进程。
 5. 交付不依赖 `AGENTS.md` 或任何规范文件的摘要。
-6. 普通初始化只补齐核心和本次显式指定的宿主模板。`--force` 还纳入项目中已有任一 Knit 桥接文件的宿主，并补齐该宿主缺少的文件。对 `workflow.yaml`、角色文件和这些宿主的桥接，先将与模板不同的副本按项目相对路径备份到 `.knit/.runtime/backups/<时间>/`，再恢复模板内容。已有的 `config.json`、`.gitignore`、项目规范和任务保留原样。旧版内置规范副本按第 4 节提示迁移。
-7. WorkBuddy 和 Qoder 各自在 `.workbuddy/` 和 `.qoder/` 下安装桥接。目录中的 `knit-hook.sh` 存在，或 `settings.json` 的三个项目钩子之一包含引用本宿主脚本的命令时，`--force` 才自动识别该宿主。普通安装保留已有的自定义设置。显式选择桌面宿主且保留自定义 `settings.json` 时，会逐项核对 `SessionStart`、`UserPromptSubmit`、`PreToolUse` 是否引用本宿主启动脚本，列出缺少的事件，并提示手工合入或使用该宿主的强制安装命令。显式指定 `--force --workbuddy` 或 `--force --qoder` 会备份有差异的文件并恢复对应模板。Antigravity 执行者可以读取这两个目录中的文件，两个目录都受写保护。
+6. 普通 `knit init` 只补齐核心和本次显式指定的宿主模板。`knit upgrade` 和 `knit init --force` 还处理已有 Knit 桥接的宿主。Pi 的扩展文件或 Antigravity 的任一 Knit 插件模板存在即可识别。WorkBuddy 和 Qoder 依据各自的 `knit-hook.sh`，或共享 `settings.json` 中运行本宿主脚本的 `SessionStart`、`UserPromptSubmit`、`PreToolUse` 命令识别。显式普通安装保留已有设置，并提示用 `knit upgrade --<宿主>` 合入缺少的钩子。Antigravity 执行者可以读取这两个桌面宿主目录中的文件，两个目录都受写保护。
+7. `knit upgrade` 先读取所选文件，算出全部变更，再把待改写的原件按项目相对路径备份到 `.knit/.runtime/backups/<时间>/`。配置或共享设置的 JSON 语法损坏时，命令报出路径并在写入前退出，可手工修复后重试。升级逐项报告补齐、更新、合并和保留的文件，以及备份位置。
+
+   - 已安装或指定的宿主取得新版桥接。共享 `settings.json` 只更新或补齐上述三个事件中 Knit 自己的命令。其他顶层设置、权限和事件均保留。Knit 条目需要更换 matcher 时，同组用户钩子仍按原顺序使用各自的 matcher。
+   - `.knit/config.json` 按现行配置 schema 逐字段保留合法值，补齐模板中的缺省值，清理未知字段，用模板缺省替代无效字段。摘要列出新增、清理、替换的键路径和备份原件的位置。`.knit/.gitignore` 保留用户原有行，按模板顺序追加缺少的忽略条目。
+   - `.knit/workflow.yaml` 和两份角色文件保留项目原文，缺失时从模板补齐。最后校验流程。校验失败时已完成的升级仍生效，命令逐行报告问题并返回退出码 1。按行号修正后可用 `knit workflow validate` 核对。再次升级时，内容已符合要求的文件保留原文。
+
+8. `knit init --force` 先按同一路径规则备份所有待改写的原件，再将全部核心模板及已启用或显式指定的宿主模板恢复出厂，包括项目配置、`.knit/.gitignore`、工作流、角色文件和整份共享宿主设置。项目规范和已有任务保留原文。旧版内置规范副本按第 4 节提示迁移。
 
 ## 11. 不做与延后
 

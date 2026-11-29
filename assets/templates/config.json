@@ -1,3 +1,6 @@
 {
-  "handoff": { "fileBytes": 16384, "totalBytes": 65536 }
+  "handoff": { "fileBytes": 16384, "totalBytes": 65536 },
+  "run": { "mode": "auto" },
+  "runtime": { "retainDays": 14 },
+  "worktree": { "setup": [], "setupTimeoutSeconds": null, "autoMerge": false }
 }

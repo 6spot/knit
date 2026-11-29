@@ -6,9 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
-import { CORE_TEMPLATES, initProject } from "../dist/application/init.js";
+import { CORE_TEMPLATES, initGuidance, initProject } from "../dist/application/init.js";
 import { loadConfig, loadStandards } from "../dist/application/project-config.js";
 import { createTask, scanTasks } from "../dist/application/task-store.js";
+import { upgradeProject } from "../dist/application/upgrade.js";
 import { HOST_SPECS } from "../dist/contracts/host.js";
 import { parseTaskDocument } from "../dist/domain/task.js";
 import { parseWorkflow } from "../dist/domain/workflow.js";
@@ -118,27 +119,24 @@ test("桌面端保留已有设置，显式补装时提示接入钩子", (t) => {
     assert.equal(result.code, 0, result.stderr);
     assert.deepEqual(readFileSync(join(dir, target)), own);
     const lines = result.stdout.trimEnd().split("\n");
-    assert.ok(lines.includes(`警告：${target} 保留了已有配置。请手工合入缺少的 SessionStart、UserPromptSubmit、PreToolUse 钩子，或运行 knit init --force --${host} 备份后恢复模板。`));
+    assert.ok(lines.includes(`警告：${target} 保留了已有配置。运行 knit upgrade --${host} 合入缺少的 SessionStart、UserPromptSubmit、PreToolUse 钩子。`));
     assert.ok(lines.includes(hostGuide));
     assert.match(lines.at(-1), /^初始化任务: 完善项目的开发规范/);
-    assert.doesNotMatch(knit(dir, "init").stdout, /警告/);
+    const guidance = (hosts) => initGuidance(dir, hosts, false, initProject(dir, false, hosts).kept).join("\n");
+    assert.doesNotMatch(guidance({}), /警告/);
     const settings = JSON.parse(template(target.slice(1)));
     writeFileSync(join(dir, target), JSON.stringify({ hooks: { SessionStart: settings.hooks.SessionStart } }));
-    const partial = knit(dir, "init", `--${host}`);
-    assert.equal(partial.code, 0, partial.stderr);
-    assert.match(partial.stdout, /缺少的 UserPromptSubmit、PreToolUse 钩子/);
+    assert.match(guidance({ [host]: true }), /缺少的 UserPromptSubmit、PreToolUse 钩子/);
     writeFileSync(join(dir, target), template(target.slice(1)));
-    const again = knit(dir, "init", `--${host}`);
-    assert.equal(again.code, 0, again.stderr);
-    assert.doesNotMatch(again.stdout, /警告|workflow validate --env/);
+    assert.doesNotMatch(guidance({ [host]: true }), /警告|workflow validate --env/);
   }
 });
 
 test("WorkBuddy 可单独或组合安装，强制恢复仅处理启用的桥接", (t) => {
-  for (const flags of [["--workbuddy"], ["--pi", "--agy", "--workbuddy"]]) {
+  for (const hosts of [{ workbuddy: true }, { pi: true, agy: true, workbuddy: true }]) {
     const dir = emptyDir(t);
-    assert.equal(knit(dir, "init", ...flags).code, 0);
-    assert.deepEqual(readdirSync(dir).sort(), flags.includes("--pi") ? [".agents", ".knit", ".pi", ".workbuddy"] : [".knit", ".workbuddy"]);
+    initProject(dir, false, hosts);
+    assert.deepEqual(readdirSync(dir).sort(), hosts.pi ? [".agents", ".knit", ".pi", ".workbuddy"] : [".knit", ".workbuddy"]);
     const settings = ".workbuddy/settings.json";
     const launcher = ".workbuddy/knit-hook.sh";
     assert.equal(readFileSync(join(dir, settings), "utf8"), template(settings.slice(1)));
@@ -180,7 +178,7 @@ test("Qoder 在 Git 项目中单独或组合安装，重复安装保留项目文
     if (flags.length > 1) {
       for (const path of [".pi/extensions/knit.ts", ".agents/plugins/knit/hooks.json", ".workbuddy/knit-hook.sh"]) assert.ok(existsSync(join(root, path)));
     }
-    assert.equal(knit(root, "init", "--qoder").code, 0);
+    initProject(root, false, { qoder: true });
     for (const name of ["settings.json", "knit-hook.sh"]) assert.equal(readFileSync(join(root, ".qoder", name), "utf8"), "project copy");
     const restored = initProject(root, true);
     for (const name of ["qoder/settings.json", "qoder/knit-hook.sh"]) {
@@ -362,28 +360,28 @@ test("其它宿主文件不启用桥接，显式补装后按已有副本恢复�
   assert.equal(readFileSync(join(backup, rules), "utf8"), "项目的插件说明\n");
 });
 
-test("配置、规范和任务不动", (t) => {
+test("普通 init 保留配置和忽略规则，force 备份后重置两者，项目规范和任务保留原文", (t) => {
   const dir = initialized(t);
-  writeFileSync(join(dir, ".knit", "config.json"), '{ "handoff": { "fileBytes": 100 } }\n');
-  appendFileSync(join(dir, ".knit", ".gitignore"), "notes/\n");
-  writeFileSync(join(dir, ".knit", "standards", "a.md"), "项目自己写的\n");
+  const changed = [".knit/config.json", ".knit/.gitignore"];
+  writeFileSync(join(dir, changed[0]), '{ "handoff": { "fileBytes": 100 } }\n');
+  appendFileSync(join(dir, changed[1]), "notes/\n");
+  writeFileSync(join(dir, ".knit/standards/a.md"), "项目自己写的\n");
   assert.deepEqual(createTask(dir, draft).problems, []);
-  const own = [
-    ".knit/config.json",
-    ".knit/.gitignore",
-    ".knit/standards/a.md",
-    ...filesUnder(join(dir, ".knit", "tasks")).map((path) => `.knit/tasks/${path}`),
-  ];
-  assert.equal(own.length > 3, true);
-  const contents = () => own.map((path) => readFileSync(join(dir, path), "utf8"));
-  const before = contents();
+  const own = [".knit/standards/a.md", ...filesUnder(join(dir, ".knit/tasks")).map((path) => `.knit/tasks/${path}`)];
+  const contents = (paths) => paths.map((path) => readFileSync(join(dir, path)));
+  const before = contents(changed);
+  const projectFiles = contents(own);
+  assert.equal(knit(dir, "init").code, 0);
+  assert.deepEqual(contents(changed), before);
+  assert.equal(existsSync(join(dir, ".knit/.runtime/backups")), false);
 
   const result = knit(dir, "init", "--force");
   assert.equal(result.code, 0, result.stderr);
-  assert.deepEqual(contents(), before);
-  assert.deepEqual(filesUnder(join(dir, ".knit", "standards")), ["a.md"]);
-  assert.equal(existsSync(join(dir, ".knit", ".runtime", "backups")), false);
-  assert.doesNotMatch(result.stdout, /已恢复成模板:|备份:/);
+  const backup = join(dir, result.stdout.match(/^备份: (.+)\/$/m)[1]);
+  assert.deepEqual(filesUnder(backup), changed.toSorted());
+  assert.deepEqual(changed.map((path) => readFileSync(join(backup, path))), before);
+  assert.deepEqual(contents(changed).map(String), [template("config.json"), template("gitignore")]);
+  assert.deepEqual(contents(own), projectFiles);
 });
 
 test("已有的同名规范不覆盖", (t) => {
@@ -419,13 +417,179 @@ test("流程模板通过校验", () => {
   assert.notEqual(template("agents/review.md").trim(), "");
 });
 
-test("配置模板等于缺省值", (t) => {
+test("upgrade 从子目录升级已安装的四种宿主，保留项目定制，再次升级无新备份", (t) => {
   const dir = project(t);
-  const defaults = loadConfig(dir);
-  writeFileSync(join(dir, ".knit", "config.json"), template("config.json"));
-  const loaded = loadConfig(dir);
-  assert.deepEqual(loaded.problems, []);
-  assert.deepEqual(loaded, defaults);
+  initProject(dir, false, { pi: true, agy: true, workbuddy: true, qoder: true });
+  const nested = join(dir, "src");
+  mkdirSync(nested);
+  const content = (path) => readFileSync(join(dir, path), "utf8");
+  const custom = {
+    ".knit/workflow.yaml": template("workflow.yaml").replace("# model: provider/模型", "model: custom/model"),
+    ".knit/agents/implement.md": "实现用项目自己的提示词\r\n",
+    ".knit/agents/review.md": "审查提示词，没有结尾换行",
+  };
+  const command = (command) => ({ type: "command", command });
+  const local = command('echo "./.workbuddy/knit-hook.sh"');
+  const foreign = command("sh .qoder/knit-hook.sh user-prompt-submit");
+  const workbuddy = JSON.parse(template("workbuddy/settings.json")).hooks;
+  const qoder = JSON.parse(template("qoder/settings.json")).hooks;
+  const settings = { theme: "dark", permissions: { deny: ["Write(*)"] }, hooks: {
+    SessionStart: [{ hooks: [local, command('sh "./.workbuddy/knit-hook.sh" old'), foreign] }, ...workbuddy.SessionStart],
+    UserPromptSubmit: [{ matcher: "project", hooks: [foreign, command("sh .workbuddy/knit-hook.sh old\nproject-check")] }],
+    PreToolUse: [{ matcher: ".*", hooks: [foreign, ...workbuddy.PreToolUse[0].hooks, local], description: "用户的规则" }],
+    Stop: [{ hooks: [command("sh .workbuddy/knit-hook.sh stop")] }],
+  } };
+  const qoderSettings = { hooks: { UserPromptSubmit: qoder.UserPromptSubmit }, permissions: { allow: ["Read(*)"] } };
+  const changed = {
+    ".knit/config.json": JSON.stringify({ model: "obsolete", handoff: { fileBytes: 321, totalBytes: "64k", oldCap: 8 },
+      run: { mode: "background" }, worktree: { autoMerge: true, setup: ["  npm ci  "] } }),
+    ".knit/.gitignore": "# 项目规则\r\nnotes/\r\n!notes/keep.txt",
+    ".pi/extensions/knit.ts": "旧 Pi 桥接\n",
+    ".agents/plugins/knit/rules/AGENTS.md": "旧插件规则\n",
+    ".workbuddy/knit-hook.sh": "旧启动脚本\n",
+    ".workbuddy/settings.json": JSON.stringify(settings),
+    ".qoder/settings.json": JSON.stringify(qoderSettings),
+  };
+  const missing = [".agents/plugins/knit/hooks.json", ".qoder/knit-hook.sh"];
+  Object.entries({ ...custom, ...changed }).forEach(([path, text]) => writeFileSync(join(dir, path), text));
+  missing.forEach((path) => rmSync(join(dir, path)));
+  const result = knit(nested, "upgrade");
+  assert.equal(result.code, 0, result.stderr);
+  for (const label of ["已补齐", "已更新", "已合并", "已保留", "流程校验通过", "清理 model", "清理 handoff.oldCap",
+    "替换 handoff.totalBytes", "新增 runtime.retainDays", "新增 worktree.setupTimeoutSeconds", "更新 SessionStart", "新增 UserPromptSubmit", "更新 PreToolUse"]) {
+    assert.ok(result.stdout.includes(label), label);
+  }
+  const backup = result.stdout.match(/^备份目录 (.+)\/$/m)[1];
+  assert.ok(result.stdout.includes(`原件 ${backup}/.knit/config.json`));
+  assert.deepEqual(filesUnder(join(dir, backup)), Object.keys(changed).sort());
+  Object.entries(changed).forEach(([path, text]) => assert.equal(content(`${backup}/${path}`), text));
+  Object.entries(custom).forEach(([path, text]) => assert.equal(content(path), text));
+  assert.deepEqual(loadConfig(dir), { problems: [], config: {
+    handoff: { fileBytes: 321, totalBytes: 65536 }, run: { mode: "background" }, runtime: { retainDays: 14 },
+    worktree: { autoMerge: true, setup: ["  npm ci  "], setupTimeoutSeconds: null },
+  } });
+  assert.equal(content(".knit/.gitignore"), `${changed[".knit/.gitignore"]}\r\n.runtime/\r\n`);
+  assert.deepEqual(JSON.parse(content(".workbuddy/settings.json")), { ...settings, hooks: {
+    ...settings.hooks,
+    SessionStart: [{ hooks: [local, ...workbuddy.SessionStart[0].hooks, foreign] }],
+    UserPromptSubmit: [...settings.hooks.UserPromptSubmit, ...workbuddy.UserPromptSubmit],
+    PreToolUse: [{ matcher: ".*", hooks: [foreign], description: "用户的规则" }, ...workbuddy.PreToolUse,
+      { matcher: ".*", hooks: [local], description: "用户的规则" }],
+  } });
+  assert.deepEqual(JSON.parse(content(".qoder/settings.json")), { ...qoderSettings, hooks: qoder });
+  for (const path of [...missing, ".pi/extensions/knit.ts", ".agents/plugins/knit/rules/AGENTS.md", ".workbuddy/knit-hook.sh"]) {
+    assert.equal(content(path), template(path.slice(1)));
+  }
+  const snapshot = () => filesUnder(dir).map((path) => [path, content(path)]);
+  const before = snapshot();
+  const repeated = knit(dir, "upgrade");
+  assert.equal(repeated.code, 0, repeated.stderr);
+  assert.match(repeated.stdout, /本次无需备份\n流程校验通过/);
+  assert.doesNotMatch(repeated.stdout, /已更新|已合并|已补齐/);
+  assert.deepEqual(snapshot(), before);
+});
+
+test("upgrade 在任何写入前拒绝损坏的 JSON，force 可备份损坏原件并重置", (t) => {
+  const dir = initialized(t);
+  initProject(dir, false, { qoder: true });
+  const config = ".knit/config.json";
+  const settings = ".qoder/settings.json";
+  const broken = "{ invalid JSON\r\n";
+  writeFileSync(join(dir, settings), broken);
+  writeFileSync(join(dir, ".knit/.gitignore"), "private/\n");
+  rmSync(join(dir, ".knit/agents/review.md"));
+  for (const path of [config, settings]) {
+    writeFileSync(join(dir, config), path === config ? broken : '{"old":true}');
+    const snapshot = () => filesUnder(dir).map((file) => [file, readFileSync(join(dir, file))]);
+    const before = snapshot();
+    const refused = knit(dir, "upgrade");
+    assert.equal(refused.code, 1);
+    assert.ok(refused.stderr.includes(path), refused.stderr);
+    assert.match(refused.stderr, /不是合法的 JSON.*手工修复.*knit init --force/);
+    assert.deepEqual(snapshot(), before);
+    assert.equal(existsSync(join(dir, ".knit/.runtime/backups")), false);
+  }
+  writeFileSync(join(dir, config), broken);
+  const reset = knit(dir, "init", "--force");
+  assert.equal(reset.code, 0, reset.stderr);
+  const backup = join(dir, reset.stdout.match(/^备份: (.+)\/$/m)[1]);
+  assert.deepEqual(filesUnder(backup), [config, settings, ".knit/.gitignore"].sort());
+  for (const path of [config, settings]) assert.equal(readFileSync(join(backup, path), "utf8"), broken);
+  for (const item of CORE_TEMPLATES) assert.equal(readFileSync(join(dir, item.target), "utf8"), template(item.template));
+  assert.equal(readFileSync(join(dir, settings), "utf8"), template(settings.slice(1)));
+});
+
+test("upgrade 提示初始化，按显式宿主补装，保留无关设置且不创建初始化任务", (t) => {
+  const dir = emptyDir(t);
+  const refused = knit(dir, "upgrade", "--agy");
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /\.knit\/.*knit init/);
+  assert.deepEqual(readdirSync(dir), []);
+  mkdirSync(join(dir, ".knit"));
+  for (const host of ["qoder", "workbuddy"]) mkdirSync(join(dir, `.${host}`));
+  const settings = '{"permissions":{"deny":["Write(*)"]}}\n';
+  writeFileSync(join(dir, ".workbuddy/settings.json"), settings);
+  writeFileSync(join(dir, ".qoder/settings.json"), settings);
+  const result = knit(dir, "upgrade", "--qoder", "--pi");
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /流程校验通过/);
+  assert.deepEqual(readdirSync(join(dir, ".knit")).sort(), [".gitignore", ".runtime", "agents", "config.json", "workflow.yaml"]);
+  assert.equal(existsSync(join(dir, ".pi/extensions/knit.ts")), true);
+  assert.deepEqual(readdirSync(join(dir, ".workbuddy")), ["settings.json"]);
+  assert.equal(readFileSync(join(dir, ".workbuddy/settings.json"), "utf8"), settings);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, ".qoder/settings.json"))), {
+    ...JSON.parse(settings), ...JSON.parse(template("qoder/settings.json")),
+  });
+});
+
+test("共享钩子容器形状冲突或备份无法创建时，upgrade 在写项目文件前退出", (t) => {
+  const dir = project(t);
+  mkdirSync(join(dir, ".workbuddy"));
+  const file = join(dir, ".workbuddy/settings.json");
+  for (const [settings, problem] of [[[], /JSON 对象/], [{ hooks: null }, /hooks 必须是对象/],
+    [{ hooks: { PreToolUse: { custom: true } } }, /hooks.PreToolUse 必须是数组/]]) {
+    writeFileSync(file, JSON.stringify(settings));
+    assert.throws(() => upgradeProject(dir, { workbuddy: true }), problem);
+    assert.equal(readFileSync(file, "utf8"), JSON.stringify(settings));
+    assert.deepEqual(readdirSync(join(dir, ".knit")), []);
+    assert.deepEqual(readdirSync(join(dir, ".workbuddy")), ["settings.json"]);
+  }
+  mkdirSync(join(dir, ".knit/.runtime"));
+  writeFileSync(join(dir, ".knit/.runtime/backups"), "保留的同名文件");
+  writeFileSync(file, "{}");
+  assert.throws(() => upgradeProject(dir, { workbuddy: true }), /backups/);
+  assert.deepEqual(readdirSync(join(dir, ".knit")), [".runtime"]);
+  assert.deepEqual(readdirSync(join(dir, ".workbuddy")), ["settings.json"]);
+  assert.equal(readFileSync(file, "utf8"), "{}");
+});
+
+test("upgrade 保留有问题的流程，最后一次校验逐行诊断旧字段和 YAML 语法", (t) => {
+  const dir = project(t);
+  const file = join(dir, ".knit/workflow.yaml");
+  const old = "version: 1\nstages:\n  - id: implement\n    outdated: true\nretired: true\n";
+  writeFileSync(file, old);
+  const invalid = knit(dir, "upgrade");
+  assert.equal(invalid.code, 1);
+  assert.match(invalid.stdout, /已补齐/);
+  assert.match(invalid.stderr, /按行号调整 .knit\/workflow.yaml/);
+  assert.match(invalid.stderr, /第 4 行.*outdated/);
+  assert.match(invalid.stderr, /第 5 行.*retired/);
+  assert.equal(readFileSync(file, "utf8"), old);
+  assert.equal(readFileSync(join(dir, ".knit/agents/review.md"), "utf8"), template("agents/review.md"));
+  const badYaml = "version: 1\nstages: ]\n";
+  writeFileSync(file, badYaml);
+  assert.match(upgradeProject(dir).workflowProblems.join("\n"), /第 2 行.*YAML 解析失败/);
+  assert.equal(readFileSync(file, "utf8"), badYaml);
+  assert.equal(existsSync(join(dir, ".knit/.runtime/backups")), false);
+});
+
+test("配置模板显式写出运行时各项缺省值", (t) => {
+  const dir = project(t);
+  writeFileSync(join(dir, ".knit/config.json"), template("config.json"));
+  assert.deepEqual(loadConfig(dir), { problems: [], config: {
+    handoff: { fileBytes: 16384, totalBytes: 65536 }, run: { mode: "auto" }, runtime: { retainDays: 14 },
+    worktree: { setup: [], setupTimeoutSeconds: null, autoMerge: false },
+  } });
 });
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));

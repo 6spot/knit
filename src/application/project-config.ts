@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import { arr, bool, int, nullable, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
-import { schemaProblems } from "../contracts/primitives.js";
+import { arr, bool, int, nullable, obj, oneOf, opt, str, type Schema, type Static } from "@earendil-works/pi-schema";
+import { checkSchema, schemaProblems } from "../contracts/primitives.js";
 import { WORKFLOW_CONFIG_PATH } from "../contracts/workflow.js";
 import { PITFALLS_PATH, recordPitfall } from "../domain/pitfalls.js";
 import { BUILTIN_STANDARDS, builtinPath, parseStandard, standardReference, STANDARDS_DIR, type Standard } from "../domain/standards.js";
@@ -71,7 +71,34 @@ export function loadConfig(root: string): ConfigLoadResult {
   };
 }
 
-function parseJson(json: string): unknown {
+export function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** 对象逐字段合并，数组和标量由 loadConfig 使用的同一份 schema 整体验证。 */
+export function mergeConfig(current: unknown, defaults: unknown) {
+  const details: string[] = [];
+  function merge(schema: Schema, value: unknown, fallback: unknown, path: string): unknown {
+    if (value === undefined && fallback === undefined) return undefined;
+    if (schema.type === "object" && (isJsonObject(value) || (value === undefined && isJsonObject(fallback)))) {
+      const fields = schema.properties as Record<string, Schema>;
+      const previous = isJsonObject(value) ? value : {};
+      const prefix = path ? `${path}.` : "";
+      Object.keys(previous).filter((key) => !Object.hasOwn(fields, key))
+        .forEach((key) => details.push(`清理 ${prefix}${key}`));
+      return Object.fromEntries(Object.entries(fields).flatMap(([key, field]) => {
+        const merged = merge(field, previous[key], isJsonObject(fallback) ? fallback[key] : undefined, `${prefix}${key}`);
+        return merged === undefined ? [] : [[key, merged]];
+      }));
+    }
+    if (value !== undefined && checkSchema(schema, value)) return value;
+    details.push(value === undefined ? `新增 ${path}` : `替换 ${path || "$"}（使用模板缺省）`);
+    return fallback;
+  }
+  return { value: merge(ConfigFileSchema, current, defaults, ""), details };
+}
+
+export function parseJson(json: string): unknown {
   try {
     return JSON.parse(json);
   } catch (error) {

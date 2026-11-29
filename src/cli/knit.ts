@@ -39,6 +39,7 @@ async function main() {
   const program = new Command().name("knit").version(pkg.version);
   const commands = new Map<string, () => Promise<void>>([
     ["init", async () => (await import("./project.js")).registerInitCommand(program)],
+    ["upgrade", async () => (await import("./project.js")).registerUpgradeCommand(program)],
     ["workflow", async () => (await import("./project.js")).registerWorkflowCommands(program)],
     ["task", async () => (await import("./task.js")).registerTaskCommands(program)],
     ["standards", async () => (await import("./project.js")).registerStandardsCommands(program)],

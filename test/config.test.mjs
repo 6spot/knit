@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { loadConfig } from "../dist/application/project-config.js";
+import { loadConfig, mergeConfig } from "../dist/application/project-config.js";
 import { project } from "./helpers/cli.mjs";
 
 /** 建一个临时项目；给了内容就写成它的 `.knit/config.json`。 */
@@ -17,6 +17,27 @@ test("没有配置文件时用缺省值", (t) => {
   const defaults = { config: { handoff: { fileBytes: 16384, totalBytes: 65536 } }, problems: [] };
   assert.deepEqual(loadConfig(projectWithConfig(t)), defaults);
   assert.deepEqual(loadConfig(projectWithConfig(t, "{}")), defaults);
+});
+
+test("升级按现行 schema 逐个修复字段，保留合法的空值、零值和命令数组", () => {
+  const defaults = JSON.parse(readFileSync(new URL("../assets/templates/config.json", import.meta.url)));
+  for (const root of [null, 3, "旧配置", []]) {
+    assert.deepEqual(mergeConfig(root, defaults), { value: defaults, details: ["替换 $（使用模板缺省）"] });
+  }
+  const old = {
+    handoff: null, runtime: { retainDays: 0, days: 7 }, run: { mode: "rex" },
+    worktree: { setup: ["keep", "  "], setupTimeoutSeconds: null, autoMerge: true },
+  };
+  const merged = mergeConfig(old, defaults);
+  assert.deepEqual(merged.value, {
+    ...defaults, runtime: { retainDays: 0 }, worktree: { setup: [], setupTimeoutSeconds: null, autoMerge: true },
+  });
+  assert.deepEqual(merged.details.sort(), ["替换 handoff（使用模板缺省）", "清理 runtime.days",
+    "替换 run.mode（使用模板缺省）", "替换 worktree.setup（使用模板缺省）"].sort());
+  const valid = { ...defaults, runtime: { retainDays: null }, worktree: { setup: ["npm ci", "  npm run prepare  "], autoMerge: false } };
+  assert.deepEqual(mergeConfig(valid, defaults), {
+    value: { ...valid, worktree: { ...valid.worktree, setupTimeoutSeconds: null } }, details: ["新增 worktree.setupTimeoutSeconds"],
+  });
 });
 
 test("写了的值生效", (t) => {
