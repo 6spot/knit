@@ -188,7 +188,7 @@ function knitArguments(words: Argument[], valueFlags = ["--dir", "--authorizatio
   return { flags, operands, directories, ...state };
 }
 
-// 与 Pi 模板同步。仅展开、转义和 Knit 名称（含引号拼接）可能引入受检查的调用。
+// 仅展开、转义和 Knit 名称（含引号拼接）可能引入受检查的调用。
 export function canSkipHostCommand(command: string): boolean {
   return !/knit|[$`\\]/i.test(command.replace(/['"]/g, ""));
 }

@@ -150,6 +150,7 @@ const waitersOf = (task) => pgrep(`run wait ${task.id}`);
  */
 async function notificationBridge(t, script) {
   const { dir, bridge, outside } = await bridged(t, script, {
+    symlink: true,
     withStatus: true,
     onMessage: (message, options) => {
       const run = scanTasks(dir).flatMap((task) => task.record?.runs ?? []).find((run) => message.content.includes(run.id));

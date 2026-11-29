@@ -40,6 +40,7 @@ const required = [
   ...HOST_SPECS.flatMap((host) => host.templates.map((template) => `assets/templates/${template}`)),
   ...HOST_SPECS.flatMap((host) => host.hook ? [`dist/adapters/${host.hook.module}`] : []),
   "dist/adapters/antigravity/client.js",
+  "dist/adapters/pi/bridge.js",
   "dist/adapters/pi/pane-worker.js",
   "dist/cli/knit.js",
   ...(process.platform === "darwin" ? ["dist/adapters/antigravity/command-processes"] : []),

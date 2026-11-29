@@ -21,10 +21,12 @@
 
 1. **安装项目桥接。** 在 `src/adapters/` 实现平台适配器，在 `assets/templates/` 添加桥接模板，然后在 `src/contracts/host.ts` 的 `HOST_SPECS` 增加一条声明。`id`、`optionDescription` 和 `optionOrder` 决定 `knit init --<id>` 选项及其帮助。`templates` 按生成顺序列出模板相对路径，安装时在路径前加 `.`。与项目共用设置文件的宿主用 `sharedSettings` 声明目标文件、启动脚本路径和事件名，供 `--force` 识别已有桥接。`controlDirs` 中的项目目录自动纳入 Antigravity 工作树写保护。[宿主注册表](../src/contracts/host.ts)
 
+   Pi 的 `.pi/extensions/knit.ts` 是异步扩展入口。主会话从 `PATH` 上的 `knit` 定位安装包：符号链接直接解析，包装脚本通过 `knit --pi-bridge-path` 返回桥接文件路径。项目入口把项目根目录及 Pi 的模块加载函数交给包内实现。执行者设置 `KNIT_PI_EXECUTOR=1` 后跳过包查找。旧项目用一次 `knit upgrade --pi` 换成薄壳，此后升级安装包并重启 Pi 即可使用新版桥接。[项目入口](../assets/templates/pi/extensions/knit.ts) · [Pi 桥接实现](../src/adapters/pi/bridge.ts)
+
    命令型宿主在 `hook` 中指定相对 `adapters/` 的编译模块路径、导出函数名、命令是否隐藏，以及返回 `null` 时是否静默。CLI 收到 `knit hook <id> <事件>` 后加载该模块，将事件名和标准输入中的 JSON 传给处理函数。打包检查自动核对登记的模板和编译钩子文件。[钩子入口](../src/cli/knit.ts) · [打包检查](../scripts/pack-check.mjs)
 
    普通 `knit init` 生成核心文件，首次启用宿主用对应选项，可以一次指定多个宿主，例如 `knit init --pi --agy --workbuddy --qoder`。`--force` 还会识别已启用的桥接，将有差异的桥接、流程和角色文件按相对路径备份到 `.knit/.runtime/backups/<时间>/` 后再恢复模板。已有配置、规范和任务由项目保留。WorkBuddy 或 Qoder 项目若已有自定义 `settings.json`，普通安装保留原文件，需要把模板中的三个钩子合入其中。[初始化实现](../src/application/init.ts) · [CLI 选项](../src/cli/project.ts) · [模板](../assets/templates/)
-2. **把上下文送进正确的会话。** 首轮提供 `discuss` 规范，选任务后提供任务状态、下一步和对应环节的补充规范。Pi 在每轮构建系统提示时加入这些内容。钩子宿主复用 `hostContext`，按项目、宿主和原生会话标识保存任务选择及内容摘要，只在 Knit 项目的上下文首次出现或内容变化时注入。可在同一项目打开两个会话，分别选中不同任务，确认各自只收到自己的任务状态。[Pi 扩展模板](../assets/templates/pi/extensions/knit.ts) · [共享宿主钩子](../src/application/host-hook.ts)
+2. **把上下文送进正确的会话。** 首轮提供 `discuss` 规范，选任务后提供任务状态、下一步和对应环节的补充规范。Pi 在每轮构建系统提示时加入这些内容。钩子宿主复用 `hostContext`，按项目、宿主和原生会话标识保存任务选择及内容摘要，只在 Knit 项目的上下文首次出现或内容变化时注入。可在同一项目打开两个会话，分别选中不同任务，确认各自只收到自己的任务状态。[Pi 桥接实现](../src/adapters/pi/bridge.ts) · [共享宿主钩子](../src/application/host-hook.ts)
 3. **连接任务选择与交付。** Pi 通过 `knit_task`、`knit_run`、`knit_deliver` 调用 Knit。命令型宿主在工具执行前把 `knit context --use <id>` 或 `knit context --unuse` 绑定到当前会话，复用 `checkHostCommand` 处理命令。交付预览直接放行。实际交付时，CLI 要求提供 `--authorization`，由宿主桥接核对引用能否匹配当前会话的一条真实用户消息。匹配范围是整条消息或其中完整的一行。提取文本时要剔除宿主合成消息和元数据。分别验证预览、原话不符、原话相符，以及宿主自身的拒绝规则。[共享命令处理](../src/application/host-command.ts) · [主会话验收记录](../validation/multi-host-main-session/README.md)
 4. **确定派发后如何继续。** 派发立即返回，结果由发起会话读取。Pi 将整批执行结果或等待错误作为 `[KNIT WAKE]` 卡片送回发起会话。会话空闲时自动开启一轮，忙时在当前工具批次返回后处理。只接入主会话的宿主按实测能力决定是否派发外部执行者：WorkBuddy 桌面沙箱会拦截外部执行者子进程（实测 `Brokered program policy check unavailable`），因此全程降级为使用自身工具与原生子 Agent 完成实现和检查，`PreToolUse` 直接拒绝 `knit run start` 并提示改用原生流程或外部终端。新宿主按实测能力写明采用哪种方式。[Pi 通知卡规范](design/DESIGN.md#91-pi-通知标题) · [WorkBuddy 宿主指引](../src/adapters/workbuddy/host-hook.ts)
 

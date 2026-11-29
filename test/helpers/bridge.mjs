@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -10,10 +10,10 @@ const cli = fileURLToPath(new URL("../../dist/cli/knit.js", import.meta.url));
 
 /**
  * 在 `dir` 里运行 `knit init --pi`，加载生成出来的桥接，传给它一个假的 `pi`。
- * `PATH` 最前面放一个指向 `dist/cli/knit.js` 的 `knit`，测试结束时改回去。
+ * `PATH` 最前面放一个链接或包装脚本，指向本次构建的 CLI。执行者场景使用空目录。
  * 返回 `{ tool, fire, entries, messages, definitions }`：调用工具、触发事件、会话记录、桥接发出的消息及工具声明。
  */
-export async function loadBridge(t, dir, { onMessage = () => {}, executor = false, projection = "buildSessionContext", sessionManager, withStatus = false } = {}) {
+export async function loadBridge(t, dir, { onMessage = () => {}, executor = false, symlink = false, projection = "buildSessionContext", sessionManager, withStatus = false } = {}) {
   const bin = mkdtempSync(join(tmpdir(), "knit-bin-"));
   const path = process.env.PATH;
   const inheritedExecutor = process.env.KNIT_PI_EXECUTOR;
@@ -25,9 +25,9 @@ export async function loadBridge(t, dir, { onMessage = () => {}, executor = fals
     process.env.PATH = path;
     rmSync(bin, { recursive: true, force: true });
   });
-  writeFileSync(join(bin, "knit"), `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`);
-  chmodSync(join(bin, "knit"), 0o755);
-  process.env.PATH = `${bin}${delimiter}${path}`;
+  if (symlink) symlinkSync(cli, join(bin, "knit"));
+  if (!executor && !symlink) writeFileSync(join(bin, "knit"), `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`, { mode: 0o755 });
+  process.env.PATH = executor ? bin : `${bin}${delimiter}${path}`;
 
   const initialized = knit(dir, "init", "--pi");
   assert.equal(initialized.code, 0, initialized.stderr);

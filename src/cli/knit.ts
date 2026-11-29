@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { HOST_SPECS } from "../contracts/host.js";
+import { fileURLToPath } from "node:url";
+import type { HOST_SPECS } from "../contracts/host.js";
 
 // 输出接在管道上、对面先关掉时（`knit task list | grep -q …`）写不进去：命令该做的已经做了，
 // 不当成出错，退出码照旧。
@@ -25,6 +26,11 @@ async function main() {
     return;
   }
   const [command, hostId, event] = process.argv.slice(2);
+  if (command === "--pi-bridge-path" && process.argv.length === 3) {
+    process.stdout.write(`${fileURLToPath(new URL("../adapters/pi/bridge.js", import.meta.url))}\n`);
+    return;
+  }
+  const { HOST_SPECS } = await import("../contracts/host.js");
   const host = HOST_SPECS.find((spec) => spec.id === hostId);
   if (command === "hook" && process.argv.length === 5 && event && !event.startsWith("-") && host &&
       ("hook" in host || (host.id === "pi" && event === "tool-call"))) return runHook(host, event);

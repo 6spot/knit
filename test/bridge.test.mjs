@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { findPackageJSON, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -67,7 +67,42 @@ test("初始化生成桥接", (t) => {
   assert.equal(checked.status, 0, checked.stdout);
 });
 
-test("Pi 执行者加载桥接时跳过全部工具和钩子，保留原有系统提示", async (t) => {
+test("同一项目壳在 PATH 的安装包升级后注册新版工具", async (t) => {
+  const projectDir = emptyDir(t);
+  const installed = knit(projectDir, "init", "--pi");
+  assert.equal(installed.code, 0, installed.stderr);
+  const entry = join(projectDir, BRIDGE);
+  const extension = (await import(pathToFileURL(entry))).default;
+  const bin = emptyDir(t);
+  const cli = join(bin, "old version/dist/cli/knit.js");
+  const bridge = join(bin, "old version/dist/adapters/pi/bridge.js");
+  mkdirSync(dirname(cli), { recursive: true });
+  mkdirSync(dirname(bridge), { recursive: true });
+  writeFileSync(cli, "#!/bin/sh\nexit 1\n", { mode: 0o755 }); // 符号链接路径须零子进程。
+  writeFileSync(bridge, "export function registerPiBridge(api, root) { api(root); }\n");
+  const executable = join(bin, "knit");
+  symlinkSync(cli, executable);
+  const path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; });
+  process.env.PATH = `${bin}:${path}`;
+  const roots = [];
+  await extension((root) => roots.push(root));
+  assert.deepEqual(roots, [realpathSync(projectDir)]);
+
+  rmSync(executable);
+  symlinkSync(fileURLToPath(new URL("../dist/cli/knit.js", import.meta.url)), executable);
+  const tools = [];
+  await extension({ registerTool: (tool) => tools.push(tool.name), on() {} });
+  assert.deepEqual(tools, ["knit_task", "knit_run", "knit_deliver"]);
+  assert.equal(readFileSync(entry, "utf8"), template);
+
+  process.env.PATH = emptyDir(t);
+  await assert.rejects(extension({}), /无法加载 Knit 的 Pi 桥接.*PATH/);
+  writeFileSync(join(process.env.PATH, "knit"), "#!/bin/sh\necho /missing/dist/adapters/pi/bridge.js\n", { mode: 0o755 });
+  await assert.rejects(extension({}), /无法加载 Knit 的 Pi 桥接.*missing\/dist\/adapters\/pi\/bridge.js/);
+});
+
+test("Pi 执行者在 PATH 缺少 knit 时跳过包加载、工具和钩子，保留原有系统提示", async (t) => {
   const bridge = await loadBridge(t, emptyDir(t), { executor: true });
   assert.deepEqual(bridge.definitions, []);
   assert.deepEqual(bridge.events, []);
@@ -575,9 +610,9 @@ test("每轮新建 sections 时，读取失败沿用当前分支的讨论规范�
   bridge.appendMessage({ role: "system", content: "", sections: { knit: `<knit>\n${stable.knit}\n</knit>` } });
   const bin = emptyDir(t);
   const calls = recordKnitCommands(t);
+  await bridge.reload();
   writeFileSync(join(bin, "knit"), `#!/bin/sh\necho '临时读取故障' >&2\nexit 1\n`, { mode: 0o755 });
   process.env.PATH = `${bin}:${process.env.PATH}`;
-  await bridge.reload();
   assert.deepEqual(await sectionsAfterTurn(bridge, {}), stable);
   assert.match(bridge.entries.at(-1).content, /Knit 上下文读不出来：[\s\S]*临时读取故障/);
   const count = bridge.entries.length;

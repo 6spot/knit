@@ -111,7 +111,6 @@ test("hook 的帮助、未知事件及无效参数沿用既有输出与退出码
 });
 
 test("普通命令不加载 shell 解析器，Knit 命令仍使用既有解析及改写", async (t) => {
-  const bridgeTemplate = await import("../assets/templates/pi/extensions/knit.ts");
   const imports = [];
   const hook = registerHooks({ resolve(specifier, context, nextResolve) {
     if (specifier === "sh-syntax") imports.push(specifier);
@@ -124,7 +123,6 @@ test("普通命令不加载 shell 解析器，Knit 命令仍使用既有解析�
     "git diff -- .", "ls .", "cat scripts/build.sh", "rg sh-syntax src/", "npm test -- --dash", "rg --path=. foo",
     "cat foo.bash", "rg source-map", "rg myshell", "rg 'foo bar' .", "source setup", ". setup", "env bash", "base64 file", "eval 'echo hello'", "sh -c 'echo hello'"]) {
     assert.equal(canSkipHostCommand(command), true, command);
-    assert.equal(bridgeTemplate.canSkipHostCommand(command), true, command);
     assert.deepEqual(await inspectHostCommand(command, environment), { command, quotes: [] });
   }
   assert.deepEqual(imports, []);
@@ -132,7 +130,6 @@ test("普通命令不加载 shell 解析器，Knit 命令仍使用既有解析�
     "knit deliver --preview id", "knit context --use id", "knit task new --title example", "knit run start id",
     "$CMD deliver", "$(printf knit) deliver", "echo `date`", "KNIT --version", "echo myKNITfile", "eval 'knit deliver id'"]) {
     assert.equal(canSkipHostCommand(command), false, command);
-    assert.equal(bridgeTemplate.canSkipHostCommand(command), false, command);
   }
   for (const command of ["knit deliver id", 'k"nit" deliver id', "k'n'it deliver id", String.raw`k\nit deliver id`,
     "eval 'knit deliver id'", "sh -c 'knit deliver id'", "bash -c 'knit deliver id'"]) {

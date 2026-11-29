@@ -568,6 +568,8 @@ Qoder 桌面主会话使用自身工具与原生子 Agent 完成实现和检查�
 
 Antigravity 主会话通过 `run_command` 调用 Knit CLI。`knit run start <任务>` 成功后，主会话立即用后台 `run_command` 运行 `knit run wait <任务>`，由后台命令完成通知唤醒会话并读取整批结果。
 
+`knit init --pi` 生成项目入口 `.pi/extensions/knit.ts`。Pi 加载扩展时，入口先检查 `KNIT_PI_EXECUTOR=1`，执行者直接返回。主会话沿 `PATH` 上的 `knit` 符号链接找到同包的 `dist/adapters/pi/bridge.js`；遇到包装脚本时，通过 `knit --pi-bridge-path` 查询其安装路径。入口将项目根目录传给包内桥接，工具、上下文缓存、状态栏与通知都在该项目的会话中工作。
+
 Pi 桥接有 3 个工具：
 
 | 工具 | 动作 |
@@ -623,7 +625,7 @@ Pi 会话中的 Knit 通知使用下列英文标题，保留大写和方括号�
 
 1. 管理本仓库的是安装版（`npm run pack:install` 装到全局），桥接调用安装版。工作区的 `dist` 可以随意重建。
 2. 升级安装版是显式的一步，在一个任务交付之后做。
-3. 核心文件和宿主桥接的模板在 `assets/templates/`。执行者修改模板。升级安装版后，在主检出运行 `knit upgrade` 更新项目副本。可用 `--dir <目录>` 选择项目，首次启用宿主时加上 `--pi`、`--agy`、`--workbuddy` 或 `--qoder`。缺少 `.knit/` 的项目先运行 `knit init`。四份内置规范在 `assets/standards/`，安装版升级后，下次读取规范就使用新版本。
+3. 核心文件和宿主入口的模板在 `assets/templates/`。Pi 桥接正文在 `src/adapters/pi/bridge.ts`。已有完整扩展副本的项目可运行一次 `knit upgrade --pi` 换成薄壳。之后只改桥接正文时，升级 Knit 安装包，重新启动 Pi 即加载新版。入口模板或项目配置有变更时，在主检出运行 `knit upgrade` 更新项目副本。可用 `--dir <目录>` 选择项目，首次启用宿主时加上 `--pi`、`--agy`、`--workbuddy` 或 `--qoder`。缺少 `.knit/` 的项目先运行 `knit init`。四份内置规范在 `assets/standards/`，安装版升级后，下次读取规范就使用新版本。
 4. 测试只在临时目录里建夹具，不读本仓库的 `.knit/`、`.pi/` 和 `AGENTS.md`。测试夹具优先通过应用层入口和只读模板仓库复制构造，减少重复启动 CLI 与 `git init` 子进程。
 5. 交付不依赖 `AGENTS.md` 或任何规范文件的摘要。
 6. 普通 `knit init` 只补齐核心和本次显式指定的宿主模板。`knit upgrade` 和 `knit init --force` 还处理已有 Knit 桥接的宿主。Pi 的扩展文件或 Antigravity 的任一 Knit 插件模板存在即可识别。WorkBuddy 和 Qoder 依据各自的 `knit-hook.sh`，或共享 `settings.json` 中运行本宿主脚本的 `SessionStart`、`UserPromptSubmit`、`PreToolUse` 命令识别。显式普通安装保留已有设置，并提示用 `knit upgrade --<宿主>` 合入缺少的钩子。Antigravity 执行者可以读取这两个桌面宿主目录中的文件，两个目录都受写保护。
