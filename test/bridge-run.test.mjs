@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { RUNS_DIR } from "../dist/application/run-prepare.js";
-import { buildSessionContext, statusLines } from "../dist/application/session-context.js";
+import { buildSessionContext, piNoticeLines, statusLines } from "../dist/application/session-context.js";
 import { createTask, scanTasks } from "../dist/application/task-store.js";
 import { loadBridge } from "./helpers/bridge.mjs";
 import { knit } from "./helpers/cli.mjs";
@@ -169,6 +169,11 @@ function statusText(dir, task) {
   return statusLines(context.task.status).join("\n");
 }
 
+const implementationBody = (task, run, evidence = null) => [
+  `任务：加问候语（${task.id}）`, `实现（pi，${run.id}）：正常结束`, ...(evidence ? [`依据：${evidence}`] : []),
+  `主会话下一步：派发审查环节（knit_run action=start taskId=${task.id}）`, `报告：${RUNS_DIR}/${run.id}/report.md`,
+].join("\n");
+
 /** 等这次执行在记录里结束，并且它的后台进程和假 Pi 都退出。 */
 async function ended(dir, task) {
   await waitUntil(() => lastRun(dir, task).endedAt !== null, "执行结束");
@@ -176,7 +181,9 @@ async function ended(dir, task) {
 }
 
 test("桥接派发透传模型、思考等级、多行指令与 fresh，立即返回并在结束时通知一次", async (t) => {
-  const { dir, bridge, outside, task } = await notificationBridge(t, (outside) => ({ waitFor: join(outside, "go"), writes: [{ path: "src/a.ts", content: "export const a = 1;\n" }] }));
+  const evidence = "node --test → 共 3 项，2 项通过，0 项失败，1 项跳过";
+  const { dir, bridge, outside, task } = await notificationBridge(t, (outside) => ({ waitFor: join(outside, "go"),
+    writes: [{ path: "src/a.ts", content: "export const a = 1;\n" }], texts: ["| 验证命令 | 最终结果 |\n| --- | --- |\n| `node --test` | **共 3 项，2 项通过，0 项失败，1 项跳过** |"] }));
   const other = await bridge.openSession();
   const workflow = join(dir, ".knit/workflow.yaml");
   writeFileSync(workflow, readFileSync(workflow, "utf8").replace("model: fake/model\n", ""));
@@ -216,14 +223,16 @@ test("桥接派发透传模型、思考等级、多行指令与 fresh，立即�
     {
       message: {
         customType: "knit.run-ended",
-        content: `Knit 的执行结束了：\n${text(status)}`,
+        content: implementationBody(task, run, evidence),
         details: { taskId: task.id, notificationId: bridge.messages[0].message.details.notificationId },
         display: true,
       },
       options: steer,
     },
   ]);
-  assert.match(bridge.messages[0].message.content, /^上一次: 实现/m);
+  assert.equal(knit(dir, "run", "wait", task.id).stdout.trimEnd(), text(status));
+  assert.match(text(status), /^上一次: 实现/m);
+  assert.doesNotMatch(text(status), /依据：|\[KNIT WAKE\]/);
   await waitUntil(() => waitersOf(task).length === 0, "knit run wait 退出");
   assert.equal(bridge.messages.length, 1);
   assert.deepEqual(other.messages, []);
@@ -282,7 +291,7 @@ test("两个任务同时执行，直接和嵌套 Bash 只通知发起会话", as
   const expected = tasks.map((task) => ({
     message: {
       customType: "knit.run-ended",
-      content: `Knit 的执行结束了：\n${statusText(dir, task)}`,
+      content: implementationBody(task, lastRun(dir, task)),
       details: { taskId: task.id, notificationId: bridge.messages.find(({ message }) => message.content.includes(task.id)).message.details.notificationId },
       display: true,
     },
@@ -328,9 +337,13 @@ test("并行审查结束后通知一次，裁决用 stage 指定实现环节", a
   const [notice] = bridge.messages;
   assert.equal(notice.message.customType, "knit.run-ended");
   assert.deepEqual(runs().map((run) => run.verdict), ["pass", "changes_requested"]);
-  for (const run of runs()) {
-    assert.ok(notice.message.content.includes(`${run.executor}（pi）：${run.verdict}，.knit/.runtime/runs/${run.id}/report.md`));
-  }
+  const [first, second] = runs();
+  assert.deepEqual(notice.message.content.split("\n"), [
+    `任务：加问候语（${task.id}）`, "review：整批已结束（2 位执行者）",
+    `主会话下一步：核对各成员的结论和报告并裁决分歧，再用 knit_run action=start taskId=${task.id} 派发，在 instruction 中填写裁决，可用 stage 指定环节。`,
+    `first（pi，${first.id}）：审查通过`, `报告：${RUNS_DIR}/${first.id}/report.md`,
+    `second（pi，${second.id}）：要求修改（changes_requested）`, `报告：${RUNS_DIR}/${second.id}/report.md`,
+  ]);
   await waitUntil(() => waitersOf(task).length === 0, "批次等待退出");
   assert.equal(bridge.messages.length, 1);
   const adjudicated = await bridge.tool("knit_run", { action: "start", taskId: task.id, stage: "implement", instruction: "按审查意见修改" });
@@ -386,8 +399,10 @@ test("Shell 派发先于等待完成，单成员取消随整批报告通知", as
   await start.finish();
   await waitUntil(() => bridge.messages.length === 1, "已完成的批次立即通知");
   const notice = bridge.messages[0].message;
-  assert.match(notice.content, /first（pi）：.*已取消/);
-  assert.ok(notice.content.includes(`second（pi）：pass，${RUNS_DIR}/${runs()[1].id}/report.md`));
+  const [first, second] = runs();
+  assert.ok(notice.content.includes(`first（pi，${first.id}）：执行失败。已取消\n日志：${RUNS_DIR}/${first.id}/worker.log`));
+  assert.ok(notice.content.includes(`second（pi，${second.id}）：审查通过\n报告：${RUNS_DIR}/${second.id}/report.md`));
+  assert.ok(!notice.content.includes(`${first.id}/report.md`));
 });
 
 test("worker 意外退出时通知原会话按 run cancel 结算", async (t) => {
@@ -400,13 +415,77 @@ test("worker 意外退出时通知原会话按 run cancel 结算", async (t) => 
   try {
     process.kill(pid, "SIGKILL");
     await waitUntil(() => bridge.messages.length === 1, "worker 消失后返回状态");
-    assert.ok(bridge.messages[0].message.content.includes(`进程已经不在了，没有正常结束；运行 knit run cancel ${task.id}`));
+    assert.deepEqual(bridge.messages[0].message.content.split("\n"), [
+      `任务：加问候语（${task.id}）`, `实现（pi，${run.id}）：执行进程已退出，尚未结算`,
+      `主会话下一步：核对进程诊断后运行 knit run cancel ${task.id} 结算。`, `日志：${RUNS_DIR}/${run.id}/worker.log`,
+    ]);
     assert.equal(lastRun(dir, task).endedAt, null);
   } finally {
     writeFileSync(join(outside, "go"), "");
     assert.equal(knit(dir, "run", "cancel", task.id).code, 0);
     await ended(dir, task);
   }
+});
+
+test("单次审查依据来自本轮报告，报告缺失时仍能核对结论", async (t) => {
+  const sample = readFileSync(new URL("../validation/slim-h1-2026-11/logs/bridge/r-1c8db8635ae7/report.md", import.meta.url), "utf8");
+  const { dir, bridge, task } = await notificationBridge(t, () => ({ texts: [sample] }));
+  writeFileSync(join(dir, ".knit/workflow.yaml"), "version: 1\nmodel: fake/review\nstages:\n  - id: review\n    name: 审查\n    report: {verdict: [pass]}\n");
+  const started = await bridge.tool("knit_run", { action: "start", taskId: task.id });
+  assert.equal(started.isError, undefined, text(started));
+  await waitUntil(() => bridge.messages.length === 1, "单次审查结束");
+  const run = lastRun(dir, task);
+  const result = [`任务：加问候语（${task.id}）`, `审查（pi，${run.id}）：审查通过`];
+  const next = `主会话下一步：核对之后运行 knit_task action=close taskId=${task.id} result=<总结>`;
+  const report = `${RUNS_DIR}/${run.id}/report.md`;
+  assert.deepEqual(bridge.messages[0].message.content.split("\n"), [
+    ...result, "依据：node --test → tests 2 / pass 2 / fail 0，退出码 0，符合要求。", next, `报告：${report}`,
+  ]);
+  await ended(dir, task);
+  const { status } = buildSessionContext(dir, task.id).task;
+  writeFileSync(join(dir, report), '```json\n{"verdict":"pass"}\n```');
+  assert.deepEqual(await piNoticeLines(dir, status), [...result, next, `报告：${report}`]);
+  rmSync(join(dir, report));
+  assert.deepEqual(await piNoticeLines(dir, status), [...result, next, `日志：${RUNS_DIR}/${run.id}/worker.log`]);
+  rmSync(join(dir, RUNS_DIR, run.id, "worker.log"));
+  assert.deepEqual(await piNoticeLines(dir, buildSessionContext(dir, task.id).task.status), [...result, next, `查询：knit run status ${task.id}`]);
+});
+
+test("执行失败只报告登记的原因，找不到报告时给出诊断日志", async (t) => {
+  const { dir, bridge, task } = await notificationBridge(t, () => ({ modelError: "service unavailable" }));
+  const started = await bridge.tool("knit_run", { action: "start", taskId: task.id });
+  assert.equal(started.isError, undefined, text(started));
+  await waitUntil(() => bridge.messages.length === 1, "收到失败记录");
+  const run = lastRun(dir, task);
+  assert.equal(run.failure, "执行者出错：service unavailable");
+  assert.deepEqual(bridge.messages[0].message.content.split("\n"), [
+    `任务：加问候语（${task.id}）`, `实现（pi，${run.id}）：执行失败。${run.failure}`,
+    `主会话下一步：核对失败原因后，派发实现环节（knit_run action=start taskId=${task.id}）`, `日志：${RUNS_DIR}/${run.id}/worker.log`,
+  ]);
+  await ended(dir, task);
+});
+
+test("等待报错沿用派发回执和原始错误，可按 ID 查询而不宣告执行失败", async (t) => {
+  const { dir, bridge, outside } = await bridged(t, () => ({}));
+  const task = readyTask(dir);
+  const start = await shell(bridge, dir, `knit run start ${task.id}`, "start");
+  assert.equal(start.result.status, 0, start.result.stderr);
+  await ended(dir, task);
+  const dispatch = lastRun(dir, task);
+  const original = join(dir, task.dir);
+  const moved = join(outside, "task");
+  renameSync(original, moved);
+  try {
+    await start.finish();
+    await waitUntil(() => bridge.messages.length === 1, "等待命令返回找不到任务的错误");
+    assert.deepEqual(bridge.messages[0].message.content.split("\n"), [
+      `任务：加问候语（${task.id}）`, `实现（${dispatch.id}）：尚未收到执行结果。`, `主会话下一步：运行 knit run status ${task.id} 核对任务状态。`,
+      `等待命令报错：没有任务 ${task.id}；用 knit task list 查看现有任务`,
+    ]);
+  } finally {
+    renameSync(moved, original);
+  }
+  assert.equal(lastRun(dir, task).failure, null);
 });
 
 test("会话结束之后不再等", async (t) => {

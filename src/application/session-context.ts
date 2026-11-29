@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { TaskRecord } from "../contracts/task.js";
 import { PITFALLS_PATH } from "../domain/pitfalls.js";
 import { batchOf, lastPassedReview, nextStep, sessionStage } from "../domain/progress.js";
+import { verificationEvidence } from "../domain/report.js";
 import { standardsForStage, type Standard } from "../domain/standards.js";
 import { currentStatus, type TaskDocument } from "../domain/task.js";
 import type { WorkflowDefinition } from "../domain/workflow.js";
@@ -139,34 +141,31 @@ export function cliDispatchMode(): DispatchMode {
   return process.env.KNIT_HOST === "pi" || (!process.env.KNIT_HOST && process.env.PI_CODING_AGENT === "true" && process.env.KNIT_PI_EXECUTOR !== "1") ? "tools" : "external";
 }
 
-function nextLine(task: SessionTaskStatus, dispatchMode?: DispatchMode): string[] {
+function nextActions(task: SessionTaskStatus, dispatchMode?: DispatchMode): string[] {
   const id = task.frontmatter.id;
   const status = task.status;
   const tools = dispatchMode === "tools";
-  if (status === "draft") return [`下一步: 先确认需求（${tools ? `knit_task action=ready taskId=${id}` : `knit task ready ${id}`}）`];
-  if (status === "done") return [`下一步: 用户授权后交付（${tools ? `knit_deliver taskId=${id}` : `knit deliver ${id}`}）`];
-  if (status === "delivered" || status === "cancelled") return [`下一步: 任务已结束，可取消选中（${tools ? "knit_task action=use，省略 taskId" : "knit context --unuse"}）`];
+  if (status === "draft") return [`先确认需求（${tools ? `knit_task action=ready taskId=${id}` : `knit task ready ${id}`}）`];
+  if (status === "done") return [`用户授权后交付（${tools ? `knit_deliver taskId=${id}` : `knit deliver ${id}`}）`];
+  if (status === "delivered" || status === "cancelled") return [`任务已结束，可取消选中（${tools ? "knit_task action=use，省略 taskId" : "knit context --unuse"}）`];
   const step = task.next;
   if (step === null || step.kind === "running") return [];
   if (step.kind === "arbitrate") {
     const notice = arbitrationNotice(id, step);
     if (tools) notice[notice.length - 1] = `主会话汇总后用 knit_run action=start taskId=${id}，在 instruction 中填写修改指令，可用 stage 指定环节。`;
     if (dispatchMode === "native") notice[notice.length - 1] = `主会话汇总各成员报告，使用当前宿主自身工具与原生子 Agent 完成${step.stage.name}环节和独立检查。`;
-    return [`下一步: ${notice.join("\n")}`];
+    return [notice.join("\n")];
   }
-  if (step.kind === "close") return [`下一步: 核对之后运行 ${tools ? `knit_task action=close taskId=${id} result=<总结>` : `knit task close ${id} --result <总结>`}`];
-  if (step.kind === "limit") {
-    const [first, ...rest] = limitNotice(id, task.workflow, task.record, step);
-    return [`下一步: ${first}`, ...rest];
-  }
+  if (step.kind === "close") return [`核对之后运行 ${tools ? `knit_task action=close taskId=${id} result=<总结>` : `knit task close ${id} --result <总结>`}`];
+  if (step.kind === "limit") return limitNotice(id, task.workflow, task.record, step);
   if (dispatchMode === "native") {
     const close = `knit task close ${id} --result <总结>`;
     const finish = task.frontmatter.verification === "independent" && lastPassedReview(task.record) === undefined
       ? `原生独立检查通过后，运行 ${close} --reason <原生独立检查说明>`
       : `完成后运行 ${close}`;
-    return [`下一步: 使用当前宿主自身工具与原生子 Agent 完成${step.stage.name}环节。${finish}`];
+    return [`使用当前宿主自身工具与原生子 Agent 完成${step.stage.name}环节。${finish}`];
   }
-  return [`下一步: 派发${step.stage.name}环节（${tools ? `knit_run action=start taskId=${id}` : `knit run start ${id}`}）`];
+  return [`派发${step.stage.name}环节（${tools ? `knit_run action=start taskId=${id}` : `knit run start ${id}`}）`];
 }
 
 export function statusLines(task: SessionTaskStatus, dispatchMode?: DispatchMode): string[] {
@@ -180,8 +179,61 @@ export function statusLines(task: SessionTaskStatus, dispatchMode?: DispatchMode
       ...runLines(task, member, dispatchMode),
       ...(member.sessionNotice ? [member.sessionNotice] : []),
     ]) : ["还没有派发过"]),
-    ...(task.members.some(({ run }) => run.endedAt === null) ? [] : nextLine(task, dispatchMode)),
+    ...(task.members.some(({ run }) => run.endedAt === null) ? [] : nextActions(task, dispatchMode).map((line, index) => index === 0 ? `下一步: ${line}` : line)),
   ];
+}
+
+/** 只在 Pi 的后台 wait 返回时读本批报告。单次先提示接手动作，批次把报告留在对应成员下面。 */
+export async function piNoticeLines(root: string, task: SessionTaskStatus): Promise<string[]> {
+  const id = task.frontmatter.id;
+  const label = `任务：${task.frontmatter.title ? `${task.frontmatter.title}（${id}）` : id}`;
+  const query = `knit run status ${id}`;
+  const batch = task.members.length > 1;
+  const members = await Promise.all(task.members.map(async (member) => {
+    const run = member.run;
+    const report = member.report === null ? null : await readFile(join(root, member.report), "utf8").catch(() => null);
+    const evidence = report !== null && run.failure === null ? verificationEvidence(report) : null;
+    const name = batch ? run.executor ?? run.id : task.stageName;
+    const result = [`${name}（${run.agent ?? DEFAULT_AGENT}，${run.id}）：${noticeResult(member)}`, ...(evidence ? [`依据：${evidence}`] : [])];
+    const locations = [
+      ...(report === null ? [] : [`报告：${member.report}`]),
+      ...(member.workerLog && (report === null || run.failure !== null) ? [`日志：${member.workerLog}`] : []),
+      ...(member.pane ? [`Rex 窗格：knit ${run.id}`] : []),
+      ...(report === null && member.workerLog === null && member.sessionFile && existsSync(resolve(root, member.sessionFile)) ? [`会话记录：${member.sessionFile}`] : []),
+    ];
+    return { result, locations: locations.length ? locations : [`查询：${query}`] };
+  }));
+  const next = `主会话下一步：${noticeAction(task, query)}`;
+  if (!members.length) return [label, "尚未收到执行结果。", next];
+  if (!batch) return [label, ...members[0]!.result, next, ...members[0]!.locations];
+  const ended = task.members.every(({ run }) => run.endedAt !== null);
+  return [label, `${task.stageName}：${ended ? "整批已结束" : "整批尚未结算"}（${members.length} 位执行者）`, next,
+    ...members.flatMap(({ result, locations }) => [...result, ...locations])];
+}
+
+function noticeResult(member: SessionTaskStatus["members"][number]): string {
+  const run = member.run;
+  if (run.endedAt === null) return member.worker || member.starting ? "尚未收到执行结果" : "执行进程已退出，尚未结算";
+  if (run.failure !== null) return `执行失败。${run.failure}`;
+  if (run.verdict === null) return "正常结束";
+  if (run.verdict === "pass") return "审查通过";
+  if (run.verdict === "changes_requested") return "要求修改（changes_requested）";
+  if (run.verdict === "blocked") return "审查受阻（blocked）";
+  return `结论为 ${run.verdict}`;
+}
+
+function noticeAction(task: SessionTaskStatus, query: string): string {
+  const id = task.frontmatter.id;
+  const active = task.members.filter(({ run }) => run.endedAt === null);
+  if (active.length && active.every((member) => !member.worker && !member.starting)) return `核对进程诊断后运行 knit run cancel ${id} 结算。`;
+  if (active.length || !task.members.length) return `运行 ${query} 核对任务状态。`;
+  if (task.next?.kind === "arbitrate") {
+    const differs = new Set(task.members.map((member) => noticeResult(member))).size > 1;
+    return `核对各成员的结论和报告${differs ? "并裁决分歧" : "后作出裁决"}，再用 knit_run action=start taskId=${id} 派发，在 instruction 中填写裁决，可用 stage 指定环节。`;
+  }
+  if (task.next?.kind === "limit") return `${task.next.stage.name}环节已达返工上限，运行 ${query} 查看各轮记录和收尾选项。`;
+  const action = nextActions(task, "tools")[0] ?? `运行 ${query} 核对任务状态。`;
+  return task.members.some(({ run }) => run.failure !== null) ? `核对失败原因后，${action}` : action;
 }
 
 type SessionContext = Extract<ReturnType<typeof buildSessionContext>, { kind: "context" }>;
