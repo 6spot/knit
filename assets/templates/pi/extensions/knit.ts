@@ -6,9 +6,10 @@
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { type BigIntStats, readdirSync, statSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 interface ToolResult {
@@ -76,6 +77,10 @@ const dynamicBlocks = ["status", "supplement", "pitfalls"] as const;
 type BlockName = typeof dynamicBlocks[number];
 type Blocks = Record<BlockName, string> & { discussion?: string };
 type Digests = Partial<Record<BlockName, string>>;
+
+interface BlockCache {
+  unselected?: { fingerprint: string; blocks: Blocks };
+}
 
 interface VisibleMessage {
   role: string;
@@ -262,6 +267,7 @@ export default function knitBridge(pi: Pi): void {
     execute: (_toolCallId, params, _signal, _onUpdate, ctx) => deliver(params, ctx),
   });
 
+  const cache: BlockCache = {};
   // 叶子之后出现新的压缩条目时，请求需重新核对。无需补块的检查只记在内存里。
   const checkedLeaf = new Map<string, string>();
   const markChecked = (ctx: Context) => {
@@ -269,7 +275,7 @@ export default function knitBridge(pi: Pi): void {
     if (leaf) checkedLeaf.set(ctx.sessionManager.getSessionId(), leaf.id);
   };
   pi.on("before_agent_start", async (event, ctx) => {
-    const blocks = await readBlocks(ctx);
+    const blocks = await readBlocks(ctx, cache);
     const visible = visibleMessages(ctx);
     const sections = event.systemPromptOptions?.sections;
     if (sections) {
@@ -286,7 +292,7 @@ export default function knitBridge(pi: Pi): void {
   pi.on("turn_end", async (event, ctx) => {
     if (!event.toolResults.length) return;
     const visible = event.context?.contextMessages ?? visibleMessages(ctx);
-    const message = contextDelta(await readBlocks(ctx), withSavedProjection(ctx, visible));
+    const message = contextDelta(await readBlocks(ctx, cache), withSavedProjection(ctx, visible));
     markChecked(ctx);
     if (message) return { entries: [...event.entries, { type: "custom_message", ...message }] };
   });
@@ -299,7 +305,7 @@ export default function knitBridge(pi: Pi): void {
     const saved = savedProjection(tail);
     if (saved) return { messages: insertProjection(messages, summary, saved) };
     if (tail.some((entry) => entry.id === checkedLeaf.get(ctx.sessionManager.getSessionId()))) return;
-    const message = contextDelta(await readBlocks(ctx), messages);
+    const message = contextDelta(await readBlocks(ctx, cache), messages);
     if (!message) {
       markChecked(ctx);
       return;
@@ -401,13 +407,43 @@ export default function knitBridge(pi: Pi): void {
   });
 }
 
-async function readBlocks(ctx: Context): Promise<Blocks> {
+async function readBlocks(ctx: Context, cache: BlockCache): Promise<Blocks> {
   const taskId = selectedTask(ctx);
+  const fingerprint = taskId ? undefined : unselectedFingerprint();
+  if (fingerprint !== undefined && cache.unselected?.fingerprint === fingerprint) return cache.unselected.blocks;
+  if (!taskId) delete cache.unselected;
   const result = await runKnit(["context", "--json", ...(taskId ? [taskId] : [])]);
   if (result.code !== 0) return { status: `Knit 上下文读不出来：\n${result.stderr.trimEnd()}`, supplement: "", pitfalls: "" };
   const blocks = parseBlocks(result.stdout);
   if (!blocks) return { status: "Knit 上下文读不出来：context --json 未返回有效的分块。", supplement: "", pitfalls: "" };
-  return { ...blocks, status: taskId ? blocks.status : "没有选中 Knit 任务。用 knit_task 的 list 查看任务，use 选中。" };
+  if (taskId) return blocks;
+  const unselected = { ...blocks, status: "没有选中 Knit 任务。用 knit_task 的 list 查看任务，use 选中。" };
+  if (fingerprint !== undefined) cache.unselected = { fingerprint, blocks: unselected };
+  return unselected;
+}
+
+function unselectedFingerprint(): string | undefined {
+  const dir = join(ROOT, ".knit/standards");
+  try {
+    const project = statSync(join(ROOT, ".knit"), { bigint: true });
+    const standards = statSync(dir, { bigint: true, throwIfNoEntry: false });
+    if (!project.isDirectory() || (standards && !standards.isDirectory())) return;
+    const entries = standards ? readdirSync(dir, { recursive: true, withFileTypes: true }) : [];
+    const paths = entries.filter((entry) => entry.isDirectory() || (entry.isFile() && entry.name.endsWith(".md")))
+      .map((entry) => relative(ROOT, join(entry.parentPath, entry.name))).sort();
+    return JSON.stringify([
+      statFingerprint(".knit", project),
+      statFingerprint(".knit/standards", standards),
+      ...paths.map((path) => statFingerprint(path, statSync(join(ROOT, path), { bigint: true }))),
+    ]);
+  } catch {
+    // 指纹读不全时交给 CLI；本地 .knit 缺失时它还可能找到父项目。
+    return;
+  }
+}
+
+function statFingerprint(path: string, stat: BigIntStats | undefined) {
+  return [path, stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null];
 }
 
 function parseBlocks(stdout: string): Blocks | undefined {
