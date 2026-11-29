@@ -5,10 +5,10 @@ import { cancelRun, startRun, waitRun } from "../application/run-control.js";
 import { loadConfig } from "../application/project-config.js";
 import { executeRun, readResume } from "../application/run-execute.js";
 import { THINKING_LEVELS } from "../contracts/workflow.js";
-import { buildTaskStatus, cliDispatchMode, statusLines } from "../application/session-context.js";
+import { buildTaskStatus, cliDispatchMode, piNoticeLines, statusLines } from "../application/session-context.js";
 import { fail, knitRoot, loadTask, loadWorkflow, taskLabel } from "./shared.js";
 
-async function waitForRun(dir: string, id: string, timeout?: number): Promise<string[] | null> {
+async function waitForRun(dir: string, id: string, timeout?: number, piNotice = false): Promise<string[] | null> {
   const root = knitRoot(dir);
   if (root === null) return null;
   const waited = await waitRun(root, id, undefined, timeout === undefined ? undefined : Date.now() + timeout * 1000);
@@ -16,7 +16,9 @@ async function waitForRun(dir: string, id: string, timeout?: number): Promise<st
     fail(waited.problems);
     return null;
   }
-  const lines = statusLines(buildTaskStatus(root, waited.task.dir, waited.workflow, waited.task.document, waited.task.record, waited.batchId), cliDispatchMode());
+  const status = buildTaskStatus(root, waited.task.dir, waited.workflow, waited.task.document, waited.task.record, waited.batchId);
+  if (piNotice) return piNoticeLines(root, status);
+  const lines = statusLines(status, cliDispatchMode());
   return waited.timedOut ? [...lines, `等待 ${timeout} 秒后批次仍在运行，可再次运行 knit run wait ${id}`] : lines;
 }
 
@@ -85,11 +87,12 @@ export function registerRunCommands(program: Command): void {
     .description("等任务正在跑的执行结束，然后显示和 status 一样的内容；没有执行在跑时立即返回")
     .option("--dir <目录>", "项目目录", process.cwd())
     .option("--timeout <秒>", "最多等待的秒数（正整数）")
-    .action(async (id: string, options: { dir: string; timeout?: string }) => {
+    .addOption(new Option("--pi-notice", "输出 Pi 唤醒通知正文").hideHelp())
+    .action(async (id: string, options: { dir: string; timeout?: string; piNotice?: boolean }) => {
       if (options.timeout !== undefined && (!/^[1-9]\d*$/.test(options.timeout) || !Number.isSafeInteger(Number(options.timeout)))) {
         return fail(["--timeout 需要正整数秒数"]);
       }
-      const lines = await waitForRun(options.dir, id, options.timeout === undefined ? undefined : Number(options.timeout));
+      const lines = await waitForRun(options.dir, id, options.timeout === undefined ? undefined : Number(options.timeout), options.piNotice);
       if (lines !== null) process.stdout.write(lines.map((line) => `${line}\n`).join(""));
     });
 

@@ -2,6 +2,39 @@
 import { isReportEnum, type ReportFieldType } from "../contracts/workflow.js";
 import { workflowPrompts, type WorkflowDefinition, type WorkflowStage } from "./workflow.js";
 
+const unverified = /示例|举例|预期|期望|需求中的|如果|建议|计划|待验证|未验证|没有验证|待运行|(?:尚未|未|没有)(?:实际)?(?:运行|执行|测试)|沿用|上(?:次|轮|一轮)(?:的)?(?:结果|审查|报告|记录)|(?:验收要求|验收标准|完成条件)[：:]|(?:必须|须要|需要|应当|应该|应)通过/i;
+
+/** 摘一条具体的验证结果。列表、表格和终端摘要均沿用原文中的命令与计数。 */
+export function verificationEvidence(report: string): string | null {
+  const prose = report.replace(/^([ \t]*)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)^\1\2[ \t]*\r?$/gm,
+    (_block, _indent, _fence, language: string, body: string) => {
+      if (!/^(?:text|console|tap|log)?$/i.test(language.trim())) return "";
+      const stats = [...body.matchAll(/^[ \t]*[ℹ#][ \t]+(tests|pass|fail|cancelled|skipped|todo)[ \t]+(\d+)[ \t]*\r?$/gm)];
+      return ["tests", "pass", "fail"].every((name) => stats.some((match) => match[1] === name))
+        ? `结果：${stats.map((match) => `${match[1]} ${match[2]}`).join(" / ")}` : "";
+    });
+  const candidates = prose.split(/(?=^#{1,6} )/m).flatMap((section) => {
+    if (section.startsWith("#") && unverified.test(section.split("\n", 1)[0]!)) return [];
+    const lines = section.split(/\r?\n/).map((line) => line.trim().replace(/^(?:[-*+] |\d+[.)] )/, "").replaceAll("**", "")).filter(Boolean);
+    return lines.flatMap((line, index) => evidenceLine(line, lines[index - 1]) ?? []);
+  });
+  return (candidates.find((entry) => entry.counts) ?? candidates[0])?.text ?? null;
+}
+
+function evidenceLine(line: string, previous?: string) {
+  if (/^[#>{]/.test(line) || unverified.test(line)) return null;
+  const result = /^(?:实际结果|验证结果|验证依据|依据|结果)[：:]\s*(.+)/.exec(line)?.[1];
+  if (previous && unverified.test(previous) && (result || /[：:]$/.test(previous))) return null;
+  const method = result && previous && /验证办法|命令|运行|执行/.test(previous) ? /`([^`]+)`/.exec(previous)?.[1] : undefined;
+  const counts = /\bpass\s+\d+.*\bfail\s+\d+|\d+\s*(?:项|个|条)(?:测试)?(?:全部|全|均)?(?:通过|失败|跳过)|\d+\s*\/\s*\d+\s*(?:项|通过|passed)/i.test(line);
+  const outcome = counts || /通过|失败|退出码\s*`?\d|\b(?:passed|failed)\b/i.test(line);
+  const subject = /`(?!pass`|verdict`|changes_requested`|blocked`)[^`]+`|(?:测试|用例|场景)[「“]|已通过(?:测试|验证)|(?:测试|用例|检查|校验).*(?:通过|失败)|\b(?:npm (?:test|run)|node --test|pytest)\b/.test(line);
+  const observed = /实测|验证了|核对了|确认了|(?:输出|返回|得到)(?:为)?\s*[`"「“\d]/.test(result ?? line);
+  if (!(outcome && (method || subject || counts)) && !(observed && (result || subject))) return null;
+  const text = (result ?? line).replace(/^\|\s*|\s*\|$/g, "").replace(/\s+\|\s+/g, " → ").replaceAll("`", "");
+  return { counts, text: method ? `${method} → ${text}` : text };
+}
+
 const SCALAR_WORDING = {
   string: "字符串",
   "string[]": "字符串数组",

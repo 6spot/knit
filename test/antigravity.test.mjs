@@ -491,7 +491,7 @@ test("后台同一 stream 会话只补报一次，省略 agy 参数，run wait �
   const f = agyFixture(t, t, { tools: "all" });
   const bridge = await loadBridge(t, f.root, { onMessage: (message, options) => {
     assert.equal(lastRun(f.root, f.task).verdict, "pass");
-    assert.match(message.content, /^Agent: antigravity$/m);
+    assert.match(message.content, /^review（antigravity，.+）：审查通过$/m);
     assert.deepEqual(options, { deliverAs: "steer", triggerTurn: true });
   } });
   f.configure();
@@ -508,11 +508,11 @@ test("后台同一 stream 会话只补报一次，省略 agy 参数，run wait �
   assert.ok(!transcript[0].args.some((arg) => /^--(?:model|effort)/.test(arg)));
   assert.match(transcript.findLast((row) => row.type === "USER_INPUT").content, /不要重新做一遍/);
   await until(() => bridge.messages.length > 0);
-  const [stored] = scanTasks(f.root);
-  const workflow = parseWorkflow(readFileSync(join(f.root, ".knit/workflow.yaml"), "utf8")).workflow;
-  const status = buildTaskStatus(f.root, stored.dir, workflow, stored.document, stored.record);
   assert.equal(spawnSync("pgrep", ["-f", `run wait ${f.task.id}`]).status, 1);
-  assert.deepEqual(bridge.messages.map(({ message }) => message.content), [`Knit 的执行结束了：\n${statusLines(status).join("\n")}`]);
+  assert.deepEqual(bridge.messages.map(({ message }) => message.content.split("\n")), [[
+    `任务：加问候语（${f.task.id}）`, `review（antigravity，${run.id}）：审查通过`,
+    `主会话下一步：核对之后运行 knit_task action=close taskId=${f.task.id} result=<总结>`, `报告：.knit/.runtime/runs/${run.id}/report.md`,
+  ]]);
 });
 
 for (const order of ["结算先清理", "会话先收尾", "窗格删除定位文件时结算"]) {

@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { buildSessionContext, contextBlocks } from "../dist/application/session-context.js";
+import { buildSessionContext, contextBlocks, piNoticeLines } from "../dist/application/session-context.js";
 import { createTask } from "../dist/application/task-store.js";
 import { parseTaskDocument, renderTaskDocument } from "../dist/domain/task.js";
 import { findExecutable } from "../dist/infrastructure/process.js";
@@ -525,6 +526,54 @@ function installedPiPackage() {
   const release = join(dirname(launcher), "../install/releases/1.7.0");
   return findPackageJSON("@earendil-works/pi-coding-agent", pathToFileURL(existsSync(release) ? join(release, "index.js") : launcher));
 }
+
+test("Pi 1.7.0 实际卡片显示一次唤醒标题，并完整渲染新旧正文", async (t) => {
+  const pkg = installedPiPackage();
+  if (!pkg) return t.skip("需要本机 Pi 1.7.0 的消息渲染器");
+  const dist = join(dirname(pkg), "dist");
+  const { loadExtensions } = await import(pathToFileURL(join(dist, "core/extensions/loader.js")));
+  const { CustomMessageComponent } = await import(pathToFileURL(join(dist, "modes/interactive/components/custom-message.js")));
+  const { initTheme } = await import(pathToFileURL(join(dist, "modes/interactive/theme/theme.js")));
+  const { convertToLlm } = await import(pathToFileURL(join(dist, "core/messages.js")));
+  const dir = project(t);
+  const received = Promise.withResolvers();
+  const bridge = await loadBridge(t, dir, { onMessage: received.resolve });
+  const loaded = await loadExtensions([join(dir, BRIDGE)], dir);
+  assert.deepEqual(loaded.errors, []);
+  const renderers = loaded.extensions[0].messageRenderers;
+  assert.deepEqual([...renderers.keys()], ["knit.run-ended"]);
+  initTheme("dark");
+  const id = "k-9f53fcd7cbe6";
+  const archived = (file) => readFileSync(new URL(`../validation/slim-h1-2026-11/logs/${file}`, import.meta.url), "utf8");
+  const old = archived("bridge-flow.log").match(/^  b48572ec (.+)$/m)[1].replaceAll(" ⏎ ", "\n");
+  const runId = "r-1c8db8635ae7";
+  const report = `.knit/.runtime/runs/${runId}/report.md`;
+  mkdirSync(dirname(join(dir, report)), { recursive: true });
+  writeFileSync(join(dir, report), archived(`bridge/${runId}/report.md`));
+  const doc = readFileSync(new URL("../docs/design/DESIGN.md", import.meta.url), "utf8");
+  const example = doc.split("### 9.1 Pi 通知标题")[1].match(/```text\n([^]*?)\n```/)[1];
+  const completed = (await piNoticeLines(dir, {
+    frontmatter: { id, title: "greet 支持自定义问候语" }, stageName: "审查", status: "active", next: { kind: "close" },
+    members: [{ run: JSON.parse(archived("bridge/record.json")).runs.find((run) => run.id === runId), report, workerLog: null }],
+  })).join("\n");
+  assert.equal(`[KNIT WAKE]\n${completed}`, example);
+  // 无标题的成功回执仍按 ID 查询，实际 wait 在此项目找不到任务。
+  const call = { toolName: "bash", toolCallId: "start", input: { command: `knit run start ${id}` } };
+  await bridge.fire("tool_call", call);
+  await bridge.fire("tool_result", { ...call, isError: false, content: [{ type: "text", text: "" }] });
+  const notice = await received.promise;
+  assert.equal(notice.content, `任务：${id}\n执行：尚未收到执行结果。\n主会话下一步：运行 knit run status ${id} 核对任务状态。\n等待命令报错：没有任务 ${id}；用 knit task list 查看现有任务`);
+  const oldMessages = old.split("\n").map((line) => ({ type: "text", text: line }));
+  for (const content of [completed, notice.content, old, oldMessages]) {
+    const body = typeof content === "string" ? content : old;
+    const message = { role: "custom", ...notice, content, timestamp: 0 };
+    const card = new CustomMessageComponent(message, renderers.get(message.customType));
+    const visible = (width) => card.render(width).map((line) => stripVTControlCharacters(line).trimEnd()).join("\n").trim();
+    assert.deepEqual(visible(180).split("\n").map((line) => line.trimStart()), ["[KNIT WAKE]", ...body.split("\n")]);
+    assert.equal(visible(32).replace(/\s/g, ""), (`[KNIT WAKE]\n${body}`).replace(/\s/g, ""));
+    assert.deepEqual(convertToLlm([message])[0].content, typeof content === "string" ? [{ type: "text", text: body }] : content);
+  }
+});
 
 test("Pi 1.7.0 离线工具批次先返回全部结果，随后在下一次请求前消费 steer", async (t) => {
   const pkg = installedPiPackage();

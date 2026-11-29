@@ -1,0 +1,31 @@
+{
+  "confirmedDigest": "548b023b84e6b99794bfd327c4335a9d5242d4db39fdc1b2116a1a567d696128",
+  "changedPaths": [],
+  "runs": [
+    {
+      "id": "r-4895589de634",
+      "stage": "implement",
+      "agent": "pi",
+      "startedAt": "2026-11-28T16:52:58.821Z",
+      "endedAt": "2026-11-28T17:20:25.990Z",
+      "verdict": null,
+      "failure": null,
+      "requirementDigest": "548b023b84e6b99794bfd327c4335a9d5242d4db39fdc1b2116a1a567d696128",
+      "changedPaths": [
+        "assets/templates/pi/extensions/knit.ts",
+        "docs/AGENT-INTEGRATION.md",
+        "docs/design/DESIGN.md",
+        "src/application/session-context.ts",
+        "src/cli/run.ts",
+        "src/domain/report.ts",
+        "test/antigravity.test.mjs",
+        "test/bridge-run.test.mjs",
+        "test/bridge.test.mjs",
+        "test/report.test.mjs"
+      ],
+      "sessionFile": ".knit/.runtime/runs/r-4895589de634/session/2026-11-28T16-52-59-095Z_c5e9a2a7-cc6f-438b-8c17-4857bed30d6f.jsonl",
+      "resumeId": "/Users/me/IdeaProjects/knit/.knit/.runtime/runs/r-4895589de634/session/2026-11-28T16-52-59-095Z_c5e9a2a7-cc6f-438b-8c17-4857bed30d6f.jsonl"
+    }
+  ],
+  "authorization": "user:69c91d26 统一 Pi 唤醒通知卡的标题与正文（k-\n  0d9a91dcae05）、缩短 Pi\n  未选任务时读取上下文的启动耗时（k-d0246494491e） 合并\n  → 在 Pi 底部状态栏显示运行中的 Knit 任务（k-\n  52550d8dd175） → 将 Pi\n  项目桥接收进安装包并改为薄转发壳（k-33133c358e51）"
+}

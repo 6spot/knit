@@ -2,7 +2,7 @@
  * Knit 的 Pi 桥接。由 knit init 生成，knit init --force 会把它恢复成模板。
  *
  * 每个工具动作对应一条 knit 命令，成功派发后附上本会话的等待提示。
- * 只 import Node 自带的模块，只用去掉之后不影响运行的类型写法：Pi 去掉类型之后直接运行这个文件。
+ * 命令只用 Node 内置模块。卡片使用 Pi 提供的 TUI 文本组件，随终端宽度换行。
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -22,7 +22,16 @@ interface ToolResultContent {
   structuredContent?: unknown;
 }
 
+interface NoticeComponent {
+  render(width: number): string[];
+  invalidate(): void;
+}
+
 interface Pi {
+  registerMessageRenderer?(customType: "knit.run-ended", renderer: (
+    message: { content: string | { type: string; text?: string }[] }, options: { outputPad: number },
+    theme: { fg(color: "customMessageLabel", text: string): string; bg(color: "customMessageBg", text: string): string },
+  ) => NoticeComponent): void;
   registerTool<Params>(tool: {
     name: string;
     label: string;
@@ -170,21 +179,32 @@ export function canSkipHostCommand(command: string): boolean {
   return !/knit|[$`\\]/i.test(command.replace(/['"]/g, ""));
 }
 
-export default function knitBridge(pi: Pi): void {
+export default async function knitBridge(pi: Pi): Promise<void> {
   if (process.env.KNIT_PI_EXECUTOR === "1") return;
+  if (pi.registerMessageRenderer) {
+    const tui = "@earendil-works/pi-tui";
+    const { Text }: { Text: new (text: string, padX: number, padY: number, bg: (line: string) => string) => NoticeComponent } = await import(tui);
+    pi.registerMessageRenderer("knit.run-ended", (message, { outputPad }, theme) => {
+      const body = typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+      return new Text(`${theme.fg("customMessageLabel", "[KNIT WAKE]")}\n${body}`, outputPad, 1, (line) => theme.bg("customMessageBg", line));
+    });
+  }
   // 正在等执行结束的 knit run wait，按任务 id 记。派发成功时才启动：这个函数可能在没有会话的调用里运行。
   const waiting = new Map<string, BatchWait>();
   const pending = new Map<string, PendingNotice>();
-  const shellCalls = new Map<string, { run: ShellRunAction; finish: (success: boolean) => void }[]>();
+  const shellCalls = new Map<string, { run: ShellRunAction; finish: (success: boolean, lines?: string[]) => void }[]>();
   const session = { closed: false, checkAfterCompaction: false };
   const trackRun = (action: RunParams["action"], taskId: string) => {
     const batch = action === "cancel" ? waiting.get(taskId) : undefined;
     const cancel = batch && Promise.withResolvers<void>();
     if (batch && cancel) batch.cancel = Promise.all([batch.cancel, cancel.promise]);
-    return (success: boolean) => {
+    return (success: boolean, lines: string[] = []) => {
       if (success && action === "cancel" && (!batch || waiting.get(taskId) === batch)) stopWaiting(waiting, taskId);
       cancel?.resolve();
-      if (success && !session.closed && action === "start") notifyWhenEnded(pi, waiting, pending, taskId);
+      if (success && !session.closed && action === "start") {
+        const receipt = lines.find((line) => line.startsWith("已派发 ") && line.includes(`（${taskId}）：`));
+        notifyWhenEnded(pi, waiting, pending, taskId, receipt);
+      }
     };
   };
 
@@ -238,7 +258,7 @@ export default function knitBridge(pi: Pi): void {
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
       const finish = params.action === "cancel" && params.runId !== undefined ? undefined : trackRun(params.action, params.taskId);
       const result = await run(params, ctx);
-      finish?.(!result.isError);
+      finish?.(!result.isError, result.content[0]!.text.split("\n"));
       if (!result.isError && params.action === "start") result.content[0]!.text += `\n${waitingHint}`;
       return result;
     },
@@ -348,7 +368,7 @@ export default function knitBridge(pi: Pi): void {
       const success = !event.isError && (!run.needsReceipt || lines.some((line) => run.action === "start"
         ? line.startsWith("已派发 ") && line.includes(`（${run.taskId}）：`)
         : line.includes(`（${run.taskId}）的执行 `)));
-      finish(success);
+      finish(success, lines);
       return success && run.action === "start";
     });
     if (started.includes(true)) {
@@ -559,10 +579,10 @@ async function run(params: RunParams, ctx: Context): Promise<ToolResult> {
 }
 
 /** run wait 等到整批成员入账，stdout 包含各自的报告路径和结果。每次派发只启动一个等待进程。 */
-function notifyWhenEnded(pi: Pi, waiting: Map<string, BatchWait>, pending: Map<string, PendingNotice>, taskId: string): void {
+function notifyWhenEnded(pi: Pi, waiting: Map<string, BatchWait>, pending: Map<string, PendingNotice>, taskId: string, receipt?: string): void {
   // 上一次执行刚结束、它的等待还没退出时：换成等这一次的。
   stopWaiting(waiting, taskId);
-  const wait = startKnit(["run", "wait", taskId]);
+  const wait = startKnit(["run", "wait", taskId, "--pi-notice"]);
   const batch: BatchWait = { child: wait.child };
   waiting.set(taskId, batch);
   void wait.result.then(async (ended) => {
@@ -572,11 +592,21 @@ function notifyWhenEnded(pi: Pi, waiting: Map<string, BatchWait>, pending: Map<s
     waiting.delete(taskId);
     const message: RunNotice = {
       customType: "knit.run-ended", details: { taskId, notificationId: randomUUID() }, display: true,
-      content: ended.code === 0 ? `Knit 的执行结束了：\n${ended.stdout.trimEnd()}` : `等不到 ${taskId} 的执行结束：\n${ended.stderr.trimEnd()}`,
+      content: ended.code === 0 ? ended.stdout.trimEnd() : waitErrorNotice(taskId, receipt, ended),
     };
     pending.set(message.details.notificationId, { message, retried: false });
     pi.sendMessage(message, steer);
   });
+}
+
+function waitErrorNotice(taskId: string, receipt: string | undefined, ended: CommandResult): string {
+  const [title, dispatch] = receipt?.slice("已派发 ".length).split(`（${taskId}）：`) ?? [];
+  return [
+    `任务：${title ? `${title}（${taskId}）` : taskId}`,
+    `${dispatch || "执行"}：尚未收到执行结果。`,
+    `主会话下一步：运行 knit run status ${taskId} 核对任务状态。`,
+    `等待命令报错：${ended.stderr.trimEnd() || ended.stdout.trimEnd() || `退出码 ${ended.code}`}`,
+  ].join("\n");
 }
 
 /** 先从表里去掉再杀：它退出时已经不在表里，不会发消息。 */
