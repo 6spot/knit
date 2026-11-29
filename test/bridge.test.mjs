@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { channel } from "node:diagnostics_channel";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { findPackageJSON, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -316,8 +317,25 @@ async function sectionsAfterTurn(bridge, sections = {}) {
   return event.systemPromptOptions.sections;
 }
 
-test("首轮直接讨论，每轮完整提供 discuss 规范，不改任务和执行记录", async (t) => {
+function recordKnitCommands(t) {
+  const calls = [];
+  const children = channel("child_process");
+  // 诊断通道在构造时发布，spawn 事件触发时才能读到命令和参数。
+  const record = ({ process: child }) => child.once("spawn", () => {
+    if (child.spawnfile === "knit") calls.push(child.spawnargs.slice(1));
+  });
+  children.subscribe(record);
+  t.after(() => children.unsubscribe(record));
+  return calls;
+}
+
+const endReadTurn = (bridge) => bridge.fire("turn_end", { toolResults: [
+  { role: "toolResult", toolName: "read", toolCallId: "read-1", content: [{ type: "text", text: "已读取" }], isError: false, timestamp: 1 },
+] });
+
+test("首轮注入完整讨论规范，未选任务的两个钩子在每个桥接实例内复用分块", async (t) => {
   const { dir, bridge } = await bridged(t);
+  const calls = recordKnitCommands(t);
   mkdirSync(join(dir, ".knit/standards/nested"));
   writeFileSync(join(dir, ".knit/standards/nested/writing.md"),
     "---\ntitle: 项目讨论规范\nstages: [discuss]\n---\n\n- 写清产出和完成条件。\n- 保留项目特有的讨论约束。\n");
@@ -336,6 +354,79 @@ test("首轮直接讨论，每轮完整提供 discuss 规范，不改任务和�
   assert.equal(bridge.entries[1].customType, "knit.context");
   assert.equal(bridge.entries[1].display, false);
   assert.match(bridge.entries[1].content, /没有选中 Knit 任务/);
+  const command = ["context", "--json", "--dir", realpathSync(dir)];
+  assert.equal(await endReadTurn(bridge), undefined);
+  assert.deepEqual(calls, [command]);
+
+  const other = await bridge.openSession();
+  const firstBoundary = await endReadTurn(other);
+  assert.equal(firstBoundary.entries[0].content, bridge.entries[1].content);
+  assert.deepEqual(firstBoundary.entries[0].details, bridge.entries[1].details);
+  assert.deepEqual(await sectionsAfterTurn(other), { knit: first.knit });
+  assert.equal(await endReadTurn(bridge), undefined);
+  assert.deepEqual(calls, [command, command]);
+});
+
+test("未选任务时编辑规范和避坑清单、增删嵌套文件或改变目录状态会重新读取", async (t) => {
+  const { dir, bridge } = await bridged(t);
+  const calls = recordKnitCommands(t);
+  const knitDir = join(dir, ".knit");
+  const standards = join(knitDir, "standards");
+  const nested = join(standards, "nested");
+  mkdirSync(nested);
+  const rule = join(nested, "rule.md");
+  const markdown = (body) => `---\ntitle: 项目讨论规范\nstages: [discuss]\n---\n\n${body}\n`;
+  const writePitfalls = (body) => writeFileSync(join(standards, "pitfalls.md"), `---\ntitle: 避坑清单\n---\n\n## discuss\n\n${body}\n`);
+  const refresh = async () => {
+    const before = calls.length;
+    const sections = await sectionsAfterTurn(bridge);
+    assert.deepEqual(sections, { knit: discussion(dir) });
+    assert.equal(calls.length, before + 1);
+    return sections.knit;
+  };
+  const time = new Date("2024-01-01T00:00:00Z");
+  writeFileSync(rule, markdown("讨论甲"));
+  utimesSync(rule, time, time);
+  writePitfalls("避坑甲");
+  assert.match(await refresh(), /讨论甲/);
+  assert.match(bridge.entries.at(-1).content, /避坑甲/);
+  writeFileSync(rule, markdown("讨论乙"));
+  utimesSync(rule, time, time);
+  assert.match(await refresh(), /讨论乙/);
+  writePitfalls("避坑乙");
+  const delta = (await endReadTurn(bridge)).entries.at(-1);
+  assert.deepEqual(Object.keys(delta.details.digests), ["pitfalls"]);
+  assert.match(delta.content, /避坑乙/);
+  assert.equal(calls.length, 3);
+
+  const extra = join(nested, "extra.md");
+  writeFileSync(extra, markdown("新增规范"));
+  assert.match(await refresh(), /nested\/extra\.md/);
+  rmSync(extra);
+  assert.doesNotMatch(await refresh(), /新增规范/);
+  mkdirSync(join(knitDir, "tasks-backup"));
+  await refresh();
+  rmSync(standards, { recursive: true });
+  assert.doesNotMatch(await refresh(), /项目讨论规范/);
+  assert.match(bridge.entries.at(-1).content, /此前注入的避坑条目已不再适用/);
+  assert.equal(await endReadTurn(bridge), undefined);
+  assert.equal(calls.length, 7);
+  writeFileSync(standards, "暂时不是目录");
+  await sectionsAfterTurn(bridge);
+  assert.match(bridge.entries.at(-1).content, /Knit 上下文读不出来/);
+  rmSync(standards);
+  mkdirSync(standards);
+  writeFileSync(join(standards, "back.md"), markdown("已恢复规范"));
+  assert.match(await refresh(), /已恢复规范/);
+
+  const saved = join(dir, "saved");
+  renameSync(knitDir, saved);
+  await endReadTurn(bridge);
+  assert.match(bridge.entries.at(-1).content, /没有 \.knit\/ 目录/);
+  renameSync(saved, knitDir);
+  assert.match(await refresh(), /已恢复规范/);
+  assert.ok(bridge.entries.at(-1).content.includes(HINT));
+  assert.equal(calls.length, 11);
 });
 
 test("草稿切换、取消选择和待交付任务：每轮保留讨论规范并按路径去重", async (t) => {
@@ -416,10 +507,16 @@ test("用户明确要求后用现有工具建草稿、写需求，成功或失�
   assert.deepEqual(paths((await sectionsAfterTurn(bridge)).knit), DISCUSSION_PATHS);
 });
 
-test("选中任务读不出来时仍保留讨论规范，缺少事件 sections 时不报错", async (t) => {
+test("选中任务逐次读取，失效 ID 保留讨论规范，取消选择恢复未选提示", async (t) => {
   const { dir, bridge } = await bridged(t);
   const task = draft(dir, "会被删掉");
+  const calls = recordKnitCommands(t);
+  const stable = { knit: discussion(dir) };
+  assert.deepEqual(await sectionsAfterTurn(bridge), stable);
   await bridge.tool("knit_task", { action: "use", taskId: task.id });
+  assert.deepEqual(await sectionsAfterTurn(bridge), stable);
+  assert.ok(bridge.entries.at(-1).content.includes(task.id));
+  assert.equal(await endReadTurn(bridge), undefined);
   rmSync(join(dir, dirname(task.file)), { recursive: true });
   const before = structuredClone(bridge.entries);
   const missing = buildSessionContext(dir, task.id);
@@ -429,6 +526,13 @@ test("选中任务读不出来时仍保留讨论规范，缺少事件 sections �
   assert.ok(bridge.entries.at(-1).content.includes(`选中的 Knit 任务 ${task.id} 读不出来：\n${missing.problems.join("\n")}`));
   assert.deepEqual(bridge.entries.slice(0, -1), before);
   await bridge.fire("before_agent_start", {});
+  await bridge.tool("knit_task", { action: "use" });
+  assert.deepEqual(await sectionsAfterTurn(bridge), stable);
+  assert.ok(bridge.entries.at(-1).content.includes(HINT));
+  const selected = ["context", "--json", task.id];
+  assert.deepEqual(calls.map((args) => args.slice(0, -2)), [
+    ["context", "--json"], ["task", "show", task.id], selected, selected, selected, selected,
+  ]);
 });
 
 test("每轮新建 sections 时，读取失败沿用当前分支的讨论规范，成功的空块生效", async (t) => {
@@ -436,8 +540,8 @@ test("每轮新建 sections 时，读取失败沿用当前分支的讨论规范�
   const stable = await sectionsAfterTurn(bridge);
   bridge.appendMessage({ role: "system", content: "", sections: { knit: `<knit>\n${stable.knit}\n</knit>` } });
   const bin = emptyDir(t);
-  const calls = join(bin, "calls");
-  writeFileSync(join(bin, "knit"), `#!/bin/sh\necho call >> '${calls}'\necho '临时读取故障' >&2\nexit 1\n`, { mode: 0o755 });
+  const calls = recordKnitCommands(t);
+  writeFileSync(join(bin, "knit"), `#!/bin/sh\necho '临时读取故障' >&2\nexit 1\n`, { mode: 0o755 });
   process.env.PATH = `${bin}:${process.env.PATH}`;
   await bridge.reload();
   assert.deepEqual(await sectionsAfterTurn(bridge, {}), stable);
@@ -446,12 +550,16 @@ test("每轮新建 sections 时，读取失败沿用当前分支的讨论规范�
   await bridge.requestMessages();
   assert.deepEqual(await sectionsAfterTurn(bridge, {}), stable);
   assert.equal(bridge.entries.length, count);
-  assert.equal(readFileSync(calls, "utf8"), "call\ncall\n");
-  writeFileSync(join(bin, "knit"), "#!/bin/sh\necho '{'\n");
-  assert.deepEqual(await sectionsAfterTurn(bridge, {}), stable);
-  assert.match(bridge.entries.at(-1).content, /未返回有效的分块/);
+  assert.equal(calls.length, 2);
+  for (const invalid of ["{", '{"discussion":"","status":"","supplement":"","pitfalls":null}']) {
+    writeFileSync(join(bin, "knit"), `#!/bin/sh\necho '${invalid}'\n`);
+    assert.deepEqual(await sectionsAfterTurn(bridge, {}), stable);
+    assert.match(bridge.entries.at(-1).content, /未返回有效的分块/);
+  }
   writeFileSync(join(bin, "knit"), `#!/bin/sh\necho '{"discussion":"","status":"","supplement":"","pitfalls":""}'\n`);
   assert.deepEqual(await sectionsAfterTurn(bridge, {}), { knit: "" });
+  assert.equal(await endReadTurn(bridge), undefined);
+  assert.equal(calls.length, 5);
 });
 
 for (const projection of ["buildSessionContext", "buildSessionProjection", null]) {
