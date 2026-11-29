@@ -1,18 +1,21 @@
 # Rex 窗格：本机核实过的事实
 
-2026-11-17 在本机核实：macOS 27.2.1、Rex `0.1.0-preview.14`（`rex version`）、Pi 1.5.2。除第 7 节列出的以外，每一条都是用临时脚本实际跑出来的，不调用模型。实现见 `docs/design/DESIGN.md` 第 7.2 节和 `src/adapters/rex/pane.ts`、`src/adapters/pi/pane-worker.ts`、`src/application/run-pane.ts`；测试用假的 `rex`（`test/helpers/fake-rex.mjs`）和假的 Pi，不需要本机装有 Rex。重构之前的旧实现（2,377 行）已经随旧代码删除，没有搬。
+2026-11-29 在本机 macOS 27.2.1、Rex `0.1.0-preview.25`（API revision 24）上核实了用主块选择会话、创建浮动窗格、最小化、等待和关窗。其余行为和耗时来自 2026-11-17 在 Rex `0.1.0-preview.14` 和 Pi 1.5.2 上的实测，真实模型演练见第 7 节。
+
+实现见 `docs/design/DESIGN.md` 第 7.2 节和 `src/adapters/rex/pane.ts`、`src/adapters/pi/pane-worker.ts`、`src/application/run-execute.ts`。自动化测试用假的 `rex`（`test/helpers/fake-rex.mjs`）和假的 Pi。重构之前的旧实现（2,377 行）已经随旧代码删除，没有搬。
 
 ## 1. 怎么知道在 Rex 里
 
-主会话在 Rex 里跑时，环境变量里有 `REX_SESSION`（`session:…`）和 `REX_BLOCK`（`block:…`，主会话所在的块）。它启动的进程（桥接运行的 `knit`、后台进程）都继承得到。本机 `REX_BIN_DIR` 是空的，`rex` 在 `PATH` 上。
+Rex `0.1.0-preview.25` 向终端注入 `REX_BLOCK`（`block:…`），标识主会话所在的块。桥接启动的 `knit` 和后台 worker 继承这个值。Knit 只用 `REX_BLOCK` 判断是否启用窗格，缺少或为空时直接走后台。本机终端还提供 `TERM_PROGRAM=rex`、`REX_SERVER` 和 `REX_BIN_DIR`，可以从 `PATH` 调用 `rex`。
 
 ## 2. 调用 Rex
 
 ```sh
-rex --autostart=false api call <方法> '<JSON 参数>'
+rex --autostart=false api call -s "$REX_BLOCK" session.describe_block \
+  "{\"block_id\":\"$REX_BLOCK\"}"
 ```
 
-- 参数里必须有 `session_id`（值是 `REX_SESSION`）。不带时报 `session_id is required`，退出码不是 0。
+- 四个方法都用 `-s "$REX_BLOCK"` 选择主块所属的会话。Knit 只传方法本身的 JSON 参数，由 Rex CLI 自动补全 `session_id`。
 - 成功时标准输出是一个 JSON 对象，退出码 0。失败时标准错误是 `Error: …`，退出码不是 0（关一个不存在的层是 3）。
 - `--autostart=false`：没有 Rex 服务时不去启动它，直接失败。
 - 一次调用约 0.07 秒。
@@ -30,7 +33,6 @@ rex --autostart=false api call <方法> '<JSON 参数>'
 
 ```json
 {
-  "session_id": "<REX_SESSION>",
   "window_id": "<describe_block 得到的 window_id>",
   "bounds": [0.52, 0.48, 0.46, 0.48],
   "focus": false,
@@ -39,7 +41,7 @@ rex --autostart=false api call <方法> '<JSON 参数>'
     "label": "knit r-0123456789ab",
     "options": {
       "command": ["/usr/bin/env", "KEY=VALUE", "pi", "…"],
-      "cwd": "<项目根>",
+      "cwd": "<任务 Worktree>",
       "path_prepend": ["<PATH 里的各个目录>"],
       "size": { "columns": 120, "rows": 36 },
       "exit": { "on_completion": true }
@@ -54,7 +56,7 @@ rex --autostart=false api call <方法> '<JSON 参数>'
 - 不写 `shell` 时命令经用户的登录 shell 启动（读登录配置，不读交互配置），shell 随后被命令替换：窗格里的程序自己是进程组的组长，父进程是 Rex 服务，不是调用 `rex` 的进程。
 - 窗格里的程序拿到的环境变量是 Rex 给的（里面有它自己的 `REX_BLOCK`），不是调用方的。`PATH` 要靠 `path_prepend` 传。
 - 开窗格加最小化共约 0.25 秒；之后 Pi 的扩展约 1 秒内开始运行。
-- 用 `rex send`、`rex send-key` 可以往窗格里的终端输入文字和按键（只看过帮助，没有用过），演练时可以用它代替人按键。
+- 演练时用 `rex send` 和 `rex send-key` 向窗格里的终端输入文字和按键，实测记录见第 7 节。
 
 ## 3. 窗格什么时候关
 
@@ -71,8 +73,10 @@ Pi 收到 SIGHUP 或 SIGTERM 后约 0.1 秒退出，退出前会触发扩展的 
 
 ## 4. 等窗格里的程序结束
 
+`pane_block_id` 取自 `session.new_layer` 返回的 `block_ids[0]`。等待的目标是这个新块，`-s` 仍使用主块来选择会话。
+
 ```sh
-rex --autostart=false wait <块的 id> -s <REX_SESSION>
+rex --autostart=false wait "$pane_block_id" -s "$REX_BLOCK"
 ```
 
 | 情况 | `rex wait` |
@@ -144,9 +148,9 @@ ctx.shutdown();                                    // 请求 Pi 退出；交互�
 2026-11-17 用真的模型在窗格里走过一个任务（`validation/slim-rex-2026-11/`）：
 
 - 窗格里的 Pi 能调用模型：实现环节 10 到 19 秒做完。
-- 执行者做着的时候往窗格里发 Esc（`rex send-key -b <窗格的标签> -s <会话> escape`）：扩展收到 `agent_settled`，这时会话里最后一条执行者消息的 `stopReason` 是 `aborted`、`content` 是空数组。`event.aborted` 是不是 `true` 没有单独看，扩展两个都认。
+- 执行者做着的时候用 `rex send-key` 往窗格里发 Esc，扩展收到 `agent_settled`，这时会话里最后一条执行者消息的 `stopReason` 是 `aborted`、`content` 是空数组。`event.aborted` 是不是 `true` 没有单独看，扩展两个都认。
 - 中止之后往窗格里发一句话再发回车（`rex send`、`rex send-key enter`）：执行者接着做，做完又收到一次 `agent_settled`。
-- `rex capture -b <窗格的标签> -s <会话> --trim` 能读到最小化的窗格里的屏幕内容。
+- `rex capture` 能读到最小化的窗格里的屏幕内容。
 
 没有核实的：
 

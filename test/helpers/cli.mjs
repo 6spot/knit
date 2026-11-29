@@ -5,7 +5,8 @@ import { join } from "node:path";
 import process from "node:process";
 
 // 在 Rex 或宿主终端里跑测试时隔离外层宿主环境，避免带进普通 CLI 夹具；需要的测试自行设置。
-for (const key of ["REX_SESSION", "REX_BLOCK", "PI_CODING_AGENT", "KNIT_HOST", "KNIT_HOST_SESSION", "KNIT_SESSION_AGENT", "KNIT_PI_EXECUTOR"]) {
+Object.keys(process.env).filter((key) => key.startsWith("REX_")).forEach((key) => delete process.env[key]);
+for (const key of ["PI_CODING_AGENT", "KNIT_HOST", "KNIT_HOST_SESSION", "KNIT_SESSION_AGENT", "KNIT_PI_EXECUTOR"]) {
   delete process.env[key];
 }
 

@@ -137,8 +137,8 @@ export function registerRunCommands(program: Command): void {
         model: options.model ?? null,
         thinking: options.thinking,
         agents: builtinAgents,
-        paneHost: process.env.REX_SESSION && process.env.REX_BLOCK
-          ? new (await import("../adapters/rex/pane.js")).RexPaneHost(process.env.REX_SESSION, process.env.REX_BLOCK)
+        paneHost: process.env.REX_BLOCK
+          ? new (await import("../adapters/rex/pane.js")).RexPaneHost(process.env.REX_BLOCK)
           : null,
       });
       if (problems.length > 0) fail(problems);

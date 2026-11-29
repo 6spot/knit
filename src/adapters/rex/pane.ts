@@ -9,7 +9,7 @@ interface RexPane {
 }
 
 export class RexPaneHost implements PaneHost<RexPane> {
-  constructor(private readonly session: string, private readonly block: string) {}
+  constructor(private readonly block: string) {}
 
   open(options: PaneOptions): RexPane {
     const { block } = this.call("session.describe_block", { block_id: this.block }) as { block: { window_id: string } };
@@ -43,7 +43,7 @@ export class RexPaneHost implements PaneHost<RexPane> {
 
   waitClosed(pane: RexPane, signal?: AbortSignal): Promise<void> {
     return new Promise((resolve) => {
-      const wait = spawn("rex", ["--autostart=false", "wait", pane.blockId, "-s", this.session], { stdio: "ignore", signal, killSignal: "SIGKILL" });
+      const wait = spawn("rex", ["--autostart=false", "wait", pane.blockId, "-s", this.block], { stdio: "ignore", signal, killSignal: "SIGKILL" });
       wait.on("error", () => resolve());
       wait.on("close", () => resolve());
     });
@@ -60,7 +60,7 @@ export class RexPaneHost implements PaneHost<RexPane> {
   private call(method: string, params: Record<string, unknown>): Record<string, unknown> {
     const result = spawnSync(
       "rex",
-      ["--autostart=false", "api", "call", method, JSON.stringify({ ...params, session_id: this.session })],
+      ["--autostart=false", "api", "call", "-s", this.block, method, JSON.stringify(params)],
       { encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL" },
     );
     if (result.status !== 0) throw new Error(`${method}：${result.error?.message ?? result.stderr.trim()}`);

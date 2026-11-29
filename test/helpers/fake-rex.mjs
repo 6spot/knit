@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * 测试用的假 rex：照docs/research/REX-PANE.md 里核实过的样子回答 `rex api call` 和 `rex wait`。
- * 环境变量 KNIT_FAKE_REX 是一个目录：calls.jsonl 记下每次调用，layers/ 里一个窗格一个文件；
+ * 测试用的假 rex 按 docs/research/REX-PANE.md 里的块选择器处理 `rex api call` 和 `rex wait`。
+ * 在 KNIT_FAKE_REX 目录的 calls.jsonl 记录每次调用的原始参数，layers/ 里一个窗格一个文件。
  * 目录里有 fail 文件时，名字写在里面的方法失败。窗格里的命令真的会被启动。
  */
 import { spawn } from "node:child_process";
@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const home = process.env.KNIT_FAKE_REX;
-const args = process.argv.slice(2).filter((arg) => arg !== "--autostart=false");
+const args = process.argv.slice(2);
 const layerFile = (name) => join(home, "layers", `${name}.json`);
 const alive = (pid) => {
   try {
@@ -26,8 +26,14 @@ const fail = (message, code) => {
 };
 mkdirSync(join(home, "layers"), { recursive: true });
 
-if (args[0] === "wait") {
-  const name = args[1].replace("block:", "");
+appendFileSync(join(home, "calls.jsonl"), `${JSON.stringify(args)}\n`);
+const [autostart, command, target, flag, block, method, json] = args;
+if (autostart !== "--autostart=false" || flag !== "-s" || !block || block !== process.env.REX_BLOCK) {
+  fail("expected --autostart=false and -s <REX_BLOCK>", 1);
+}
+
+if (command === "wait") {
+  const name = target.replace("block:", "");
   if (!existsSync(layerFile(name))) fail("not found", 3);
   const { pid } = JSON.parse(readFileSync(layerFile(name), "utf8"));
   while (alive(pid) && existsSync(layerFile(name))) await sleep(50);
@@ -36,10 +42,8 @@ if (args[0] === "wait") {
   process.exit(0);
 }
 
-const [, , method, json] = args;
+if (command !== "api" || target !== "call") fail("expected api call", 1);
 const params = JSON.parse(json);
-appendFileSync(join(home, "calls.jsonl"), `${JSON.stringify({ method, params })}\n`);
-if (!params.session_id) fail("session_id is required", 1);
 if (existsSync(join(home, "fail")) && readFileSync(join(home, "fail"), "utf8").includes(method)) fail(`${method} failed`, 1);
 
 if (method === "session.describe_block") {

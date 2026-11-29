@@ -89,7 +89,7 @@ function agyFixture(t, projectLifetime, { tools = "[read, write, exec]", agent =
   const env = { ...environment, HOME: home, KNIT_AGY_BIN: agy };
   if (rex) {
     symlinkSync(fileURLToPath(new URL("./helpers/fake-rex.mjs", import.meta.url)), join(dir, "rex"));
-    Object.assign(env, { KNIT_FAKE_REX: dir, REX_SESSION: "session:1", REX_BLOCK: "block:1", PATH: `${dir}:${process.env.PATH}` });
+    Object.assign(env, { KNIT_FAKE_REX: dir, REX_BLOCK: "block:1", PATH: `${dir}:${process.env.PATH}` });
     if (failure) writeFileSync(join(dir, "fail"), "session.new_layer");
   }
   if (projectLifetime === t) {
@@ -996,8 +996,8 @@ async function independentRuns(suite) {
     await f.start({ pathFromTool: true, tools: [{ name: "run_command", args: { Cwd: cwd, CommandLine: "/bin/sleep 60 & echo $! > child.pid; wait" } }] });
     const pid = await until(() => existsSync(pidFile) && Number(readFileSync(pidFile, "utf8")));
     const file = readdirSync(join(f.dir, "layers"))[0];
-    execFileSync(join(f.dir, "rex"), ["api", "call", "session.close_layer", JSON.stringify({
-      session_id: "session:1", layer_id: `layer:${file.slice(0, -5)}`,
+    execFileSync(join(f.dir, "rex"), ["--autostart=false", "api", "call", "-s", f.env.REX_BLOCK, "session.close_layer", JSON.stringify({
+      layer_id: `layer:${file.slice(0, -5)}`,
     })], { env: f.env });
     const run = await f.ended();
     assert.match(run.failure, /窗格关掉了/);

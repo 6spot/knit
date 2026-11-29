@@ -29,7 +29,7 @@ const FAKE_REX = fileURLToPath(new URL("./helpers/fake-rex.mjs", import.meta.url
 const lastRun = (dir, task) => JSON.parse(readFileSync(join(dir, task.dir, "record.json"), "utf8")).runs.at(-1);
 const processesOf = (runId) => spawnSync("pgrep", ["-f", runId], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
 
-/** 主会话在 Rex 里的样子：PATH 上有假的 rex，环境里有 REX_SESSION 和 REX_BLOCK。 */
+/** 用主会话的 REX_BLOCK 和 PATH 上的假 rex 派发。 */
 function inRex(t, dir, environment = {}) {
   const outside = mkdtempSync(join(tmpdir(), "knit-fake-rex-"));
   t.after(() => rmSync(outside, { recursive: true, force: true }));
@@ -38,7 +38,6 @@ function inRex(t, dir, environment = {}) {
   const env = {
     ...process.env,
     PATH: `${outside}${delimiter}${process.env.PATH}`,
-    REX_SESSION: "session:test",
     REX_BLOCK: "block:main",
     KNIT_FAKE_REX: join(outside, "rex-home"),
     KNIT_PI_BIN: FAKE_PI,
@@ -54,6 +53,7 @@ function inRex(t, dir, environment = {}) {
           .map((line) => JSON.parse(line))
       : [];
   return {
+    env,
     outside,
     script: (script) => writeFileSync(env.KNIT_FAKE_PI, JSON.stringify(script)),
     rexFails: (method) => writeFileSync(join(env.KNIT_FAKE_REX, "fail"), method),
@@ -322,7 +322,7 @@ renameSync(tempFile, pidFile);
 setInterval(() => {}, 10_000);
 `, { mode: 0o755 });
   process.env.PATH = `${bin}${delimiter}${savedPath}`;
-  const host = new RexPaneHost("session:test", "block:main");
+  const host = new RexPaneHost("block:main");
   const controller = new AbortController();
   const waiting = host.waitClosed({ layerId: "layer:1", blockId: "block:1" }, controller.signal);
   await waitUntil(() => existsSync(pidFile), "假 rex wait 启动");
@@ -449,13 +449,12 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
 
     const second = await start(rex, dir, task);
     await waitUntil(() => existsSync(join(dir, RUNS_DIR, second.id, "pane.json")), "执行者在窗格里开始");
-    const layer = rex.calls().findLast((call) => call.method === "session.new_layer");
-    assert.equal(layer.params.layout.block.label, `knit ${second.id}`);
+    const layer = rex.calls().findLast((args) => args.includes("session.new_layer"));
+    assert.equal(JSON.parse(layer.at(-1)).layout.block.label, `knit ${second.id}`);
     // 用户把窗格关掉。假的 rex 没有常驻的服务，第一次被取消的窗格的文件还留着，新的排在最后。
     const layerId = `layer:${rex.panes().at(-1).replace(".json", "")}`;
-    const closed = spawnSync(FAKE_REX, ["api", "call", "session.close_layer", JSON.stringify({ session_id: "s", layer_id: layerId })], {
-      encoding: "utf8",
-      env: { ...process.env, KNIT_FAKE_REX: join(rex.outside, "rex-home") },
+    const closed = spawnSync(FAKE_REX, ["--autostart=false", "api", "call", "-s", rex.env.REX_BLOCK, "session.close_layer", JSON.stringify({ layer_id: layerId })], {
+      encoding: "utf8", env: rex.env,
     });
     assert.equal(closed.status, 0, closed.stderr);
     const ended = await finished(dir, task, second.id);
@@ -579,7 +578,7 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
     });
   }
 
-  check("主会话在 Rex 里时，执行者在窗格里做完", async (t) => {
+  check("仅凭 REX_BLOCK 在窗格里执行、等待并清理", async (t) => {
     const dir = runProject(suite);
     const task = readyTask(dir);
     const rex = inRex(t, dir);
@@ -595,17 +594,24 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
       { verdict: null, failure: null, changedPaths: ["src/a.ts"], sessionFile: `${RUNS_DIR}/${run.id}/session/fake.jsonl` },
     );
     assert.equal(readFileSync(join(runDir, "report.md"), "utf8"), "做完了。");
-    assert.deepEqual(
-      rex.calls().map((call) => call.method),
-      // 最后一次是做完之后关窗格：程序结束时它已经自己关了，这一次什么都不做。
-      ["session.describe_block", "session.new_layer", "session.set_layer_state", "session.close_layer"],
-    );
-    const [, layer, state] = rex.calls();
-    assert.equal(layer.params.session_id, "session:test");
-    assert.equal(layer.params.window_id, "window:1");
-    assert.equal(layer.params.focus, false);
-    assert.equal(state.params.state, "minimized");
-    const { label, options } = layer.params.layout.block;
+    const calls = rex.calls();
+    const api = ["--autostart=false", "api", "call", "-s", rex.env.REX_BLOCK];
+    const params = calls.filter(([, command]) => command === "api").map((args) => JSON.parse(args.at(-1)));
+    const [describe, layer, state, close] = params;
+    assert.deepEqual(calls.map((args) => args[1] === "wait" ? args : args.slice(0, -1)), [
+      [...api, "session.describe_block"],
+      [...api, "session.new_layer"],
+      [...api, "session.set_layer_state"],
+      ["--autostart=false", "wait", state.layer_id.replace("layer:", "block:"), "-s", rex.env.REX_BLOCK],
+      [...api, "session.close_layer"],
+    ]);
+    assert.ok(params.every((entry) => !Object.hasOwn(entry, "session_id")));
+    assert.deepEqual(describe, { block_id: rex.env.REX_BLOCK });
+    assert.equal(layer.window_id, "window:1");
+    assert.equal(layer.focus, false);
+    assert.equal(state.state, "minimized");
+    assert.equal(close.layer_id, state.layer_id);
+    const { label, options } = layer.layout.block;
     assert.equal(label, `knit ${run.id}`);
     assert.equal(options.cwd, worktreeOf(dir, task));
     assert.equal(readFileSync(join(worktreeOf(dir, task), "src/a.ts"), "utf8"), "export const a = 1;\n");
@@ -644,6 +650,20 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
         if (scenario.expected !== null) assert.equal(args[args.indexOf("--thinking") + 1], scenario.expected);
       });
     });
+  });
+
+  check("缺少 REX_BLOCK 且遗留 REX_SESSION 时直接在后台执行", async (t) => {
+    const dir = runProject(suite);
+    const task = readyTask(dir);
+    const rex = inRex(t, dir, { REX_BLOCK: undefined, REX_SESSION: "session:legacy" });
+    rex.script({ texts: ["后台做完了。"] });
+
+    const run = await finished(dir, task, (await start(rex, dir, task)).id);
+    assert.equal(run.failure, null);
+    assert.deepEqual(rex.calls(), []);
+    const { args } = rex.piLog()[0];
+    assert.equal(args[args.indexOf("--mode") + 1], "rpc");
+    assert.equal(readFileSync(join(dir, RUNS_DIR, run.id, "report.md"), "utf8"), "后台做完了。");
   });
 
   check("窗格开不了时，照旧在后台执行", async (t) => {
