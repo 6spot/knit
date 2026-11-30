@@ -713,17 +713,17 @@ test("Pi 1.7.0 实际卡片显示一次唤醒标题，并完整渲染新旧正�
   assert.deepEqual([...renderers.keys()], ["knit.run-ended"]);
   initTheme("dark");
   const id = "k-9f53fcd7cbe6";
-  const archived = (file) => readFileSync(new URL(`../validation/slim-h1-2026-11/logs/${file}`, import.meta.url), "utf8");
-  const old = archived("bridge-flow.log").match(/^  b48572ec (.+)$/m)[1].replaceAll(" ⏎ ", "\n");
-  const runId = "r-1c8db8635ae7";
-  const report = `.knit/.runtime/runs/${runId}/report.md`;
+  const fixture = (file) => readFileSync(new URL(`./fixtures/pi-notice/${file}`, import.meta.url), "utf8");
+  const old = fixture("previous-notice.txt").trimEnd();
+  const run = JSON.parse(fixture("review-run.json"));
+  const report = `.knit/.runtime/runs/${run.id}/report.md`;
   mkdirSync(dirname(join(dir, report)), { recursive: true });
-  writeFileSync(join(dir, report), archived(`bridge/${runId}/report.md`));
+  writeFileSync(join(dir, report), fixture("report.md"));
   const doc = readFileSync(new URL("../docs/design/DESIGN.md", import.meta.url), "utf8");
   const example = doc.split("### 9.1 Pi 通知标题")[1].match(/```text\n([^]*?)\n```/)[1];
   const completed = (await piNoticeLines(dir, {
     frontmatter: { id, title: "greet 支持自定义问候语" }, stageName: "审查", status: "active", next: { kind: "close" },
-    members: [{ run: JSON.parse(archived("bridge/record.json")).runs.find((run) => run.id === runId), report, workerLog: null }],
+    members: [{ run, report, workerLog: null }],
   })).join("\n");
   assert.equal(`[KNIT WAKE]\n${completed}`, example);
   // 无标题的成功回执仍按 ID 查询，实际 wait 在此项目找不到任务。
