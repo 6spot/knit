@@ -2,8 +2,6 @@ import { basename } from "node:path";
 import type { CallExpr, Node, Word, WordPart } from "sh-syntax";
 import { shellQuote } from "../infrastructure/process.js";
 
-const quoteHint = "请直接运行 knit deliver <id> --authorization '用户同意交付的原话'，填写当前会话用户消息的整条或完整一行。只需预览时用 knit deliver --preview <id>。文案可以用单引号按原样传入，或用 --message-file <文件> 读取";
-
 type RunAction = { action: "start" | "cancel"; taskId: string; needsReceipt?: true };
 
 type HostCommand =
@@ -24,7 +22,7 @@ function ansiLiteral(text: string): string | null {
   return chars.includes(null) ? null : chars.join("");
 }
 
-/** 只读取静态参数。命令替换由语法树单独遍历，变量和通配符不作为原话。 */
+/** 只读取静态参数。命令替换由语法树单独遍历。 */
 function literal(parts: WordPart[], quoted = false): string | null {
   const values = parts.map((part): string | null => {
     if (part.type === "SglQuoted") return part.dollar ? ansiLiteral(part.value) : part.value;
@@ -93,15 +91,15 @@ function shellScriptArgument(args: Argument[], i: number, commandString = false)
 
 type Edit = { start: number; end: number; text: string };
 type Script = { kind: "script"; text: string; words: Word[] };
-type CommandCheck = HostCommand | { kind: "delivery"; quote: string | null; edits?: Edit[] } | Script | ReturnType<typeof indirect>;
+type CommandCheck = HostCommand | { kind: "delivery"; edits: Edit[] } | Script | ReturnType<typeof indirect>;
 
 function indirect(context: string, mentionsKnit = context.includes("knit")) {
-  return { kind: "indirect" as const, delivery: mentionsKnit && context.includes("deliver"), start: mentionsKnit && /run[\s\S]*start/.test(context) };
+  return { kind: "indirect" as const, start: mentionsKnit && /run[\s\S]*start/.test(context) };
 }
 
 function inspectCall(call: CallExpr, source: string, context: string, index: (byte: number) => number, onRun: (action: RunAction) => void): CommandCheck | null {
   const resolved = executableIndex(call.args.map((word) => ({ word, raw: source.slice(index(word.start), index(word.end)), value: literal(word.parts) })));
-  if (resolved === null) return { kind: "indirect", delivery: true, start: true };
+  if (resolved === null) return { kind: "indirect", start: true };
   const args = resolved.args;
   const executable = args[resolved.index];
   if (!executable) return null;
@@ -118,20 +116,16 @@ function inspectCall(call: CallExpr, source: string, context: string, index: (by
   }
   if (name !== "knit") return null;
   const values = words.map((arg) => arg.value);
-  if (["--help", "-h"].includes(values.at(-1) ?? "") && (values.length === 2 && values[0] === "deliver" ||
-      values.length === 3 && values[0] === "run" && values[1] === "start")) return null;
-  // 唯一的任务参数只占一个 argv。若它成为选项，则 CLI 缺少任务 ID。
-  if (values.length === 3 && values[0] === "deliver" && values[1] === null && quotedScalar.test(words[1]!.raw) && values[2] === "--preview") return null;
+  if (values.length === 3 && values[0] === "run" && values[1] === "start" && ["--help", "-h"].includes(values[2] ?? "")) return null;
   const action = values[1];
   if (values[0] === "run" && (action === "start" || action === "cancel")) {
     const run = knitArguments(words.slice(2), ["--model", "--thinking", "--instruction", "--instruction-file", "--stage", "--dir", "--run"]);
     const [taskId] = run.operands;
     if (taskId && run.operands.length === 1 && taskId !== "-h" && !run.flags.has("--help") && !run.flags.has("--run")) onRun({ action, taskId });
   }
-  const { operands, flags, preview, uncertain, directories } = knitArguments(words);
-  if (operands[0] === null) return { kind: "delivery", quote: "" };
+  const { operands, flags, directories } = knitArguments(words);
   if (operands[0] === "deliver") {
-    return { kind: "delivery", quote: preview ? null : uncertain ? "" : flags.get("--authorization")?.trim() ?? "", edits: directories.map((arg) => ({
+    return { kind: "delivery", edits: directories.map((arg) => ({
       start: index(arg.word.start), end: index(arg.word.end), text: `"${arg.raw}"`,
     })) };
   }
@@ -147,13 +141,10 @@ function inspectCall(call: CallExpr, source: string, context: string, index: (by
   return { kind: start ? "start" : "validateEnv", offset, explicit };
 }
 
-const quotedScalar = /^"(?:[^"$`\\]|\\[\s\S]|\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*(?::-[\w ./-]*)?\}))*"$/;
-
 function knitArguments(words: Argument[], valueFlags = ["--dir", "--authorization", "--message", "--message-file", "--use"]) {
-  const flags = new Map<string, string | null>();
+  const flags = new Set<string>();
   const operands: (string | null)[] = [];
   const directories: Argument[] = [];
-  const state = { uncertain: false, preview: false };
   for (let i = 0; i < words.length; i++) {
     const input = words[i]!;
     const word = input.value;
@@ -163,29 +154,19 @@ function knitArguments(words: Argument[], valueFlags = ["--dir", "--authorizatio
     }
     const flag = word?.split("=", 1)[0] ?? /^"?(--[\w-]+)=/.exec(input.raw)?.[1];
     if (flag && valueFlags.includes(flag)) {
-      const arg = word === flag ? words[++i] : { ...input,
-        raw: input.raw.startsWith(`${flag}=`) ? input.raw.slice(flag.length + 1) : input.raw,
-        value: word?.slice(flag.length + 1) ?? null,
-      };
-      if (arg?.value === null && !quotedScalar.test(arg.raw)) {
-        // 裸目录变量可能展开成多个 argv。按单一路径传给 CLI 才能独立核对授权。
-        const bareDirectory = flag === "--dir" && /^\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})$/.test(arg.raw);
-        if (bareDirectory) directories.push(word === flag ? arg : input);
-        state.uncertain ||= !bareDirectory;
-        if (flag === "--message") state.preview = false;
-      }
-      flags.set(flag, arg?.value ?? null);
+      const arg = word === flag ? words[++i] : input;
+      // 将裸目录变量作为单个路径传给 CLI，保留包含空格的目录名。
+      if (flag === "--dir" && arg && /^(?:--dir=)?\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})$/.test(arg.raw)) directories.push(arg);
+      flags.add(flag);
       continue;
     }
-    if (word === null) state.uncertain = true;
     if (!word?.startsWith("--")) {
       operands.push(word);
       continue;
     }
-    if (word === "--preview" && !state.uncertain) state.preview = true;
-    flags.set(word, null);
+    flags.add(word);
   }
-  return { flags, operands, directories, ...state };
+  return { flags, operands, directories };
 }
 
 // 仅展开、转义和 Knit 名称（含引号拼接）可能引入受检查的调用。
@@ -195,15 +176,13 @@ export function canSkipHostCommand(command: string): boolean {
 
 async function inspectHost(command: string, environment: Partial<Record<HostCommand["kind"], string>> = {}) {
   const runActions: RunAction[] = [];
-  if (canSkipHostCommand(command)) return { command, quotes: [], hasStart: false, runActions };
-  const quotes: string[] = [];
+  if (canSkipHostCommand(command)) return { command, hasStart: false, runActions };
   const starts: boolean[] = [];
   const { parse, createSourceIndex, walk, BinCmdOperator } = await import("sh-syntax");
   async function inspect(source: string): Promise<string> {
     const tree = await parse(source).catch(() => null);
     if (tree === null) {
       const check = indirect(source.replace(/['"]/g, ""));
-      if (check.delivery) quotes.push("");
       if (check.start) starts.push(true);
       return source;
     }
@@ -226,13 +205,11 @@ async function inspectHost(command: string, environment: Partial<Record<HostComm
       if (call === null) return;
       if (call.kind === "script") { nested.push(call); return; }
       if (call.kind === "indirect") {
-        if (call.delivery) quotes.push("");
         if (call.start) starts.push(true);
         return;
       }
       if (call.kind === "delivery") {
-        if (call.quote !== null) quotes.push(call.quote);
-        if (call.edits) edits.push(...call.edits);
+        edits.push(...call.edits);
         return;
       }
       if (call.kind === "start") starts.push(true);
@@ -242,8 +219,7 @@ async function inspectHost(command: string, environment: Partial<Record<HostComm
     });
     for (const script of nested) {
       const updated = await inspect(script.text);
-      if (updated === script.text) continue;
-      if (!script.words.length) { quotes.push(""); continue; }
+      if (updated === script.text || !script.words.length) continue;
       script.words.forEach((word, i) => edits.push({
         start: index(word.start), end: index(word.end), text: i === 0 ? shellQuote(updated) : "",
       }));
@@ -251,22 +227,17 @@ async function inspectHost(command: string, environment: Partial<Record<HostComm
     return edits.sort((a, b) => b.start - a.start).reduce((text, edit) =>
       text.slice(0, edit.start) + edit.text + text.slice(edit.end), source);
   }
-  return { command: await inspect(command), quotes, hasStart: starts.length > 0, runActions };
+  return { command: await inspect(command), hasStart: starts.length > 0, runActions };
 }
 
 export async function inspectHostCommand(command: string, environment: Partial<Record<HostCommand["kind"], string>> = {}) {
-  const { command: updated, quotes, runActions } = await inspectHost(command, environment);
-  return { command: updated, quotes, ...(runActions.length && { runActions }) };
+  const { command: updated, runActions } = await inspectHost(command, environment);
+  return { command: updated, ...(runActions.length && { runActions }) };
 }
 
-export async function checkHostCommand(command: string, userMessages: () => readonly string[],
+export async function checkHostCommand(command: string,
   environment: Partial<Record<HostCommand["kind"], string>> = {},
   options: { readonly rejectStartReason?: string } = {}) {
-  const { command: updated, quotes, hasStart } = await inspectHost(command, environment);
-  if (hasStart && options.rejectStartReason) return { command: updated, reason: options.rejectStartReason };
-  if (!quotes.length) return { command: updated, reason: null };
-  const messages = userMessages();
-  const matched = quotes.every((quote) => quote && messages.some((text) =>
-    text.trim() === quote || text.split("\n").some((line) => line.trim() === quote)));
-  return { command: updated, reason: matched ? null : `无法核对交付授权。${quoteHint}` };
+  const { command: updated, hasStart } = await inspectHost(command, environment);
+  return { command: updated, reason: hasStart ? options.rejectStartReason ?? null : null };
 }

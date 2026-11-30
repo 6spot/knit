@@ -160,7 +160,7 @@ createdAt: 2026-11-14T13:36:56Z
 | `runs` | 每次执行的编号、环节、起止时间、结论、失败原因、当时需求部分的摘要、改动文件、会话文件位置、原生恢复标识 `resumeId` 和可选的续聊阻断标记 `resumeBlocked` |
 | `confirmedDigest` | 需求确认时需求部分的摘要；与当前不一致就视为回到 `draft` |
 | `changedPaths` | 主会话直接做时登记的改动文件 |
-| `authorization` | 交付时用户授权的引用 |
+| `authorization` | 交付时用户同意交付的依据或原话 |
 
 - 每个环节进入过几次从 `runs` 里数，不另存。
 - 结束时间为空的执行是正在跑的。任务有执行者在跑时，`task ready`、`task close` 和 `task cancel` 均拒绝操作，须等执行结束或先用 `run cancel` 取消执行。
@@ -221,13 +221,13 @@ createdAt: 2026-11-14T13:36:56Z
 - 第一条消息由 Knit 生成一段工作位置说明：执行者在任务的 Worktree 里工作，任务目录和以前的报告在主检出，只读、不要改；同时给出 Worktree、主检出和任务目录的位置。这段不写进角色文件，也不改变资料的字节预算；相同输入得到逐字相同的输出。
 - 内置规范从安装包读取。角色文件、项目规范和避坑分区从主检出读取。系统提示先给角色，再给内置和项目规范，各来源内按路径排序。
 - Pi 主会话的 `sections.knit` 只放普通讨论规范。`before_agent_start` 将有变化的任务状态、环节补充规范和避坑分区合为一条隐藏的 `knit.context` 自定义消息，追加到本轮输入末尾。有工具结果的 `turn_end` 在下一拍前同样检查变化，保留边界已有条目。补充规范或避坑分区清空时，消息明确提示旧条目已失效。两处都沿用当前运行，无需唤醒模型。
-- Knit 派发的 Pi 执行者从环节交接取得规范，即使开放扩展发现，也会跳过 Knit 主会话桥接的初始化。Antigravity 从项目插件加载命令说明，在 `SessionStart` 和 `PreInvocation` 通过 `PATH` 上的 `knit hook agy <事件>` 读取上下文，内容变化时由 `injectSteps` 注入系统消息。`PreToolUse` 订阅 `run_command`，为 `knit context --use/--unuse` 绑定会话，为 `knit run start` 和 `knit workflow validate --env` 提供宿主默认执行者，并对照用户消息核对 `knit deliver --authorization`。宿主环境中的 `KNIT_SESSION_AGENT` 缺失或为空且命令未显式指定时，钩子为派发和环境预检补上 `KNIT_SESSION_AGENT="${KNIT_SESSION_AGENT:-antigravity}"`。插件直接使用钩子和 CLI，无需 MCP 服务。
+- Knit 派发的 Pi 执行者从环节交接取得规范，即使开放扩展发现，也会跳过 Knit 主会话桥接的初始化。Antigravity 从项目插件加载命令说明，在 `SessionStart` 和 `PreInvocation` 通过 `PATH` 上的 `knit hook agy <事件>` 读取上下文，内容变化时由 `injectSteps` 注入系统消息。`PreToolUse` 订阅 `run_command`，为 `knit context --use/--unuse` 和 `knit task new` 绑定会话，为 `knit run start` 和 `knit workflow validate --env` 提供宿主默认执行者。宿主环境中的 `KNIT_SESSION_AGENT` 缺失或为空且命令未显式指定时，钩子为派发和环境预检补上 `KNIT_SESSION_AGENT="${KNIT_SESSION_AGENT:-antigravity}"`。插件直接使用钩子和 CLI，无需 MCP 服务。
 - WorkBuddy 在受信任的工作区加载 `.workbuddy/settings.json`。`SessionStart` 与 `UserPromptSubmit` 通过 `hookSpecificOutput.additionalContext` 注入上下文，首轮另附桌面主会话指引。启动事件缺少 `cwd` 时依次取 `CODEBUDDY_PROJECT_DIR`、`CLAUDE_PROJECT_DIR` 和钩子进程工作目录。
 - Qoder 仅在默认主 Agent（`agent:default`）加载项目级 `.qoder/settings.json`。`SessionStart` 和 `UserPromptSubmit` 返回对应的 `hookEventName` 和 `additionalContext`。优先取事件的 `cwd`，缺省时依次取 `QODER_PROJECT_DIR`、`CLAUDE_PROJECT_DIR` 和进程工作目录。
 - WorkBuddy 和 Qoder 选中 `ready` 或 `active` 任务且下一步需要派发环节时，状态块提示使用当前宿主自身工具与原生子 Agent 完成该环节，再运行 `knit task close <id> --result <总结>`。`independent` 任务缺少有效的 Knit 审查通过记录时，提示在原生独立检查通过后用 `--reason` 写明检查说明。待裁决时先列出批次各成员的报告，再由主会话汇总，交给原生子 Agent 处理。Antigravity 和普通 CLI 提示 `knit run start <id>`。Pi 主会话按状态提示 `knit_task`、`knit_run` 或 `knit_deliver`。
 - 钩子宿主按项目、宿主和原生会话标识分别保存任务选择，以及普通讨论规范、当前环节补充规范、适用避坑分区、任务状态和宿主指引的摘要。首轮注入全部适用内容；之后只发送变化的规范或指引块，并带上最新任务状态。任务状态单独变化时只发状态；内容未变或不在 Knit 项目时不注入。避坑分区变更不触发普通规范重发。
-- WorkBuddy 的 `PreToolUse` 只订阅 `Bash`。`knit context --use`、`--unuse` 与 `knit task new` 通过 `updatedInput.command` 取得 `KNIT_HOST=workbuddy` 和当前会话标识。`updatedInput` 保留原始 `tool_input` 中除 `command` 外的全部字段。`knit run start` 直接返回 `permissionDecision: deny` 并提示改用 WorkBuddy 原生工具与子 Agent（或在外部终端/Pi/Antigravity 中派发）。交付时只读 `transcript_path`，排除宿主合成消息和 `<system-reminder>`。桌面端以 `<user_query>` 包裹正文时，提取其中的用户输入并去掉宿主附加的 `<query_source>` 来源标记。共用内核核对整条或完整一行原话。预览直接放行，原话核对失败时返回 `permissionDecision: deny` 及继续做法。
-- Qoder 的 `PreToolUse` 只订阅 `Bash`。选择、取消选择和建草稿的命令带上 `KNIT_HOST=qoder` 与 `KNIT_HOST_SESSION`。Qoder 用 `updatedInput` 整对象替换 `tool_input`，因此返回改写后的 `command` 及其余全部原始字段。预览直接放行。实际交付从 `transcript_path` 的 JSONL 中读取用户文本，排除摘要、元消息、工具结果与非用户来源，剥离 `<system-reminder>`、`<hook_context>` 和 `<loaded_context>`。标签残缺的消息不参与核对。授权原话须匹配整条或完整一行，匹配失败返回 `permissionDecision: deny`，放行时 stdout 为空。
+- WorkBuddy 的 `PreToolUse` 只订阅 `Bash`。`knit context --use`、`--unuse` 与 `knit task new` 通过 `updatedInput.command` 取得 `KNIT_HOST=workbuddy` 和当前会话标识。`updatedInput` 保留原始 `tool_input` 中除 `command` 外的全部字段。`knit run start` 直接返回 `permissionDecision: deny` 并提示改用 WorkBuddy 原生工具与子 Agent（或在外部终端/Pi/Antigravity 中派发）。
+- Qoder 的 `PreToolUse` 只订阅 `Bash`。选择、取消选择和建草稿的命令带上 `KNIT_HOST=qoder` 与 `KNIT_HOST_SESSION`。Qoder 用 `updatedInput` 整对象替换 `tool_input`，因此返回改写后的 `command` 及其余全部原始字段。`knit run start` 返回 `permissionDecision: deny`，提示改用原生子 Agent 或在外部终端派发。直接放行时 stdout 为空。
 - 规范不写进角色文件：角色文件是 Knit 的模板，升级时会重新生成。
 
 Pi 压缩会话时保留系统提示，把旧消息压成摘要。执行者从系统提示持续取得环节规范。主会话从完整分支的最新 `knit.selection` 读取任务选择，从模型仍可见的 `knit.context` 消息归并各块摘要。恢复或切换分支时，`before_agent_start` 和有工具结果的 `turn_end` 都按该分支已提供的动态块计算差量。若 Pi 在工具边界之后、下一次请求之前自动压缩，`context_with_system` 在压缩后的首个请求末尾补齐缺块。桥接用 `pi.appendEntry` 将这条补充消息和它相对压缩摘要的位置记为当前分支的 `knit.compaction-context` 扩展条目。后续请求和会话重开时都在原位置投影同一条消息，新的状态变化继续追加到末尾。再次压缩后以新的压缩条目为准。旧会话首次使用新桥接时，原全量系统段收敛为讨论规范。
@@ -454,7 +454,7 @@ Knit 使用 Rex `0.1.0-preview.25`（API revision 24）起的窗格协议。`kni
 | 项目配置有误 | 指出 `.knit/config.json` 的字段问题，归档之前就拒绝 |
 | 查询待提交文件失败、移动任务目录失败，或 Git 拒绝提交（例如 hook 失败） | 撤回本次写入，报告原始错误和撤回结果 |
 
-授权写成 `--authorization <引用>`，说明用户是在哪条消息里同意的，记进 `record.json`。命令行只要求有，不核对；桥接在调用之前核对它对得上本会话里的一条用户消息：`knit_deliver` 的 `authorization` 填用户同意交付的那条消息的原话，桥接在当前会话里找到这条用户消息才调用命令，记下的是消息的条目 ID 加原话。桥接只证明用户说过这句话，不判断这句话是不是针对这个任务说的。用户可以在任务开始的时候就给授权，交付时引用那一句。一次交付的授权同时覆盖任务分支的合并和清理，不另外要授权；不包含推送、发布和部署。
+实际交付前，主会话须取得用户明确授权。用户可以在任务开始时授权，也可以在交付时通过聊天或选项卡片确认。`--authorization <说明>` 填写这次同意交付的依据或原话，例如“用户在确认卡片中选择了交付本任务”。四个宿主都直接传递授权说明。CLI 去掉首尾空白后检查非空，交付时将说明写入 `record.json` 的 `authorization` 字段。一次授权覆盖任务分支的合并和清理，推送、发布和部署须另行授权。
 
 其它情况只在预览里提示，不拦：
 
@@ -531,7 +531,7 @@ knit context --use <任务> | --unuse       选中或清除当前宿主会话的
 knit hook agy <事件>                     Antigravity 插件钩子的入口
 knit hook workbuddy <事件>               WorkBuddy 项目钩子的隐藏入口
 knit hook qoder <事件>                   Qoder 项目钩子的隐藏入口
-knit deliver <任务> --authorization <引用> [--message <文案> | --message-file <文件>]
+knit deliver <任务> --authorization <说明> [--message <文案> | --message-file <文件>]
 knit deliver <任务> --preview [--message <文案> | --message-file <文件>]
 knit standards list
 knit standards pitfalls <环节>
@@ -589,7 +589,7 @@ Pi 桥接有 3 个工具：
 - `task.md` 正文、`plan.md`、`design.md`、项目规范和 `workflow.yaml` 都是普通文本，主会话用普通的读写工具直接改；格式在 `task ready`、`standards list` 和 `workflow validate` 时校验。
 - 用户可以全程在会话里讨论。什么时候问用户要不要建任务、建了之后怎么确认和开始实施，只写在内置讨论规范里；工具说明和注入的结尾提示不重复这些规则。`knit_task` 的说明只写每个动作做什么、要什么参数、返回什么：`new` 建一份草稿，返回标题、编号、`task.md` 路径、`draft` 状态及当前会话是否选中，不改变当前任务选择，失败时返回原因。主会话随后用普通读写工具把已讨论清楚的需求写入 `task.md`。Knit 不解析用户消息来自动建任务。
 - 每次成功调用 `task new` 都创建一份独立的草稿，包括同一轮中分别创建的多份草稿。Pi、Antigravity、WorkBuddy 和 Qoder 的建草稿入口向 CLI 传入宿主与会话标识，CLI 逐份返回标题、编号、`task.md` 链接、`draft` 状态及选择情况。
-- 通过 Pi 的 `knit_run` 工具派发时，`start` 动作传递宿主与模型环境。通过 `knit_deliver` 或 `bash` 执行实际交付时，桥接在当前会话分支中核对用户原话。预览可直接执行。
+- 通过 Pi 的 `knit_run` 工具派发时，`start` 动作传递宿主与模型环境。通过 `knit_deliver` 或 `bash` 交付时，主会话按第 8 节记录用户授权。预览可直接执行。
 - 桥接用 `knit context [任务] --json` 更新第 5 节的系统段与动态消息。未选中任务时，状态块提示用 `knit_task` 查看和选中。任务读取失败时保留选择，通过状态块给出原因。若 CLI 自身运行失败或返回无效分块，桥接从当前可见的系统消息恢复上次讨论规范，并在动态消息中说明故障。成功返回的空讨论块会清除该系统段。`knit.context` 的 `details` 记录版本和该条消息提供的动态块摘要。同一分支内容仍可见且摘要相同时，桥接跳过追加。
 
 ### 9.1 Pi 通知标题

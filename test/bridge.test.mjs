@@ -241,24 +241,17 @@ test("Pi Bash 钩子仅为需要核对的命令启动 CLI", async (t) => {
     assert.equal(event.input.command, command);
   }
   assert.equal(existsSync(calls), false);
-  const denied = ["knit deliver id", 'k"nit" deliver id'];
-  for (const command of denied) {
-    const result = await bridge.fire("tool_call", { toolName: "bash", input: { command } });
-    assert.equal(result?.block, true, command);
-    assert.match(result.reason, /--authorization/);
-  }
-  bridge.entries.push(SECOND);
-  const checked = ["knit deliver --preview id", "knit deliver id --authorization '授权交付'"];
+  const checked = ["knit deliver id", 'k"nit" deliver id', "knit deliver --preview id", "knit deliver id --authorization '卡片确认交付'"];
   for (const command of checked) {
     assert.equal(await bridge.fire("tool_call", { toolName: "bash", input: { command } }), undefined, command);
   }
   const dynamicDir = { toolName: "bash", input: { command: "knit deliver id --dir $ROOT --authorization '授权交付'" } };
   assert.equal(await bridge.fire("tool_call", dynamicDir), undefined);
   assert.match(dynamicDir.input.command, /--dir "\$ROOT"/);
-  assert.equal(readFileSync(calls, "utf8"), "hook pi tool-call\n".repeat(denied.length + checked.length + 1));
-  for (const response of ["{", '{"quotes":false}', "{}"]) {
+  assert.equal(readFileSync(calls, "utf8"), "hook pi tool-call\n".repeat(checked.length + 1));
+  for (const response of ["{", '{"command":false}', '{"command":"cmd","runActions":false}', "{}"]) {
     writeFileSync(join(bin, "knit"), `#!/bin/sh\nprintf '%s' '${response}'\n`);
-    assert.equal((await bridge.fire("tool_call", { toolName: "bash", input: { command: denied[0] } })).block, true);
+    assert.equal((await bridge.fire("tool_call", { toolName: "bash", input: { command: checked[0] } })).block, true);
   }
 });
 
@@ -1018,22 +1011,14 @@ const filesOf = (dir, taskDir) => ["task.md", "record.json"].map((name) => readF
 
 /** 会话记录的样子照 Pi 的会话格式。 */
 const userSaid = (id, content) => ({ type: "message", id, message: { role: "user", content } });
-const FIRST = userSaid("u-first", "可以交付，然后下一步G。");
-const SECOND = userSaid("u-second", [{ type: "text", text: "造不出来就先不管这个\n授权交付" }]);
 
-/** 加载了桥接的临时项目，不在 Git 仓库里；会话记录里有那两条用户消息。 */
-async function authorizedBridge(t) {
+test("选项卡片确认交付后，归档记录保存授权说明", async (t) => {
   const { dir, bridge } = await bridged(t);
-  bridge.entries.push(FIRST, SECOND);
-  return { dir, bridge };
-}
-
-test("找到原话时交付并记下是哪一条", async (t) => {
-  const { dir, bridge } = await authorizedBridge(t);
+  bridge.entries.push({ type: "message", id: "answer", message: { role: "toolResult", toolCallId: "q1", toolName: "question",
+    content: [{ type: "text", text: "同意" }], isError: false, timestamp: Date.now() } });
   const task = doneTask(dir);
-  const other = doneTask(dir);
-
-  const delivered = await bridge.tool("knit_deliver", { taskId: task.id, authorization: "  授权交付  " });
+  const authorization = "用户在确认卡片中选择同意交付本任务";
+  const delivered = await bridge.tool("knit_deliver", { taskId: task.id, authorization });
   assert.equal(delivered.isError, undefined, text(delivered));
   assert.equal(
     text(delivered),
@@ -1042,43 +1027,17 @@ test("找到原话时交付并记下是哪一条", async (t) => {
   assert.equal(existsSync(join(dir, task.dir)), false);
   const [document, record] = filesOf(dir, archived(task));
   assert.match(document, /^status: delivered$/m);
-  assert.equal(JSON.parse(record).authorization, "user:u-second 授权交付");
-
-  const again = await bridge.tool("knit_deliver", { taskId: other.id, authorization: "可以交付，然后下一步G。" });
-  assert.equal(again.isError, undefined, text(again));
-  assert.equal(
-    JSON.parse(filesOf(dir, archived(other))[1]).authorization,
-    "user:u-first 可以交付，然后下一步G。",
-  );
+  assert.equal(JSON.parse(record).authorization, authorization);
 });
 
-test("找不到原话时不交付", async (t) => {
-  const { dir, bridge } = await authorizedBridge(t);
-  bridge.entries.push(
-    { type: "message", id: "a-1", message: { role: "assistant", content: [{ type: "text", text: "同意交付" }] } },
-    { type: "custom_message", id: "c-1", customType: "knit.run-ended", content: "同意交付", display: true },
-  );
+test("授权说明缺失或全为空白时保留原任务", async (t) => {
+  const { dir, bridge } = await bridged(t);
   const task = doneTask(dir);
-  writeFileSync(join(dir, ".knit/standards/quote.md"), "---\ntitle: 离线样例\nstages: [deliver]\n---\n仅宿主上下文提到的授权\n");
-  await bridge.tool("knit_task", { action: "use", taskId: task.id });
-  await sectionsAfterTurn(bridge);
-  assert.match(bridge.entries.at(-1).content, /^仅宿主上下文提到的授权$/m);
-  const shell = await bridge.fire("tool_call", { toolName: "bash", input: { command: `knit deliver ${task.id} --authorization 仅宿主上下文提到的授权` } });
-  assert.equal(shell.block, true);
   const before = filesOf(dir, task.dir);
-
-  for (const quote of ["仅宿主上下文提到的授权", "同意交付", "交付", "可以交付"]) {
-    assert.deepEqual(
-      await bridge.tool("knit_deliver", { taskId: task.id, authorization: quote }),
-      failed(
-        `在这个会话里找不到用户说过这句话：${quote}；authorization 要写用户同意交付的那条消息的原话（整条，或者其中完整的一行）`,
-      ),
-    );
-  }
   for (const params of [{}, { authorization: "   " }]) {
     assert.deepEqual(
       await bridge.tool("knit_deliver", { taskId: task.id, ...params }),
-      failed("交付要有用户的授权：authorization 写用户同意交付的那条消息的原话"),
+      failed("交付需要用户明确授权，请用 authorization 记录用户同意交付的依据或原话"),
     );
   }
   assert.deepEqual(filesOf(dir, task.dir), before);
@@ -1108,6 +1067,6 @@ test("在 Git 仓库里带提交文案交付", async (t) => {
   assert.equal(delivered.isError, undefined, text(delivered));
   assert.equal(text(delivered).split("\n")[2], `提交: ${git(dir, "rev-parse", "--short", "HEAD")} feat: 加问候语`);
   assert.equal(git(dir, "log", "-1", "--format=%B"), `feat: 加问候语\n\nKnit-Task: ${task.id}`);
-  assert.equal(JSON.parse(filesOf(dir, archived(task))[1]).authorization, "user:u-git 可以交付");
+  assert.equal(JSON.parse(filesOf(dir, archived(task))[1]).authorization, "可以交付");
   assert.deepEqual(readdirSync(tmp), []);
 });

@@ -40,24 +40,7 @@ test("Pi 将建任务的判断留给主会话，同一轮可显式创建两份�
   assert.deepEqual(bridge.messages, []);
 });
 
-test("Pi 的 bash 交付通过用户整条消息或完整一行核对原话", async (t) => {
-  const bridge = await loadBridge(t, project(t));
-  bridge.entries.push(
-    { type: "message", id: "u1", message: { role: "user", content: "检查通过\n同意交付这项工作" } },
-    { type: "message", id: "a1", message: { role: "assistant", content: "现在交付" } },
-  );
-  const call = (command) => bridge.fire("tool_call", { toolName: "bash", input: { command } });
-  for (const command of ["knit deliver k-example --preview", "knit deliver k-example --authorization '同意交付这项工作'",
-    "knit deliver k-example --authorization '检查通过\n同意交付这项工作'"]) {
-    assert.equal(await call(command), undefined, command);
-  }
-  for (const command of ["knit deliver k-example", "knit deliver k-example --authorization '同意交付'",
-    "knit deliver k-example --authorization '现在交付'"]) {
-    assert.equal((await call(command)).block, true, command);
-  }
-});
-
-test("升级后已加载的 Pi 模板仍可调用 tool-call，并核对实际交付", (t) => {
+test("升级后已加载的 Pi 模板仍可调用 tool-call 并传递授权说明", (t) => {
   const cwd = project(t);
   assert.equal(knit(cwd, "init").code, 0);
   const messages = [{ role: "user", text: request }, { role: "assistant", text: "同意交付" }];
@@ -70,31 +53,9 @@ test("升级后已加载的 Pi 模板仍可调用 tool-call，并核对实际交
   assert.equal(shell.status, 0, shell.stderr);
   assert.deepEqual(JSON.parse(shell.stdout), { command });
   const delivery = { command: "knit deliver k-example --authorization '同意交付'" };
-  assert.notEqual(call("bash", delivery).status, 0);
-  messages.push({ role: "user", text: "同意交付" });
-  assert.equal(call("bash", delivery).status, 0);
-});
-
-test("新 Pi 模板与只认识 tool-call 的 CLI 可以执行普通命令并核对交付", async (t) => {
-  const cwd = project(t);
-  const bridge = await loadBridge(t, cwd);
-  // 上一版的协议忽略未知字段，从 messages 核对原话并返回 command。
-  const shim = join(cwd, "knit");
-  writeFileSync(shim, `#!/usr/bin/env node
-const fs = require("node:fs");
-const { spawnSync } = require("node:child_process");
-const args = process.argv.slice(2);
-if (args.join(" ") !== "hook pi tool-call") process.exit(1);
-const { name, input, sessionId, messages } = JSON.parse(fs.readFileSync(0, "utf8"));
-const result = spawnSync(process.execPath, [${JSON.stringify(cli)}, ...args], { input: JSON.stringify({ name, input, sessionId, messages }), stdio: ["pipe", "inherit", "inherit"] });
-process.exit(result.status);
-`, { mode: 0o755 });
-  process.env.PATH = `${cwd}${delimiter}${process.env.PATH}`;
-  const call = (command) => bridge.fire("tool_call", { toolName: "bash", input: { command } });
-  assert.equal(await call("pwd"), undefined);
-  assert.equal((await call("knit deliver k-example --authorization '同意交付'")).block, true);
-  bridge.entries.push({ type: "message", id: "u1", message: { role: "user", content: "同意交付" } });
-  assert.equal(await call("knit deliver k-example --authorization '同意交付'"), undefined);
+  const result = call("bash", delivery);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), delivery);
 });
 
 for (const host of ["agy", "workbuddy"]) {

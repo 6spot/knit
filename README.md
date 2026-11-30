@@ -46,7 +46,7 @@ npm install /path/to/knit-0.1.0.tgz
 3. 运行 `knit workflow validate` 校验流程文件，有问题时逐条给出行号。首次接入、换机器或升级客户端后，可运行 `knit workflow validate --env` 一次查看 Node、项目配置、Git 初始提交和流程所用执行者的派发条件。
 4. 在选定的客户端打开项目。Pi 加载项目扩展后提供 `knit_task`、`knit_run`、`knit_deliver` 三个工具，Antigravity、WorkBuddy 和 Qoder 通过项目钩子与 CLI 接入。主会话从第一轮起即可按 `discuss` 规范讨论需求。什么时候建任务、怎么确认需求和开始实施，按内置讨论规范处理。新建的任务是草稿，不改变当前选择。
 
-在 Qoder 桌面端打开项目后，选择默认主 Agent（`agent:default`）。只有它会加载项目的 `.qoder/settings.json`。在聊天窗口用 Qoder 自身工具与原生子 Agent 完成实现和检查，通过 Bash 选择任务、预览交付并核对用户授权原话。钩子会拒绝 `knit run start`。需要外部执行者时，在普通终端、Pi 或 Antigravity 中运行该命令。[宿主协议与验证范围](docs/AGENT-INTEGRATION.md)
+在 Qoder 桌面端打开项目后，选择默认主 Agent（`agent:default`）。只有它会加载项目的 `.qoder/settings.json`。在聊天窗口用 Qoder 自身工具与原生子 Agent 完成实现和检查，通过 Bash 选择任务、预览交付并在用户授权后交付。钩子会拒绝 `knit run start`。需要外部执行者时，在普通终端、Pi 或 Antigravity 中运行该命令。[宿主协议与验证范围](docs/AGENT-INTEGRATION.md)
 
 讨论、任务编写、任务拆分和交付四份规范由当前 Knit 安装包提供，升级即可生效。`knit standards list` 列出 `knit:standards/` 标识的内置规范，以及 `.knit/standards/` 下的项目规范。旧版 `init` 生成的同名文件会保留并标为停用，可将其中的团队约定迁入另名的项目规范。
 

@@ -21,7 +21,7 @@ import { agents, doneTask, readyTask, runProject, worktreeLine, worktreeOf, writ
 // 在 macOS 上直接使用工具链的 Git 来创建和检查交付夹具。
 if (process.platform === "darwin") process.env.PATH = `${git(process.cwd(), "--exec-path")}:${process.env.PATH}`;
 
-const authorization = "user:1a2b3c4d";
+const authorization = "用户在选项卡片中确认交付本任务";
 const now = new Date();
 const archived = (task) =>
   `.knit/tasks/archive/${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}/${basename(task.dir)}`;
@@ -301,7 +301,7 @@ function assertMainDelivery(dir, task, autoMerge, messageFile) {
     ...before,
     frontmatter: { ...before.frontmatter, status: "delivered" },
   });
-  assert.deepEqual(JSON.parse(recordAfter), { ...JSON.parse(recordBefore), authorization: "user:1a2b3c4d" });
+  assert.deepEqual(JSON.parse(recordAfter), { ...JSON.parse(recordBefore), authorization });
   assert.deepEqual(scanTasks(dir).map((stored) => [stored.id, stored.archived, stored.document.frontmatter.status]), [[task.id, true, "delivered"]]);
 }));
 
@@ -313,8 +313,10 @@ test("不能交付时什么都不变", (t) => {
 
   assert.deepEqual(deliverTask(dir, ready.id, { authorization }), { kind: "refused",
     problems: [`任务 ${ready.id} 还没有完成（ready）；完成之后再交付：knit task close ${ready.id}`] });
-  for (const options of [{}, { authorization: "  " }]) {
-    assert.deepEqual(deliverTask(dir, done.id, options), { kind: "refused", problems: ["交付要有用户的授权：加 --authorization <引用>，填写用户同意交付的原话（整条或完整一行）"] });
+  for (const args of [[], ["--authorization", "  "]]) {
+    const result = knit(dir, "deliver", done.id, ...args);
+    assert.notEqual(result.code, 0);
+    assert.match(result.stderr, /--authorization <说明> 记录用户同意交付的依据或原话/);
   }
   assert.deepEqual([...filesOf(dir, ready.dir), ...filesOf(dir, done.dir)], before);
 });

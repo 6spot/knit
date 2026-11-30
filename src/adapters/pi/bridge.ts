@@ -68,14 +68,12 @@ interface Context {
   };
 }
 
-/** 只写用到的成员。用户、智能体的消息是 `message`；扩展发的是 `custom_message`，不是用户消息。 */
 interface SessionEntry {
   type: string;
   id: string;
   customType?: string;
   data?: unknown;
   details?: unknown;
-  message?: { role: string; content: string | { type: string; text?: string }[] };
 }
 
 const dynamicBlocks = ["status", "supplement", "pitfalls"] as const;
@@ -280,7 +278,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
     name: "knit_deliver",
     label: "Knit deliver",
     description:
-      "交付一个完成的任务：归档；项目在 Git 仓库里时再提交一次，不推送。派发过的任务在它的 Worktree 和任务分支上交付；项目配置 worktree.autoMerge 为 true 时，交付成功后自动合并进主检出的当前分支并清理 Worktree 和任务分支，否则由主会话按 knit deliver 输出给出的命令合并和清理。一次交付的授权同时覆盖合并和清理。自动合并或清理失败仍返回交付成功，须看输出；合并失败时由主会话把 Git 错误给用户看并问他怎么处理，不自己解决冲突或强行合并。preview 为真时只列出会做什么。真的交付要有用户的授权：authorization 写用户同意交付的那条消息的原话（整条，或者其中完整的一行），不要改写。message 是提交文案，在 Git 仓库里交付时要有。",
+      "交付一个完成的任务：归档；项目在 Git 仓库里时再提交一次，不推送。派发过的任务在它的 Worktree 和任务分支上交付；项目配置 worktree.autoMerge 为 true 时，交付成功后自动合并进主检出的当前分支并清理 Worktree 和任务分支，否则由主会话按 knit deliver 输出给出的命令合并和清理。一次交付的授权同时覆盖合并和清理。自动合并或清理失败仍返回交付成功，须看输出；合并失败时由主会话把 Git 错误给用户看并问他怎么处理，不自己解决冲突或强行合并。preview 为真时只列出会做什么。实际交付前须取得用户明确授权。authorization 记录用户同意交付的依据或原话，例如用户在选项卡片中确认交付。message 是提交文案，在 Git 仓库里交付时要有。",
     parameters: {
       type: "object",
       properties: {
@@ -291,7 +289,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
       },
       required: ["taskId"],
     },
-    execute: (_toolCallId, params, _signal, _onUpdate, ctx) => deliver(root, params, ctx),
+    execute: (_toolCallId, params) => deliver(root, params),
   });
 
   const cache: BlockCache = {};
@@ -356,28 +354,15 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
     return { messages: [...messages, projection.message] };
   });
 
-  pi.on("tool_call", async (event, ctx) => {
+  pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash" || typeof event.input.command !== "string") return;
     if (canSkipHostCommand(event.input.command)) return;
-    const check = (messages: { role: "user"; text: string }[], quotesOnly = false) => startKnit(root, ["hook", "pi", "tool-call"], process.env,
-      JSON.stringify({ name: "bash", input: event.input, sessionId: ctx.sessionManager.getSessionId(), messages, quotesOnly })).result;
-    let checked = await check([], true);
-    // 旧 CLI 忽略 quotesOnly，要求核对交付时才给它用户消息重试。
-    if (checked.code !== 0 && checked.stderr.startsWith("无法核对交付授权。")) {
-      const messages = ctx.sessionManager.getBranch().flatMap((entry) => {
-        const text = userText(entry);
-        return text === undefined ? [] : [{ role: "user" as const, text }];
-      });
-      checked = await check(messages);
-    }
+    const checked = await startKnit(root, ["hook", "pi", "tool-call"], process.env,
+      JSON.stringify({ name: "bash", input: event.input })).result;
     if (checked.code !== 0) return { block: true, reason: checked.stderr.trimEnd() };
     const response = parseHookResult(checked.stdout);
     if (!response) return { block: true, reason: "Knit 命令检查返回了无效结果。" };
-    const { quotes = [], command } = response;
-    if (quotes.some((quote) => !quote || !userMessageSaying(ctx, quote))) {
-      return { block: true, reason: "无法核对交付授权。请用 --authorization 引用当前会话中用户的整条消息或完整一行。只需预览时请用 knit deliver --preview <id>。" };
-    }
-    if (typeof command === "string") event.input.command = command;
+    event.input.command = response.command;
     if (response.runActions?.length && !session.closed) {
       shellCalls.set(event.toolCallId, response.runActions.map((run) => ({ run, finish: trackRun(run.action, run.taskId) })));
     }
@@ -551,12 +536,10 @@ function notificationId(message: { customType?: string; details?: unknown }): st
   return typeof details.notificationId === "string" ? details.notificationId : "";
 }
 
-function parseHookResult(stdout: string): { quotes?: string[]; command?: string; runActions?: ShellRunAction[] } | undefined {
+function parseHookResult(stdout: string): { command: string; runActions?: ShellRunAction[] } | undefined {
   try {
     const result = JSON.parse(stdout);
-    if (!result || (result.command === undefined && result.quotes === undefined)) return;
-    if (result.command !== undefined && typeof result.command !== "string") return;
-    if (result.quotes !== undefined && !(Array.isArray(result.quotes) && result.quotes.every((q: unknown) => typeof q === "string"))) return;
+    if (typeof result?.command !== "string") return;
     if (result.runActions !== undefined && !(Array.isArray(result.runActions) && result.runActions.every((run: Partial<ShellRunAction> | null) =>
       run && (run.action === "start" || run.action === "cancel") && typeof run.taskId === "string" && (run.needsReceipt === undefined || run.needsReceipt === true)))) return;
     return result;
@@ -702,38 +685,11 @@ function stopWaiting(waiting: Map<string, BatchWait>, taskId: string): void {
   batch?.child.kill();
 }
 
-/** 预览什么都不改，不需要授权；真的交付要在这个会话里找到用户的原话。 */
-async function deliver(root: string, params: DeliverParams, ctx: Context): Promise<ToolResult> {
+async function deliver(root: string, params: DeliverParams): Promise<ToolResult> {
   if (!params.taskId) return failure("knit_deliver 要有 taskId");
   if (params.preview === true) return withMessageFile(root, ["deliver", params.taskId, "--preview"], params.message);
-  const quote = params.authorization?.trim() ?? "";
-  if (quote === "") return failure("交付要有用户的授权：authorization 写用户同意交付的那条消息的原话");
-  const said = userMessageSaying(ctx, quote);
-  if (said === undefined) {
-    return failure(
-      `在这个会话里找不到用户说过这句话：${quote}；authorization 要写用户同意交付的那条消息的原话（整条，或者其中完整的一行）`,
-    );
-  }
-  // 命令行只要求有引用、不核对，核对在上面做完了；记下的是哪一条消息加原话，事后能查。
-  return withMessageFile(root, ["deliver", params.taskId, `--authorization=user:${said.id} ${quote}`], params.message);
-}
-
-/**
- * 最后一条说过这句话的用户消息：整条消息，或者其中完整的一行（都去掉首尾空白再比）。
- * 只是一行里的一部分不算：用户说“先不要交付”时，引不出“交付”来当授权。
- * 只证明用户说过这句话，不判断是不是针对这个任务说的。
- */
-function userMessageSaying(ctx: Context, quote: string): SessionEntry | undefined {
-  return ctx.sessionManager.getBranch().findLast((entry) => {
-    const text = userText(entry);
-    return text !== undefined && (text.trim() === quote || text.split("\n").some((line) => line.trim() === quote));
-  });
-}
-
-function userText(entry: SessionEntry): string | undefined {
-  if (entry.type !== "message" || entry.message?.role !== "user") return undefined;
-  const content = entry.message.content;
-  return typeof content === "string" ? content : content.filter((block) => block.type === "text").map((block) => block.text ?? "").join("\n");
+  if (!params.authorization?.trim()) return failure("交付需要用户明确授权，请用 authorization 记录用户同意交付的依据或原话");
+  return withMessageFile(root, ["deliver", params.taskId, `--authorization=${params.authorization}`], params.message);
 }
 
 /** 运行 knit；给了提交文案时写进一个临时文件，用 --message-file 交给命令，做完删掉。 */

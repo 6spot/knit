@@ -82,16 +82,8 @@ async function runHook(host: (typeof HOST_SPECS)[number], event: string) {
     process.stdout.write("{}");
     return;
   }
-  const { checkHostCommand, inspectHostCommand } = await import("../application/host-command.js");
-  if (call.quotesOnly === true) {
-    const { quotes, command, runActions } = await inspectHostCommand(call.input.command);
-    process.stdout.write(JSON.stringify({ quotes, runActions, ...(command !== call.input.command && { command }) }));
-    return;
-  }
-  const checked = await checkHostCommand(call.input.command, () => call.messages
-    .filter((message: { role: string }) => message.role === "user").map((message: { text: string }) => message.text));
-  if (checked.reason) return (await import("./shared.js")).fail([checked.reason]);
-  process.stdout.write(JSON.stringify({ command: checked.command }));
+  const { inspectHostCommand } = await import("../application/host-command.js");
+  process.stdout.write(JSON.stringify(await inspectHostCommand(call.input.command)));
 }
 
 function readHookInput() {

@@ -3,8 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { homedir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { agyHostHook } from "../dist/adapters/antigravity/host-hook.js";
@@ -58,7 +57,7 @@ test("命令型宿主的编译模块导出登记的钩子函数", async () => {
   }
 });
 
-test("直接 hook 子进程按命令加载模块，保留各宿主的放行和拒绝协议", () => {
+test("直接 hook 子进程按命令加载模块，按各宿主协议放行", () => {
   const trace = `import { registerHooks } from 'node:module';
     registerHooks({ load(url, context, nextLoad) {
       if (url.startsWith('file:')) console.error(url);
@@ -84,8 +83,7 @@ test("直接 hook 子进程按命令加载模块，保留各宿主的放行和�
         continue;
       }
       assert.match(result.stderr, /\/node_modules\/sh-syntax\//);
-      const decision = JSON.parse(result.stdout);
-      assert.equal(decision.decision ?? decision.hookSpecificOutput.permissionDecision, "deny", host);
+      assert.equal(result.stdout, allowed, host);
     }
   }
 });
@@ -123,7 +121,7 @@ test("普通命令不加载 shell 解析器，Knit 命令仍使用既有解析�
     "git diff -- .", "ls .", "cat scripts/build.sh", "rg sh-syntax src/", "npm test -- --dash", "rg --path=. foo",
     "cat foo.bash", "rg source-map", "rg myshell", "rg 'foo bar' .", "source setup", ". setup", "env bash", "base64 file", "eval 'echo hello'", "sh -c 'echo hello'"]) {
     assert.equal(canSkipHostCommand(command), true, command);
-    assert.deepEqual(await inspectHostCommand(command, environment), { command, quotes: [] });
+    assert.deepEqual(await inspectHostCommand(command, environment), { command });
   }
   assert.deepEqual(imports, []);
   for (const command of ["knit deliver id", 'k"nit" deliver id', "k'n'it deliver id", String.raw`k\nit deliver id`,
@@ -133,18 +131,14 @@ test("普通命令不加载 shell 解析器，Knit 命令仍使用既有解析�
   }
   for (const command of ["knit deliver id", 'k"nit" deliver id', "k'n'it deliver id", String.raw`k\nit deliver id`,
     "eval 'knit deliver id'", "sh -c 'knit deliver id'", "bash -c 'knit deliver id'"]) {
-    assert.deepEqual(await inspectHostCommand(command, environment), { command, quotes: [""] });
+    assert.deepEqual(await inspectHostCommand(command, environment), { command });
   }
   assert.ok(imports.length > 0, "完整检查必须加载 sh-syntax");
-  const preview = "knit deliver --preview id";
-  assert.deepEqual(await inspectHostCommand(preview, environment), { command: preview, quotes: [] });
-  const authorized = "knit deliver id --authorization '同意交付'";
-  assert.deepEqual(await inspectHostCommand(authorized, environment), { command: authorized, quotes: ["同意交付"] });
   for (const command of ["knit context --use id", "knit context --unuse", "knit task new --title example"]) {
-    assert.deepEqual(await inspectHostCommand(command, environment), { command: `env ${environment.session} ${command}`, quotes: [] });
+    assert.deepEqual(await inspectHostCommand(command, environment), { command: `env ${environment.session} ${command}` });
   }
   const start = "knit run start id";
-  assert.deepEqual(await inspectHostCommand(start, environment), { command: `env ${environment.start} ${start}`, quotes: [], runActions: [{ action: "start", taskId: "id" }] });
+  assert.deepEqual(await inspectHostCommand(start, environment), { command: `env ${environment.start} ${start}`, runActions: [{ action: "start", taskId: "id" }] });
 });
 
 test("静态命令样本经包装、间接输入和动态名称时仍触发对应门禁", async () => {
@@ -155,25 +149,23 @@ test("静态命令样本经包装、间接输入和动态名称时仍触发对�
     samples.push(`eval -- '${body}'`, `env -S "${body}"`, `env --split-string='knit' ${operation} fixture`,
       `sh <<< '${body}'`, `bash <<EOF\n${body}\nEOF`, `printf '%s' '${body}' | dash`, `source '${body}'`, `. '${body}'`, `CMD=knit; $CMD ${operation} fixture`);
     for (const command of samples) {
-      const result = await checkHostCommand(command, () => [], {}, { rejectStartReason: "原生派发" });
-      assert.match(result.reason ?? "", operation === "deliver" ? /无法核对交付授权/ : /^原生派发$/, command);
+      const result = await checkHostCommand(command, {}, { rejectStartReason: "原生派发" });
+      assert.equal(result.reason, operation === "deliver" ? null : "原生派发", command);
     }
   }
 });
 
-test("帮助和预览免核对，动态路径、多行文案保留独立的静态授权", async () => {
+test("帮助和预览放行，交付的裸目录变量仍作为单个路径传入", async () => {
   for (const command of ["knit deliver --help", "knit deliver -h", "knit run start --help", 'knit deliver "$ID" --preview']) {
-    const result = await checkHostCommand(command, () => assert.fail("只读调用读取了转录"), {}, { rejectStartReason: "原生派发" });
+    const result = await checkHostCommand(command, {}, { rejectStartReason: "原生派发" });
     assert.equal(result.reason, null, command);
   }
   for (const option of ["--dir $ROOT", "--dir=$ROOT", '--message "${X:-y}"', String.raw`--message $'feat: a\n\nb'`]) {
     const command = `knit deliver fixture ${option} --authorization '同意交付'`;
-    const checked = await checkHostCommand(command, () => ["同意交付"]);
+    const checked = await checkHostCommand(command);
     assert.equal(checked.reason, null, command);
     assert.equal(checked.command, command.replace("--dir $ROOT", '--dir "$ROOT"').replace("--dir=$ROOT", '"--dir=$ROOT"'));
-    assert.match((await checkHostCommand(command, () => ["先等等"])).reason, /无法核对/);
   }
-  assert.deepEqual((await inspectHostCommand(String.raw`knit deliver fixture --authorization $'a\n\nb'`)).quotes, ["a\n\nb"]);
 });
 
 test("普通目录的上级是 Knit 用户目录时，继续查找实际工作区", async (t) => {
@@ -358,41 +350,14 @@ test("旧会话保留任务并迁移摘要，CLI 仍完整输出，任务损坏�
   assert.deepEqual(await agyHostHook("PreInvocation", payload), {});
 });
 
-test("交付只接受本次调用的预览选项或转录中完整的用户原话", async (t) => {
+test("命令型宿主放行免授权预览和选项卡片的授权说明", async (t) => {
   const cwd = project(t);
-  const payload = { cwd, conversationId: session, transcriptPath: join(cwd, "transcript.jsonl") };
-  const row = (content, type = "USER_INPUT", source = "USER_EXPLICIT") => JSON.stringify({ step_index: 1, source, type, status: "DONE", content });
-  const user = (text) => row(`<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n元数据\n</ADDITIONAL_METADATA>`);
-  writeFileSync(payload.transcriptPath, [user("先不要交付"), user("同意交付这个任务"), user("第一行\n  同意交付 A  "),
-    row("模型原话", "PLANNER_RESPONSE", "MODEL")].join("\n"));
-  for (const command of ["git status", "command -v knit deliver", "echo 'knit deliver id'", "knit deliver id --preview", "knit deliver id --authorization='同意交付这个任务'",
-    'knit deliver id --message "fix: 文案含空格" --preview',
-    'knit deliver id --message "fix: 文案含空格" --authorization "同意交付这个任务"',
-    'knit deliver id --message="fix: 文案含空格" --authorization "同意交付这个任务"',
-    'knit deliver --preview "$TASK_ID"', 'knit deliver id --dir "$PWD/sub dir" --preview',
-    `knit deliver id --dir="$PWD/sub dir" --authorization '同意交付这个任务'`,
-    "printf 中文 && env DEBUG=1 knit deliver --dir '目录 A' id --authorization ' 同意交付 A '",
-    `bash show-arguments.sh -c 'knit context --unuse'`, `sh -c 'echo knit deliver'`,
-    `knit deliver id --dir "$PWD" --authorization '同意交付这个任务'`,
-    "A=1 knit deliver id --authorization '第一行\n  同意交付 A  '"]) assert.deepEqual(await preTool(payload, command), { decision: "allow" }, command);
-  for (const command of ["knit deliver id", "knit deliver id --authorization 交付", "knit deliver id --authorization 伪造",
-    "knit deliver id --authorization 元数据", "knit deliver id --authorization 模型原话", "knit deliver id --authorization=$QUOTE",
-    'knit deliver id --message="fix: 文案含空格" --authorization "原话不匹配"',
-    'knit deliver id --message "--preview"',
-    'knit deliver id --message $(printf dynamic) --authorization "同意交付这个任务"',
-    'knit deliver id --message=$(printf dynamic) --preview',
-    'knit deliver id --preview --message=$(printf dynamic)',
-    'knit deliver id --preview --message $TEXT --authorization "同意交付这个任务"',
-    "knit deliver id --authorization 交付 --message-file '--preview'", "knit deliver id --preview && knit deliver other",
-    "knit deliver id --authorization '同意交付这个任务' | env A=1 knit --dir '目录 A' deliver other",
-    "echo $(knit deliver id)", `bash -lc 'knit deliver id'`, "knit deliver id --authorization '未闭合"]) {
-    const result = await preTool(payload, command);
-    assert.equal(result.decision, "deny", command);
-    assert.match(result.reason, /--authorization/);
+  for (const command of ["knit deliver id --preview", "knit deliver id --authorization '用户已在卡片中确认交付'"]) {
+    assert.deepEqual(await preTool({ cwd, conversationId: session }, command), { decision: "allow" });
+    for (const hook of [workbuddyHostHook, qoderHostHook]) {
+      assert.equal(await hook("pre-tool-use", { cwd, session_id: session, tool_name: "Bash", tool_input: { command } }), null);
+    }
   }
-  payload.transcriptPath += ".missing";
-  assert.deepEqual(await preTool(payload, "knit deliver id --preview"), { decision: "allow" });
-  assert.equal((await preTool(payload, "knit deliver id --authorization 同意交付这个任务")).decision, "deny");
 });
 
 test("run start 透传 AGY 默认执行者并保留显式选择", async (t) => {
@@ -434,7 +399,7 @@ test("环境预检使用 AGY 默认执行者，桌面钩子放行预检", async 
     assert.equal(await buddyPreTool(cwd, command), null);
     assert.equal(await qoderHostHook("pre-tool-use", { cwd, session_id: session, tool_name: "Bash", tool_input: { command } }), null);
   }
-  assert.equal((await preTool(payload, `${validate} && knit deliver id`)).decision, "deny");
+  assert.equal((await preTool(payload, `${validate} && knit deliver id`)).decision, "allow");
 });
 
 const events = { SessionStart: "session-start", UserPromptSubmit: "user-prompt-submit", PreToolUse: "pre-tool-use" };
@@ -612,28 +577,9 @@ test("实际事件从启动到每轮提交按会话注入，选择、状态变�
   assert.equal(await buddyHook(prompt), null);
 });
 
-test("Bash 交付只接受转录中完整的用户原话，预览放行、外部派发被拦截", async (t) => {
+test("WorkBuddy 拒绝外部派发并放行状态查询", async (t) => {
   const cwd = project(t);
-  const transcript = join(cwd, `${buddySession}.jsonl`);
-  const text = (value) => ({ type: "input_text", text: value });
-  const user = (content, providerData = { skipRun: false }) => ({ id: "msg-test", type: "message", role: "user", content, providerData });
-  const meta = [{ isMeta: true }, { skipRun: true }, { isAdditionalData: true }, { teammateMessage: { from: "worker" } },
-    { isCompactInternal: true }, { isCompacted: true }, { isSummary: true }, { compactType: "auto" }, { agent: "compact" },
-    { goalStatus: "done" }, { scheduledTaskTrigger: {} }, { contentFilterNotice: true }, { hookStatus: {} }];
-  const rows = [user("先等等\n同意交付 A"), user([text("同意交付 B\n<system-reminder data-role=\"hook\">\n钩子原话\n</system-reminder>"),
-    { type: "output_text", text: "工具原话" }]), { ...user("模型原话"), role: "assistant" }, { ...user("事件原话"), type: "event" },
-    ...meta.map((data, index) => user([text(`合成${index}`)], data))];
-  writeFileSync(transcript, rows.map((row) => JSON.stringify(row)).join("\n"));
   const deliver = "knit deliver k-test";
-  for (const quote of ["", "交付 A", "伪造", "模型原话", "钩子原话", "工具原话", "事件原话", ...meta.map((_, index) => `合成${index}`)]) {
-    const result = await buddyPreTool(cwd, quote ? `${deliver} --authorization '${quote}'` : deliver);
-    assert.equal(result.permissionDecision, "deny", quote);
-    assert.match(result.permissionDecisionReason, /--authorization[\s\S]*--preview/);
-    assert.equal(Object.hasOwn(result, "updatedInput"), false);
-  }
-  for (const quote of ["先等等\n同意交付 A", "同意交付 A", "同意交付 B"]) assert.equal(await buddyPreTool(cwd, `${deliver} --authorization '${quote}'`), null);
-  writeFileSync(transcript, "");
-  assert.equal((await buddyPreTool(cwd, `${deliver} --authorization '同意交付 B'`)).permissionDecision, "deny");
   for (const command of ["knit run start k-test", "KNIT_SESSION_AGENT=pi knit run start k-test", "sh -c 'knit run start k-test'", `sh -c "knit run start $ID"`]) {
     const denied = await buddyPreTool(cwd, command);
     assert.equal(denied.permissionDecision, "deny", command);
@@ -642,36 +588,6 @@ test("Bash 交付只接受转录中完整的用户原话，预览放行、外部
   }
   for (const command of ["git status", `${deliver} --preview`, "knit run status k-test"]) assert.equal(await buddyPreTool(cwd, command), null);
   assert.equal(await buddyPreTool(cwd, deliver, "Other"), null);
-});
-
-test("两套桌面钩子从 ~/ JSONL 的损坏行之间提取真实输入", async (t) => {
-  const cwd = project(t);
-  const path = join(cwd, "mixed.jsonl");
-  for (const [hook, row] of [[workbuddyHostHook, { type: "message", role: "user", content: "同意交付" }],
-    [qoderHostHook, { type: "user", message: { role: "user", content: "同意交付" } }]]) {
-    writeFileSync(path, ["invalid", JSON.stringify(row), '{"content":'].join("\n"));
-    const payload = { cwd, transcript_path: `~/${relative(homedir(), path)}`, tool_name: "Bash" };
-    const check = (quote) => hook("pre-tool-use", { ...payload, tool_input: { command: `knit deliver fixture --authorization '${quote}'` } });
-    assert.equal(await check("同意交付"), null);
-    assert.equal((await check("invalid")).hookSpecificOutput.permissionDecision, "deny");
-  }
-});
-
-test("桌面 user_query 内的多行原话可核对，附件来源和提醒只作为宿主信息", async (t) => {
-  const cwd = project(t);
-  const body = "请使用这次审查结果\n同意交付桌面桥接";
-  const row = { id: "msg-desktop", type: "message", role: "user", providerData: { skipRun: false }, content: [
-    { type: "input_text", text: `<SYSTEM-REMINDER data-role="hook"><system-reminder>内层</system-reminder>提醒内容</SYSTEM-REMINDER>\n附件前缀\n<user_query><query_source>来自微信聊天记录</query_source>\n${body}</user_query>\n附件尾注` },
-    { type: "input_text", text: "<image_local_path>\n/tmp/picture.png\n</image_local_path>" },
-  ] };
-  writeFileSync(join(cwd, `${buddySession}.jsonl`), [row, { ...row, content: "<user_query>\n残缺输入" },
-    { ...row, content: ["<user_query>", "块间附件", "</user_query>"].map((text) => ({ type: "input_text", text })) },
-    { ...row, content: "<SYSTEM-REMINDER>\n宿主附加行\n</SYSTEM-REMINDER>" }].map((entry) => JSON.stringify(entry)).join("\n"));
-  const check = (quote) => buddyPreTool(cwd, `knit deliver k-test --authorization '${quote}'`);
-  for (const quote of [body, "同意交付桌面桥接"]) assert.equal(await check(quote), null);
-  for (const quote of ["交付桌面桥接", "提醒内容", "<query_source>来自微信聊天记录</query_source>", "/tmp/picture.png", "附件前缀", "附件尾注", "残缺输入", "块间附件", "宿主附加行"]) {
-    assert.equal((await check(quote)).permissionDecision, "deny");
-  }
 });
 
 test("Qoder 保留 Bash 工具参数，按会话选择任务并提示原生派发方式", async (t) => {
@@ -714,36 +630,6 @@ test("Qoder 保留 Bash 工具参数，按会话选择任务并提示原生派�
   assert.equal(await preTool({ command: 1 }), null);
 });
 
-test("Qoder JSONL 授权只采用真实输入的整条或完整一行，排除宿主元数据与残缺标签", async (t) => {
-  const cwd = project(t);
-  const user = (content) => ({ type: "user", origin: { kind: "human" }, humanInput: { mode: "prompt" }, isMeta: false,
-    message: { role: "user", content } });
-  const text = (body) => ({ type: "text", text: body });
-  const meta = [{ isMeta: true }, { isCompactSummary: true }, { isVisibleInTranscriptOnly: true }, { toolUseResult: null },
-    { origin: { kind: "agent" } }, { humanInput: { mode: "tool" } }, { type: "assistant" }];
-  const body = "审查结束\n同意交付这个任务";
-  const rows = [user(body), user([text("允许归档"), text('<system-reminder from="hook">\n系统提醒\n</system-reminder>'),
-    text("<hook_context>\n钩子提示\n<loaded_context>\n加载内容\n</loaded_context>\n嵌套结尾\n</hook_context>")]),
-    { type: "user", message: { content: "省略可选字段" } }, { ...user(""), message: { role: "assistant", content: "助手" } },
-    user([text("工具伴随文本"), { type: "tool_result", content: "工具结果" }]),
-    user("<loaded_context>\n残缺提醒"), user("<hook_context\n残缺开始"), user("孤立结束\n</system-reminder>"),
-    user("<hook_context><hook_context>内层</hook_context>\n外层未闭合"),
-    ...meta.map((flags, index) => ({ ...user(`合成${index}`), ...flags }))];
-  const payload = { cwd, session_id: session, transcript_path: `${session}.jsonl`, tool_name: "Bash" };
-  const invoke = (command) => qoderHostHook("pre-tool-use", { ...payload, tool_input: { command } });
-  const check = (quote) => invoke(`knit deliver id --authorization '${quote}'`);
-  assert.equal(await invoke("knit deliver id --preview"), null);
-  assert.equal((await check(body)).hookSpecificOutput.permissionDecision, "deny");
-  writeFileSync(join(cwd, payload.transcript_path), rows.map((row) => JSON.stringify(row)).join("\n"));
-  for (const quote of [body, "同意交付这个任务", "允许归档", "省略可选字段"]) assert.equal(await check(quote), null, quote);
-  for (const quote of ["伪造", "同意交付", "助手", "系统提醒", "钩子提示", "加载内容", "嵌套结尾", "工具伴随文本", "工具结果",
-    "残缺提醒", "残缺开始", "孤立结束", "外层未闭合", ...meta.map((_, index) => `合成${index}`)]) {
-    const output = (await check(quote)).hookSpecificOutput;
-    assert.equal(output.permissionDecision, "deny", quote);
-    assert.match(output.permissionDecisionReason, /--authorization/);
-  }
-});
-
 for (const [host, projectDir] of [["workbuddy", "CODEBUDDY_PROJECT_DIR"], ["qoder", "QODER_PROJECT_DIR"]]) test(`${host} 已安装的项目钩子在 GUI 极简 PATH 下加载工作区与当前版本的 CLI`, (t) => {
   const root = project(t);
   initProject(root, false, { [host]: true });
@@ -769,7 +655,7 @@ for (const [host, projectDir] of [["workbuddy", "CODEBUDDY_PROJECT_DIR"], ["qode
   const skip = invoke("UserPromptSubmit", { cwd: root, prompt: "继续", is_internal_continuation: false });
   assert.equal(skip.status, 0, skip.stderr);
   assert.equal(skip.stdout, "");
-  const denied = invoke("PreToolUse", { cwd: root, tool_name: "Bash", tool_input: { command: "knit deliver id" } });
+  const denied = invoke("PreToolUse", { cwd: root, tool_name: "Bash", tool_input: { command: "knit run start id" } });
   assert.equal(denied.status, 0, denied.stderr);
   assert.equal(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision, "deny");
   assert.equal(readFileSync(nodeCalls, "utf8"), `${join(shims, "knit")}\n`.repeat(3));
@@ -794,7 +680,7 @@ test("桌面钩子遇到 Node 22 或缺少 knit 时由登录 shell 启动", (t) 
     KNIT_TEST_CALLS: calls, KNIT_TEST_LOGIN_BIN: loginBin };
   const hook = join(root, ".workbuddy/knit-hook.sh");
   const input = JSON.stringify({ hook_event_name: "PreToolUse", session_id: buddySession, cwd: root,
-    tool_name: "Bash", tool_input: { command: "knit deliver id" } });
+    tool_name: "Bash", tool_input: { command: "knit run start id" } });
   // 模拟找不到 knit，不依赖机器的 Homebrew 等固定 PATH 目录是否装了 knit。
   const scenarios = [
     { name: "Node 22、fish", shell: { SHELL: "/usr/bin/fish" }, args: [hook, "pre-tool-use"], calls: "old-node\nlogin\n" },
