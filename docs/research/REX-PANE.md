@@ -2,7 +2,7 @@
 
 2026-11-29 在本机 macOS 27.2.1、Rex `0.1.0-preview.25`（API revision 24）上核实了用主块选择会话、创建浮动窗格、最小化、等待和关窗。其余行为和耗时来自 2026-11-17 在 Rex `0.1.0-preview.14` 和 Pi 1.5.2 上的实测，真实模型演练见第 7 节。
 
-实现见 `docs/design/DESIGN.md` 第 7.2 节和 `src/adapters/rex/pane.ts`、`src/adapters/pi/pane-worker.ts`、`src/application/run-execute.ts`。自动化测试用假的 `rex`（`test/helpers/fake-rex.mjs`）和假的 Pi。重构之前的旧实现（2,377 行）已经随旧代码删除，没有搬。
+实现见 `docs/design/DESIGN.md` 第 7.2 节和 `src/adapters/rex/pane.ts`、`src/adapters/pi/pane-worker.ts`、`src/application/run-execute.ts`。自动化测试用假的 `rex`（`test/helpers/fake-rex.mjs`）和假的 Pi。
 
 ## 1. 怎么知道在 Rex 里
 
@@ -105,7 +105,7 @@ rex --autostart=false wait "$pane_block_id" -s "$REX_BLOCK"
 
 - 不带 `--mode` 而且在终端里时 Pi 是交互界面，扩展里 `ctx.mode` 是 `"tui"`。
 - `--append-system-prompt` 的值是一个存在的文件时，Pi 读文件内容；系统提示里是内容，不是路径。
-- `--no-themes` 不能带：界面会因为找不到用户设置的主题报错（旧任务 `11-06-rex-worker-theme-loading`）。
+- `--no-themes` 不能带：界面会因为找不到用户设置的主题报错。
 - `--extension` 可以是编译好的 `.js` 文件；它能用相对路径导入同一个 `dist` 里的其它模块（试过导入 `domain/report.js` 和 `infrastructure/process.js`）。
 - `--provider` 不认识时 Pi 在加载扩展之前就退出；`--model` 不认识而 provider 认识时 Pi 照常启动，第一次请求才失败（见第 6 节的 `error`）。
 
@@ -145,7 +145,7 @@ ctx.shutdown();                                    // 请求 Pi 退出；交互�
 
 ## 7. 用真的模型核实的，和没有核实的
 
-2026-11-17 用真的模型在窗格里走过一个任务（`validation/slim-rex-2026-11/`）：
+2026-11-17 用真实模型核实了以下行为。[Rex 窗格演练](../VALIDATION.md#slim-rex-2026-11)
 
 - 窗格里的 Pi 能调用模型：实现环节 10 到 19 秒做完。
 - 执行者做着的时候用 `rex send-key` 往窗格里发 Esc，扩展收到 `agent_settled`，这时会话里最后一条执行者消息的 `stopReason` 是 `aborted`、`content` 是空数组。`event.aborted` 是不是 `true` 没有单独看，扩展两个都认。

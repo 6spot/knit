@@ -447,7 +447,7 @@ test("worker 意外退出时通知原会话按 run cancel 结算", async (t) => 
 });
 
 test("单次审查依据来自本轮报告，报告缺失时仍能核对结论", async (t) => {
-  const sample = readFileSync(new URL("../validation/slim-h1-2026-11/logs/bridge/r-1c8db8635ae7/report.md", import.meta.url), "utf8");
+  const sample = readFileSync(new URL("./fixtures/pi-notice/report.md", import.meta.url), "utf8");
   const { dir, bridge, task } = await notificationBridge(t, () => ({ texts: [sample] }));
   writeFileSync(join(dir, ".knit/workflow.yaml"), "version: 1\nmodel: fake/review\nstages:\n  - id: review\n    name: 审查\n    report: {verdict: [pass]}\n");
   const started = await bridge.tool("knit_run", { action: "start", taskId: task.id });

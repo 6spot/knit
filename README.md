@@ -4,7 +4,7 @@ Knit 管一个项目的开发周期。它记录任务的需求、可验证的完
 
 ## 现在的情况
 
-2026-11 重写为小核心。主会话已接入 Pi、Antigravity CLI、WorkBuddy Desktop 和 Qoder 桌面端，工作流可派发 Pi 或 Antigravity CLI。项目尚未发布到 NPM（`private: true`），目前没有 LICENSE。[平台验证记录](https://github.com/6spot/knit/blob/main/docs/README.md#验证记录)
+主会话已接入 Pi、Antigravity CLI、WorkBuddy Desktop 和 Qoder 桌面端，工作流可派发 Pi 或 Antigravity CLI。项目尚未发布到 NPM（`private: true`），目前没有 LICENSE。[平台验证记录](https://github.com/6spot/knit/blob/main/docs/VALIDATION.md)
 
 ## 安装
 
@@ -96,8 +96,8 @@ scripts/           构建、打包检查与本地安装
 docs/
   README.md        文档索引
   design/          现行设计
-  research/        研究依据
-validation/        流程演练、平台验证与客户端接入记录
+  research/        Rex 窗格接口与实测
+  VALIDATION.md    流程演练、平台与客户端验证汇总
 ```
 
 ## 接着读
