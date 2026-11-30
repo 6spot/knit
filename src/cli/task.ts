@@ -12,7 +12,7 @@ import { nextStep } from "../domain/progress.js";
 import type { WorkflowDefinition } from "../domain/workflow.js";
 import { gitSync, processIdentities, readProcessRegistration, registeredPid, shellQuote } from "../infrastructure/process.js";
 import { clarifyStateOf, SCENARIO_FORMAT_EXAMPLE, scenarioStateOf } from "../domain/task-requirements.js";
-import { cleanupLines, fail, knitRoot, loadTask, shownStatus, taskLabel } from "./shared.js";
+import { cleanupLines, fail, knitRoot, loadTask, parentClosureHint, shownStatus, taskLabel } from "./shared.js";
 
 function requirementLines(problems: RequirementProblems): string[] {
   return [
@@ -276,7 +276,7 @@ export function registerTaskCommands(program: Command): void {
       const { cancelTask } = await import("../application/task-lifecycle.js");
       const result = cancelTask(root, id, options);
       if (result.kind === "refused") return fail(result.problems);
-      const lines = [`已取消 ${taskLabel(result.title, id)}`, result.archiveDir, ...cleanupLines(root, result.cleanup)];
+      const lines = [`已取消 ${taskLabel(result.title, id)}`, result.archiveDir, ...cleanupLines(root, result.cleanup), ...parentClosureHint(result.parent)];
       process.stdout.write(`${lines.join("\n")}\n`);
     });
 }

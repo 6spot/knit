@@ -616,6 +616,39 @@ test("取消并归档：目录移到当月的归档目录，状态 cancelled，�
   );
 });
 
+test("只有最后一个子任务取消归档时才输出父任务提示", (t) => {
+  const dir = project(t);
+  const parent = draft(dir, { title: "发布计划" });
+  const first = draft(dir, { parent: parent.id });
+  const last = draft(dir, { parent: parent.id });
+  const before = files(parent);
+  const cancelChild = (child) => knit(dir, "task", "cancel", child.id, "--reason", "范围调整");
+  const early = cancelChild(first);
+  assert.equal(early.code, 0, early.stderr);
+  assert.doesNotMatch(early.stdout, /已无活跃子任务/);
+  assert.deepEqual(files(parent), before);
+  const result = cancelChild(last);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout.trimEnd().split("\n").at(-1), new RegExp(`父任务 发布计划（${parent.id}，draft）下已无活跃子任务`));
+  assert.deepEqual(files(parent), before);
+});
+
+test("父任务已归档、缺失或活跃目录无法核实时，子任务仍可归档", (t) => {
+  for (const state of ["archived", "missing", "unreadable"]) {
+    for (const action of ["deliver", "cancel"]) {
+      const dir = project(t);
+      const parent = draft(dir);
+      const child = action === "deliver" ? doneTask(dir, [], parent.id) : draft(dir, { parent: parent.id });
+      if (state === "archived") assert.equal(cancel(dir, parent).kind, "cancelled");
+      if (state === "missing") rmSync(join(dir, parent.dir), { recursive: true });
+      if (state === "unreadable") mkdirSync(join(dir, ".knit/tasks/zzz/task.md"), { recursive: true });
+      const result = action === "deliver" ? deliverTask(dir, child.id, { authorization: "已同意" }) : cancel(dir, child);
+      assert.equal(result.kind, action === "deliver" ? "delivered" : "cancelled");
+      assert.equal(result.parent, null);
+    }
+  }
+});
+
 test("执行中拒绝重确认，即使需求已变也保留原确认摘要", (t) => {
   const root = runProject(t);
   const task = closeFixture(root);

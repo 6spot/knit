@@ -540,6 +540,41 @@ test("不在 Git 仓库里只说明归档", (t) => {
   assert.equal(deliverTask(dir, task.id, { authorization, message: "   " }).kind, "delivered");
 });
 
+test("只有最后一个子任务成功交付归档时才输出父任务提示", (t) => {
+  const dir = project(t);
+  const parent = readyTask(dir);
+  const first = doneTask(dir, [], parent.id);
+  const last = doneTask(dir, [], parent.id);
+  const before = filesOf(dir, parent.dir);
+  const deliver = (task) => knit(dir, "deliver", task.id, "--authorization", authorization);
+  const early = deliver(first);
+  assert.equal(early.code, 0, early.stderr);
+  assert.doesNotMatch(early.stdout, /已无活跃子任务/);
+  assert.deepEqual(filesOf(dir, parent.dir), before);
+
+  const refused = knit(dir, "deliver", last.id);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /交付需要用户明确授权/);
+  assert.equal(refused.stdout, "");
+  const preview = knit(dir, "deliver", last.id, "--preview");
+  assert.equal(preview.code, 0, preview.stderr);
+  assert.doesNotMatch(preview.stdout, /已无活跃子任务/);
+  const destination = join(dir, archived(last));
+  mkdirSync(destination, { recursive: true });
+  writeFileSync(join(destination, "occupied"), "已有文件");
+  const rolledBack = deliver(last);
+  assert.equal(rolledBack.code, 1);
+  assert.equal(rolledBack.stdout, "");
+  assert.match(rolledBack.stderr, /交付已经撤回/);
+  assert.doesNotMatch(refused.stderr + rolledBack.stderr, /已无活跃子任务/);
+  rmSync(destination, { recursive: true });
+
+  const result = deliver(last);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout.trimEnd().split("\n").at(-1), new RegExp(`父任务 加问候语（${parent.id}，ready）下已无活跃子任务`));
+  assert.deepEqual(filesOf(dir, parent.dir), before);
+});
+
 test("不能交付的任务被拒绝", (t) => {
   const dir = gitProject(t);
   const ready = readyTask(dir);

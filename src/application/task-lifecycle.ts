@@ -5,7 +5,7 @@ import { currentStatus, renderTaskDocument, requirementDigest, type TaskDocument
 import { clarifyStateOf, scenarioStateOf } from "../domain/task-requirements.js";
 import { projectRelative } from "../infrastructure/paths.js";
 import { withTaskWriteLock } from "./run-control.js";
-import { archiveTask, readTask, saveTask, type TaskRefusal } from "./task-store.js";
+import { archiveTask, parentWithoutActiveChildren, readTask, saveTask, type TaskRefusal, type TaskSummary } from "./task-store.js";
 import { cleanCancelledWorktree, taskWorktree, type WorktreeCleanup } from "./worktree.js";
 
 export interface RequirementProblems {
@@ -113,7 +113,7 @@ export function cancelTask(root: string, id: string, options: { readonly reason:
 }
 
 function archiveCancelledTask(root: string, id: string, options: { readonly reason: string }): TaskRefusal |
-  { kind: "cancelled"; title: string; archiveDir: string; cleanup: WorktreeCleanup } {
+  { kind: "cancelled"; title: string; archiveDir: string; cleanup: WorktreeCleanup; parent: TaskSummary | null } {
   const loaded = readTask(root, id);
   if (loaded.kind === "refused") return loaded;
   const { stored, document, record } = loaded.task;
@@ -138,5 +138,6 @@ function archiveCancelledTask(root: string, id: string, options: { readonly reas
     const rollback = saveTask(root, { ...stored, versions }, document, record);
     return { kind: "refused", problems: [`取消归档失败：${error instanceof Error ? error.message : String(error)}`, ...rollback] };
   }
-  return { kind: "cancelled", title: document.frontmatter.title, archiveDir, cleanup: cleanCancelledWorktree(root, taskWorktree(root, stored.dir)) };
+  return { kind: "cancelled", title: document.frontmatter.title, archiveDir, cleanup: cleanCancelledWorktree(root, taskWorktree(root, stored.dir)),
+    parent: parentWithoutActiveChildren(root, document.frontmatter.parent) };
 }

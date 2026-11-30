@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { Option, type Command } from "commander";
 import { deliverTask, type DeliveryOptions, type DeliveryPreview, type DeliveryResult } from "../application/delivery.js";
 import { shellQuote } from "../infrastructure/process.js";
-import { fail, integrationLines, knitRoot, taskLabel } from "./shared.js";
+import { fail, integrationLines, knitRoot, parentClosureHint, taskLabel } from "./shared.js";
 
 const indented = (text: string) => text.split("\n").map((line) => (line === "" ? "" : `  ${line}`));
 
@@ -95,6 +95,7 @@ function deliveredLines(root: string, id: string, result: Extract<DeliveryResult
     ...(integration === null ? [] : integrationLines(root, integration)),
     ...cleanup.warnings.map((reason) => `运行目录清理告警：${reason}`),
     ...(cleanup.removed ? [`已清理超期运行目录：${cleanup.removed} 个（保留 ${cleanup.retainDays} 天）`] : []),
+    ...parentClosureHint(result.parent),
   ];
 }
 

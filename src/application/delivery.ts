@@ -14,7 +14,7 @@ import { loadConfig } from "./project-config.js";
 import { cleanArchivedRuns } from "./runtime-cleanup.js";
 import { RUNS_DIR } from "./run-prepare.js";
 import { withTaskWriteLock } from "./run-control.js";
-import { archiveDirOf, readTask, saveTask, scanTasks, type StoredTask, type TaskRefusal } from "./task-store.js";
+import { archiveDirOf, parentWithoutActiveChildren, readTask, saveTask, scanTasks, type StoredTask, type TaskRefusal, type TaskSummary } from "./task-store.js";
 import { matchingFingerprints, RUNTIME_PREFIX, type WorkspaceSnapshot } from "./workspace.js";
 import { mergeAndCleanWorktree, taskWorktree, worktreeBranchProblem, type TaskWorktree, type WorktreeIntegration } from "./worktree.js";
 
@@ -58,7 +58,7 @@ export type DeliveryResult = TaskRefusal
   | { kind: "rolledBack"; reason: "move" | "commit"; error: string; taskDir: string; rollbackProblems: string[] }
   | { kind: "delivered"; title: string; archiveDir: string; archiveRoot: string; worktree: TaskWorktree | null;
       commit: Exclude<DeliveryCommit, { kind: "refused" }> | null; integration: WorktreeIntegration | null;
-      cleanup: ReturnType<typeof cleanArchivedRuns> };
+      cleanup: ReturnType<typeof cleanArchivedRuns>; parent: TaskSummary | null };
 
 export function deliverTask(root: string, id: string, options: DeliveryOptions): DeliveryResult {
   const action = () => performDelivery(root, id, options);
@@ -190,7 +190,8 @@ function performDelivery(root: string, id: string, options: DeliveryOptions): De
   // --abort 会恢复主检出里已入库的旧任务目录；当前记录已经在任务 Worktree 的归档里。
   if (integration?.merged === false && archiveRoot !== root) removeCopy(source);
   const cleanup = cleanArchivedRuns(root, id, record.runs, git, config.config.runtime?.retainDays);
-  return { kind: "delivered", title: document.frontmatter.title, archiveDir, archiveRoot: integration?.merged ? root : archiveRoot, worktree, commit, integration, cleanup };
+  return { kind: "delivered", title: document.frontmatter.title, archiveDir, archiveRoot: integration?.merged ? root : archiveRoot,
+    worktree, commit, integration, cleanup, parent: parentWithoutActiveChildren(root, document.frontmatter.parent) };
 }
 
 export function insideGit(root: string): boolean {

@@ -73,13 +73,13 @@ export const worktreeLine = (root, task) => {
 };
 
 /** 建一个任务，写上带一个场景的需求并确认；返回任务的 id 和目录（相对项目根）。 */
-function makeReadyTask(dir, { verification = "independent", dependsOn = [] } = {}) {
+function makeReadyTask(dir, { verification = "independent", dependsOn = [], parent = null } = {}) {
   const created = createTask(dir, {
     title: "加问候语",
     slug: "task",
     verification,
     priority: "P2",
-    parent: null,
+    parent,
     dependsOn,
   });
   assert.deepEqual(created.problems, []);
@@ -94,8 +94,8 @@ function makeReadyTask(dir, { verification = "independent", dependsOn = [] } = {
 export { makeReadyTask as readyTask };
 
 /** 建一个任务、确认，再记为完成（`paths` 是主会话登记的改动）；返回任务的 id 和目录。 */
-export function doneTask(dir, paths = []) {
-  const task = makeReadyTask(dir, { verification: "self" });
+export function doneTask(dir, paths = [], parent = null) {
+  const task = makeReadyTask(dir, { verification: "self", parent });
   const closed = closeTask(dir, task.id, { result: "做完了", paths });
   assert.deepEqual(closed, { kind: "done", title: "加问候语" });
   return task;

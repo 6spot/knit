@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 import { sha256Bytes } from "../contracts/primitives.js";
 import type { TaskFrontmatter, TaskRecord } from "../contracts/task.js";
 import {
+  currentStatus,
   parseTaskDocument,
   parseTaskRecord,
   renderTaskDocument,
@@ -59,6 +60,22 @@ type TaskScope = "active" | "archived" | "all";
 /** 默认包含归档；写坏的任务也带着问题列出来，不挡住其它任务。 */
 export function scanTasks(root: string, scope: TaskScope = "all"): StoredTask[] {
   return [...storedTasks(root, taskDirectories(root, scope))];
+}
+
+export type TaskSummary = Pick<TaskFrontmatter, "id" | "title" | "status">;
+
+export function parentWithoutActiveChildren(root: string, parentId: string | null): TaskSummary | null {
+  if (parentId === null) return null;
+  try {
+    const active = scanTasks(root, "active");
+    if (active.some((task) => task.document?.frontmatter.parent === parentId)) return null;
+    const parent = active.find((task) => task.id === parentId);
+    if (!parent?.document || !parent.record) return null;
+    return { id: parentId, title: parent.document.frontmatter.title, status: currentStatus(parent.document, parent.record) };
+  } catch {
+    // 归档已经成功。无法读取活跃目录时跳过提示。
+    return null;
+  }
 }
 
 export function hasTasks(root: string): boolean {

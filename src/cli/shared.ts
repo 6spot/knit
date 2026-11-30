@@ -1,5 +1,5 @@
 import { locateProject } from "../application/project-root.js";
-import { readTask, type LoadedTask } from "../application/task-store.js";
+import { readTask, type LoadedTask, type TaskSummary } from "../application/task-store.js";
 import { readWorkflow } from "../application/project-config.js";
 import type { WorktreeCleanup, WorktreeIntegration } from "../application/worktree.js";
 import type { TaskRecord } from "../contracts/task.js";
@@ -9,6 +9,10 @@ import type { WorkflowDefinition } from "../domain/workflow.js";
 /** 面向用户的任务标识：`标题（id）`。 */
 export function taskLabel(title: string, id: string): string {
   return `${title}（${id}）`;
+}
+
+export function parentClosureHint(parent: TaskSummary | null): string[] {
+  return parent === null ? [] : [`提示: 父任务 ${parent.title}（${parent.id}，${parent.status}）下已无活跃子任务。若清单中无待登记的后续子任务，可核对并收尾归档。`];
 }
 
 export function projectRoot(dir: string): string {
