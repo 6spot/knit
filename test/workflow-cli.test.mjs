@@ -162,7 +162,7 @@ test("--env 在非 Git 项目说明主会话可直接做，Pi 主会话模型可
 test("--env 按当前宿主检查隐式 Antigravity，按工具组合复用版本与隔离预检", { skip: process.platform !== "darwin" }, (t) => {
   const dir = gitProject(t);
   const agy = join(dir, "agy");
-  writeFileSync(agy, '#!/bin/sh\n[ "$1" = --version ] && echo 1.5.13\n', { mode: 0o755 });
+  writeFileSync(agy, '#!/bin/sh\n[ "$1" = --version ] && echo 1.10.0\n', { mode: 0o755 });
   writeFileSync(join(dir, ".knit/workflow.yaml"), "version: 1\nstages:\n  - id: implement\n    tools: []\n  - id: review\n    tools: [exec]\n");
   const result = run("validate", dir, ["--env"], { KNIT_SESSION_AGENT: "antigravity", KNIT_AGY_BIN: agy });
   assert.equal(result.status, 1, result.stdout);
@@ -170,6 +170,24 @@ test("--env 按当前宿主检查隐式 Antigravity，按工具组合复用版�
   assert.match(result.stdout, /失败  antigravity tools=\[exec\].*通用命令需要 read/);
   assert.doesNotMatch(result.stdout, /Pi 客户端/);
   assert.deepEqual(readdirSync(process.env.KNIT_HOME), []);
+});
+
+test("--env 输出 Antigravity 版本预检的失败原因及最低版本修复提示", { skip: process.platform !== "darwin" }, (t) => {
+  const dir = gitProject(t);
+  const agy = join(dir, "agy");
+  writeFileSync(join(dir, ".knit/workflow.yaml"), "version: 1\nstages:\n  - id: review\n    agent: antigravity\n    tools: []\n");
+  for (const [script, reason] of [
+    ["echo 1.5.12", /需要 agy ≥ 1\.5\.13，当前版本为 1\.5\.12/],
+    ["echo unknown", /无法识别 agy --version 输出：.*unknown/],
+    ["echo 'version failed' >&2; exit 7", /agy --version 失败\n退出码 7\nversion failed/],
+  ]) {
+    writeFileSync(agy, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const result = run("validate", dir, ["--env"], { KNIT_AGY_BIN: agy });
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stdout, /失败  antigravity tools=\[\]/);
+    assert.match(result.stdout, reason);
+    assert.match(result.stdout, /请在 macOS 配置 agy ≥ 1\.5\.13/);
+  }
 });
 
 test("--env 按实际入口复核隐式执行器的模型和 thinking", (t) => {

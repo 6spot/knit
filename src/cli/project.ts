@@ -269,7 +269,7 @@ async function reportEnvironment(root: string, workflow: WorkflowDefinition): Pr
       // 使用新任务的位置，从 HEAD 预检将要检出的内容，不创建目录或分支。
       const tree = taskWorktree(root, `env-${randomUUID()}`);
       check(label, () => builtinAgents.antigravity.checkDispatch!(root, tree.path, tree.branch, target.tools),
-        "请在 macOS 配置 agy 1.5.13 并修正所列隔离条件，或在流程中改用 Pi");
+        "请在 macOS 配置 agy ≥ 1.5.13 并修正所列隔离条件，或在流程中改用 Pi");
       continue;
     }
     const missing = group.filter((item) => item.model === null).map((item) => item.location);

@@ -93,12 +93,24 @@ export function agyPreflight(root: string, cwd: string, branch: string, tools: r
   if (process.platform !== "darwin" || !existsSync(SANDBOX)) return "Antigravity 缺少 macOS sandbox-exec，无法限制工具写入和联网";
   const executable = agyExecutable();
   if (executable === null) return "找不到 Antigravity CLI（agy）";
-  const version = spawnSync(SANDBOX, ["-p", '(version 1)(allow default)(deny file-write*)(deny network*)', executable, "--version"], { encoding: "utf8", timeout: 5000 });
-  if (version.status !== 0 || version.stdout.trim() !== "1.5.13") {
-    return `Antigravity 需要经过隔离验证的 agy 1.5.13 和可用的 sandbox-exec（${version.error?.message ?? (version.stderr?.trim() || version.stdout?.trim() || "无法启动")}）`;
-  }
+  const versionProblem = checkAgyVersion(executable);
+  if (versionProblem !== null) return versionProblem;
   const workspace = preflightWorkspace(root, cwd, branch);
   return checkHook(workspace, tools) ?? checkCommands(tools) ?? checkExternal(workspace, tools);
+}
+
+function checkAgyVersion(executable: string): string | null {
+  const version = spawnSync(SANDBOX, ["-p", '(version 1)(allow default)(deny file-write*)(deny network*)', executable, "--version"], { encoding: "utf8", timeout: 5000 });
+  if (version.error || version.status !== 0) {
+    const reason = version.status !== null ? `退出码 ${version.status}` : version.signal;
+    return ["sandbox-exec 运行 agy --version 失败", reason, version.error?.message, version.stderr, version.stdout].filter(Boolean).join("\n").trimEnd();
+  }
+  const match = version.stdout.match(/(?<![\w.+-])v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?![\w.+-])/);
+  if (!match || match[4]?.split(".").some((part) => /^0\d+$/.test(part))) return `无法识别 agy --version 输出：“${version.stdout}”`;
+  const minimum = [1, 5, 13];
+  const difference = minimum.map((part, index) => Number(match[index + 1]) - part).find((delta) => delta !== 0);
+  if (difference !== undefined && difference < 0) return `Antigravity 需要 agy ≥ ${minimum.join(".")}，当前版本为 ${match[0]}`;
+  return null;
 }
 
 function preflightWorkspace(root: string, cwd: string, branch: string) {

@@ -84,7 +84,7 @@ function agyFixture(t, projectLifetime, { tools = "[read, write, exec]", agent =
   mkdirSync(state, { recursive: true });
   const agy = join(dir, "agy");
   const fake = fileURLToPath(new URL("./helpers/fake-agy.mjs", import.meta.url));
-  writeFileSync(agy, `#!/bin/sh\nif [ "$1" = --version ]; then echo 1.5.13; exit 0; fi\nexec '${process.execPath}' '${fake}' "$@"\n`);
+  writeFileSync(agy, `#!/bin/sh\nif [ "$1" = --version ]; then echo 1.5.18; exit 0; fi\nexec '${process.execPath}' '${fake}' "$@"\n`);
   chmodSync(agy, 0o755);
   const env = { ...environment, HOME: home, KNIT_AGY_BIN: agy };
   if (rex) {
@@ -592,6 +592,30 @@ async function independentRuns(suite) {
   const cases = [];
   const check = (...args) => cases.push(suite.test(...args));
   const fixture = (t, options) => agyFixture(t, suite, options);
+
+  check("沙箱内的 agy --version 按数值检查最低版本，并保留失败诊断", isolated, (t) => {
+    const f = fixture(t);
+    const probe = (script) => {
+      writeFileSync(f.env.KNIT_AGY_BIN, `#!/bin/sh\n[ "$1" = --version ] || exit 99\n${script}\n`);
+      return f.preflight([]);
+    };
+    for (const output of ["1.5.13", "1.5.18", "1.10.0", "2.0.0", "v1.5.18", "agy v1.6.0", "1.5.18-beta.1", "1.5.13-rc.1+build.7"]) {
+      assert.equal(probe(`echo '${output}'`), null, output);
+    }
+    for (const output of ["1.5.12", "1.4.99", "0.9.0"]) {
+      assert.equal(probe(`echo '${output}'`), `Antigravity 需要 agy ≥ 1.5.13，当前版本为 ${output}`);
+    }
+    for (const output of ["unknown", "agy 1.5", "1.5.18.0", "1.05.18", "1.5.18-beta.01"]) {
+      const problem = probe(`echo '${output}'; echo 1.5.18 >&2`);
+      assert.match(problem, /无法识别 agy --version 输出/);
+      assert.ok(problem.includes(output), problem);
+    }
+    const failure = probe("echo 1.5.18; echo 'version probe failed' >&2; exit 23");
+    assert.match(failure, /sandbox-exec 运行 agy --version 失败/);
+    assert.match(failure, /退出码 23/);
+    assert.match(failure, /version probe failed/);
+    assert.match(failure, /1\.5\.18/);
+  });
 
   check("后台原生工具按实际路径读取交接资料，当前运行和主检出写入受保护", isolated, async (t) => {
     const f = fixture(t);
