@@ -10,11 +10,13 @@
 
 派发时，应用层准备任务工作树和交接内容，调用执行者，结束后保存报告并把执行结果记回 `record.json`。`src/contracts/` 定义任务、工作流和执行者接口，`src/adapters/` 对接具体客户端和 Rex 窗格，`src/infrastructure/` 提供文件、路径和进程操作。[执行过程](src/application/run-execute.ts) · [结果记录](src/application/run-finish.ts)
 
-改主会话里的工具、钩子或上下文注入，从宿主桥接模板看起。接入能跑工作流环节的客户端，从 `AgentAdapter` 接口和内置执行者注册表看起，Pi 和 Antigravity 都有现成实现。[宿主模板](assets/templates/) · [执行者接口](src/contracts/agent.ts) · [注册表](src/adapters/agents.ts)
+改 Pi 主会话的工具、钩子或上下文注入，从 `src/adapters/pi/bridge.ts` 看起，项目扩展负责定位并加载安装包里的实现。其他宿主从各自的桥接模板看起。接入能跑工作流环节的客户端，从 `AgentAdapter` 接口和内置执行者注册表看起，Pi 和 Antigravity 都有现成实现。[Pi 桥接实现](src/adapters/pi/bridge.ts) · [宿主模板](assets/templates/) · [执行者接口](src/contracts/agent.ts) · [注册表](src/adapters/agents.ts)
 
 ## 本仓库开发与验证
 
-本仓库由全局安装的 `knit` 管理。改桥接、角色文件或默认工作流时，编辑 `assets/templates/` 中的源文件。安装版通过 `npm run pack:install` 更新后，在主检出运行 `knit upgrade` 刷新桥接并合并配置。本仓库定制的流程、模型和角色提示词会保留，流程校验有问题时按输出的行号修正。需要把全部核心模板及已启用或指定的宿主模板恢复出厂时，使用 `knit init --force`，包括项目配置、忽略规则与共享宿主设置。两个命令都先将待改写的原件按项目相对路径备份到 `.knit/.runtime/backups/<时间>/`。[仓库工作流](.knit/workflow.yaml)
+本仓库由全局安装的 `knit` 管理，通过 `npm run pack:install` 更新安装版。已有完整 Pi 扩展副本的项目，运行一次 `knit upgrade --pi` 换成薄壳并重启 Pi。以后升级安装包里的桥接实现，重启 Pi 即可加载新版。
+
+宿主入口、角色文件和默认工作流的模板在 `assets/templates/`。入口模板或项目配置有变更时，在主检出运行 `knit upgrade` 更新副本并合并配置。本仓库定制的流程、模型和角色提示词会保留，流程校验有问题时按输出的行号修正。需要把全部核心模板及已启用或指定的宿主模板恢复出厂时，使用 `knit init --force`，包括项目配置、忽略规则与共享宿主设置。两个命令都先将待改写的原件按项目相对路径备份到 `.knit/.runtime/backups/<时间>/`。[仓库工作流](.knit/workflow.yaml)
 
 - 接手用户指定的任务，先看 `task.md`、当前状态和执行记录。需求、计划和补充研究放在该任务目录，完成情况用实际改动和验证结果核实。验证方式按用户要求、目标和风险确定，独立审查交给未参与实现的执行者。
 - 改到状态推进、改动对比、受保护的路径、提交或授权核对时，单独建一个任务并要求独立审查，不和普通改动放在同一个任务里。全局安装、调用真实模型和手工提交各自单独成任务，做之前取得用户授权。
