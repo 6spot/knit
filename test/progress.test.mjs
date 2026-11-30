@@ -31,6 +31,8 @@ const runOf = (stage, fields = {}) => ({
   requirementDigest: DIGEST,
   changedPaths: [],
   sessionFile: null,
+  resumeId: null,
+  agent: "pi",
   ...fields,
 });
 const recordOf = (...runs) => ({ confirmedDigest: DIGEST, changedPaths: [], runs, authorization: null });
@@ -220,13 +222,6 @@ test("续聊按需求、环节、执行器和 Agent 匹配，不依赖成功计�
   for (const reason of ["报告读不出来：格式错误", "执行者中途退出", "执行者被中止", "已取消", null]) {
     const latest = { ...failure, failure: reason };
     assert.equal(resumableRun(recordOf(success, latest), target), latest);
-  }
-  for (const reason of ["执行者提交了改动：HEAD 从 abc 变成 def", "执行者改了受保护的文件：.knit/config.json",
-    "执行清理失败：无法删除临时文件", "执行者出错：HTTP 429；执行清理失败：无法删除临时文件",
-    "执行者出错：HTTP 429；执行者提交了改动：HEAD 从 abc 变成 def"]) {
-    for (const resumeId of [null, success.resumeId, "different"]) {
-      assert.equal(resumableRun(recordOf(success, { ...failure, failure: reason, resumeId }), target), undefined, reason);
-    }
   }
 });
 

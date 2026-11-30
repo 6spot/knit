@@ -165,13 +165,13 @@ test("进程树：取消时清理工具自建进程组的后代", async () => {
   }
 });
 
-test("进程身份：ps 回退带可执行名；同秒不同命令视为不同进程，旧格式只比 lstart", () => {
+test("进程身份：ps 回退带可执行名；同秒不同命令视为不同进程", () => {
   const table = parseProcessTablePs("  200 1 200 S Tue Nov  3 10:20:30 2026 /usr/local/bin/node\n  201 1 201 R Tue Nov  3 10:20:30 2026 sleep\n");
   assert.equal(table.get(200).startTicks, "Tue Nov  3 10:20:30 2026|/usr/local/bin/node");
   assert.equal(table.get(201).startTicks, "Tue Nov  3 10:20:30 2026|sleep");
   assert.equal(sameProcessStart(table.get(200).startTicks, table.get(201).startTicks), false, "同秒 PID 复用：命令不同即不同");
   assert.equal(sameProcessStart(table.get(200).startTicks, table.get(200).startTicks), true);
-  assert.equal(sameProcessStart("Tue Nov  3 10:20:30 2026", table.get(200).startTicks), true, "升级前记录只比 lstart");
+  assert.equal(sameProcessStart("Tue Nov  3 10:20:30 2026", table.get(200).startTicks), false, "缺少可执行名的记录不匹配");
   assert.equal(sameProcessStart("Tue Nov  3 10:20:31 2026", table.get(200).startTicks), false);
   assert.equal(sameProcessStart("123", "123"), true);
   assert.equal(sameProcessStart("123", "124"), false, "Linux starttime 精确比较");

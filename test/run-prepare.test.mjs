@@ -160,7 +160,7 @@ test("失败续聊准备沿用规范、需求和 fresh 的回退条件，违规�
   const standards = readFileSync(digest);
   for (const [mode, reason] of [
     ["resume", null], ["fresh", /指定了 --fresh/], ["changed", /需求摘要已变更/],
-    ["standards", /适用规范已有更新/], ["missing", /旧执行没有规范摘要/],
+    ["standards", /适用规范已有更新/], ["missing", /缺少规范摘要/],
     ["执行者提交了改动：HEAD 从 abc 变成 def", /上次执行已阻断续聊/],
     ["执行者改了受保护的文件：.knit/config.json", /上次执行已阻断续聊/],
     ["执行者出错：HTTP 429；执行清理失败：清理异常", /上次执行已阻断续聊/],
@@ -173,7 +173,7 @@ test("失败续聊准备沿用规范、需求和 fresh 的回退条件，违规�
     }
     if (mode === "standards") writeFileSync(digest, "old-digest");
     if (mode === "missing") rmSync(digest);
-    if (mode.startsWith("执行者")) endLastRun(root, task, { failure: mode });
+    if (mode.startsWith("执行者")) endLastRun(root, task, { failure: mode, resumeBlocked: true });
     const { run, problems } = prepareRun({ ...input, fresh: mode === "fresh" });
     assert.deepEqual(problems, [], mode);
     const dir = join(root, run.dir);

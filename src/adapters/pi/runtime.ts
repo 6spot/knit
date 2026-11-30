@@ -29,7 +29,7 @@ export interface PiRuntimeOptions {
   toolAdditions?: string[];
   /** 明确排除的内置工具（external 场景限制内置工具）。 */
   excludeTools?: string[];
-  /** 生效能力白名单；null 表示全部放开，缺省按旧行为收紧。 */
+  /** 生效能力白名单；null 表示全部放开，缺省时限制能力。 */
   capabilities?: readonly ToolCapability[] | null;
   /** 显式加载的扩展路径；仍可用 `--no-extensions` 阻止自动发现。 */
   extensionPaths?: string[];

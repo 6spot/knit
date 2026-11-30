@@ -33,17 +33,9 @@ export function procStartTicks(pid: number): string | null {
 /** ps 回退身份中 lstart 与可执行名的分隔符；Linux starttime 纯数字，不含此字符。 */
 const PS_IDENTITY_SEPARATOR = "|";
 
-/**
- * 比较记录的启动标识与当前读到的启动标识。
- * 两侧都带可执行名时全量比较；任一侧是旧格式（只有 lstart）时只比 lstart，
- * 避免升级前写入的记录因格式不同被误判为 PID 复用。
- */
+/** 记录与进程表的启动标识须完整匹配。 */
 export function sameProcessStart(recorded: string, current: string): boolean {
-  if (recorded === current) return true;
-  if (!recorded.includes(PS_IDENTITY_SEPARATOR) || !current.includes(PS_IDENTITY_SEPARATOR)) {
-    return recorded.split(PS_IDENTITY_SEPARATOR)[0] === current.split(PS_IDENTITY_SEPARATOR)[0];
-  }
-  return false;
+  return recorded === current;
 }
 
 /** POSIX kill(pid, 0) 判活：ESRCH 表示不存在；存活或无权限（EPERM）视为仍存活。 */

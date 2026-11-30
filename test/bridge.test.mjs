@@ -625,7 +625,7 @@ test("每轮新建 sections 时，读取失败沿用当前分支的讨论规范�
 });
 
 for (const projection of ["buildSessionContext", "buildSessionProjection", null]) {
-  test(`Pi 恢复、压缩与分支切换按可见块重建（${projection ?? "旧版分支"}）`, async (t) => {
+  test(`Pi 恢复、压缩与分支切换按可见块重建（${projection ?? "无投影 API"}）`, async (t) => {
     const dir = project(t);
     const bridge = await loadBridge(t, dir, { projection });
     const first = doneTask(dir);
@@ -696,7 +696,7 @@ function installedPiPackage() {
   return findPackageJSON("@earendil-works/pi-coding-agent", pathToFileURL(existsSync(release) ? join(release, "index.js") : launcher));
 }
 
-test("Pi 1.7.0 实际卡片显示一次唤醒标题，并完整渲染新旧正文", async (t) => {
+test("Pi 1.7.0 实际卡片显示一次唤醒标题，并完整渲染通知正文", async (t) => {
   const pkg = installedPiPackage();
   if (!pkg) return t.skip("需要本机 Pi 1.7.0 的消息渲染器");
   const dist = join(dirname(pkg), "dist");
@@ -714,7 +714,6 @@ test("Pi 1.7.0 实际卡片显示一次唤醒标题，并完整渲染新旧正�
   initTheme("dark");
   const id = "k-9f53fcd7cbe6";
   const fixture = (file) => readFileSync(new URL(`./fixtures/pi-notice/${file}`, import.meta.url), "utf8");
-  const old = fixture("previous-notice.txt").trimEnd();
   const run = JSON.parse(fixture("review-run.json"));
   const report = `.knit/.runtime/runs/${run.id}/report.md`;
   mkdirSync(dirname(join(dir, report)), { recursive: true });
@@ -732,9 +731,9 @@ test("Pi 1.7.0 实际卡片显示一次唤醒标题，并完整渲染新旧正�
   await bridge.fire("tool_result", { ...call, isError: false, content: [{ type: "text", text: "" }] });
   const notice = await received.promise;
   assert.equal(notice.content, `任务：${id}\n执行：尚未收到执行结果。\n主会话下一步：运行 knit run status ${id} 核对任务状态。\n等待命令报错：没有任务 ${id}；用 knit task list 查看现有任务`);
-  const oldMessages = old.split("\n").map((line) => ({ type: "text", text: line }));
-  for (const content of [completed, notice.content, old, oldMessages]) {
-    const body = typeof content === "string" ? content : old;
+  const parts = completed.split("\n").map((line) => ({ type: "text", text: line }));
+  for (const content of [completed, notice.content, parts]) {
+    const body = typeof content === "string" ? content : completed;
     const message = { role: "custom", ...notice, content, timestamp: 0 };
     const card = new CustomMessageComponent(message, renderers.get(message.customType));
     const visible = (width) => card.render(width).map((line) => stripVTControlCharacters(line).trimEnd()).join("\n").trim();

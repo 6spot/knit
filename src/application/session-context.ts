@@ -10,7 +10,6 @@ import { currentStatus, type TaskDocument } from "../domain/task.js";
 import type { WorkflowDefinition } from "../domain/workflow.js";
 import { renderStandard } from "./handoff.js";
 import { loadStandards, readWorkflow } from "./project-config.js";
-import { DEFAULT_AGENT } from "../contracts/workflow.js";
 import { atomicWrite, readWithVersion } from "../infrastructure/fs.js";
 import { gitSync, processIdentities, readProcessRegistration, registeredPid } from "../infrastructure/process.js";
 import { PANE_FILE, startingWorker } from "./run-control.js";
@@ -103,7 +102,7 @@ function cachedTaskCommit(task: LoadedTask): string | null {
 function runLines(task: SessionTaskStatus, member: SessionTaskStatus["members"][number], mode?: DispatchMode): string[] {
   const run = member.run;
   const dir = `${RUNS_DIR}/${run.id}`;
-  const agent = `Agent: ${run.agent ?? DEFAULT_AGENT}`;
+  const agent = `Agent: ${run.agent}`;
   const cancel = mode === "tools" ? `knit_run（action=cancel，taskId=${task.frontmatter.id}）` : `knit run cancel ${task.frontmatter.id}`;
   if (run.endedAt !== null) {
     return [
@@ -194,7 +193,7 @@ export async function piNoticeLines(root: string, task: SessionTaskStatus): Prom
     const report = member.report === null ? null : await readFile(join(root, member.report), "utf8").catch(() => null);
     const evidence = report !== null && run.failure === null ? verificationEvidence(report) : null;
     const name = batch ? run.executor ?? run.id : task.stageName;
-    const result = [`${name}（${run.agent ?? DEFAULT_AGENT}，${run.id}）：${noticeResult(member)}`, ...(evidence ? [`依据：${evidence}`] : [])];
+    const result = [`${name}（${run.agent}，${run.id}）：${noticeResult(member)}`, ...(evidence ? [`依据：${evidence}`] : [])];
     const locations = [
       ...(report === null ? [] : [`报告：${member.report}`]),
       ...(member.workerLog && (report === null || run.failure !== null) ? [`日志：${member.workerLog}`] : []),

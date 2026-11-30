@@ -147,11 +147,11 @@ test("standards list：列出规范和各自适用的环节", (t) => {
   });
   assert.deepEqual(knit(dir, "standards", "list"), {
     code: 0,
-    stdout: builtin + ".knit/standards/development.md  开发规范  implement, review  6 B\n" +
+    stdout: builtin + ".knit/standards/delivery.md  交付规范  deliver  6 B\n" +
+      ".knit/standards/development.md  开发规范  implement, review  6 B\n" +
       ".knit/standards/edge.md  edge  没有声明适用的环节，不会注入  1023 B\n" +
       ".knit/standards/kilobyte.md  kilobyte  没有声明适用的环节，不会注入  1.0 KB\n" +
-      ".knit/standards/rounded.md  rounded  没有声明适用的环节，不会注入  1.5 KB\n" +
-      ".knit/standards/delivery.md  旧版副本，已停用；请把项目定制迁入另名的项目规范\n",
+      ".knit/standards/rounded.md  rounded  没有声明适用的环节，不会注入  1.5 KB\n",
     stderr: "",
   });
   assert.deepEqual(knit(projectWith(t, {}), "standards", "list"), { code: 0, stdout: builtin, stderr: "" });

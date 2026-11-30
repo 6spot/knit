@@ -79,13 +79,10 @@ export function takeSnapshot(root: string, protectedPaths: readonly string[] = [
     if (state === "??" && states.has(path)) continue;
     states.set(path, state);
   }
-  // 旧快照只有原始字节指纹，结算时仍用原始字节和它比较。
-  const rawPaths = new Set(Object.entries(before?.files ?? {})
-    .filter(([, value]) => !value.startsWith("git ") && !value.includes("\0")).map(([path]) => path));
   const roles = new Set(protectedPaths.map((path) => projectRelative(path)?.toLowerCase()));
   const raw = (path: string) => {
     const lower = path.toLowerCase();
-    return rawPaths.has(path) || roles.has(lower) || (lower.startsWith(".knit/") && !lower.startsWith(".knit/tasks/archive/"));
+    return roles.has(lower) || (lower.startsWith(".knit/") && !lower.startsWith(".knit/tasks/archive/"));
   };
   const files: Record<string, string> = Object.create(null);
   const candidates = new Map<string, string>();
@@ -109,6 +106,13 @@ export function takeSnapshot(root: string, protectedPaths: readonly string[] = [
     // 非普通索引条目（冲突、skip-worktree、assume-unchanged）仍实际读取。
     const clean = head !== null && tag === "H" && stage === "0" &&
       (mode === "100644" || mode === "100755" || mode === "120000") && !states.has(path) && !raw(path);
+    // HEAD 改变后，原先未跟踪的文件或首次提交前的文件可能已是干净条目。
+    // 此时仍须逐字节判断内容是否改变，单独报告提交本身。
+    const prior = before && before.head !== head ? before.files[path] : undefined;
+    if (clean && prior && /^(file|link) /.test(prior) && !prior.includes("\0")) {
+      files[path] = fingerprint(root, path);
+      continue;
+    }
     files[path] = clean ? `git ${mode} ${oid}` : observed(path, true);
   }
   for (const [path, state] of states) {

@@ -101,7 +101,7 @@ const fallbackReasons = {
   truncated: /缺少历史交接/,
   changed: /摘要已变更/,
   standards: /适用规范已有更新/,
-  legacy: /没有匹配的可恢复执行/,
+  "no-resume-id": /没有匹配的可恢复执行/,
   "other-agent": /没有匹配的可恢复执行/,
 };
 
@@ -157,10 +157,10 @@ test("Pi 续聊回退", async (suite) => {
         mkdirSync(join(root, ".knit/standards"), { recursive: true });
         writeFileSync(join(root, ".knit/standards/pitfalls.md"), "## implement\n\n刚补充的注意事项\n");
       }
-      if (mode === "legacy" || mode === "other-agent") {
+      if (mode === "no-resume-id" || mode === "other-agent") {
         const path = join(root, task.dir, "record.json");
         const record = JSON.parse(readFileSync(path, "utf8"));
-        if (mode === "legacy") delete record.runs[0].resumeId;
+        if (mode === "no-resume-id") record.runs[0].resumeId = null;
         if (mode === "other-agent") record.runs[0].agent = "antigravity";
         writeFileSync(path, JSON.stringify(record));
       }
@@ -252,7 +252,7 @@ test("同一宿主打开两个窗格时各自等待、读取结果并关闭", as
       const pane = Promise.withResolvers();
       panes.set(label, pane);
       writeFileSync(join(cwd, "pane.json"), JSON.stringify({ pid: 2147483647, start: null }));
-      writeFileSync(join(cwd, "outcome.json"), JSON.stringify({ verdict: "pass", failure: null, sessionFile: join(cwd, "session.jsonl") }));
+      writeFileSync(join(cwd, "outcome.json"), JSON.stringify({ verdict: "pass", failure: null, sessionFile: join(cwd, "session.jsonl"), resumeId: null }));
       return pane;
     },
     waitClosed: (pane) => pane.promise,

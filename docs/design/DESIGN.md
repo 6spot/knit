@@ -165,16 +165,16 @@ createdAt: 2026-11-14T13:36:56Z
 - 每个环节进入过几次从 `runs` 里数，不另存。
 - 结束时间为空的执行是正在跑的。任务有执行者在跑时，`task ready`、`task close` 和 `task cancel` 均拒绝操作，须等执行结束或先用 `run cancel` 取消执行。
 - 需求改过并重新确认之后，以前的执行不再算数：从第一个环节重新开始，进入次数从头数，审查通过的记录要重新取得。
-- 一次执行结束后，它的事实只记在 `runs` 里。`.runtime/runs/<run-id>/` 是本机的运行资料，不入库：里面留着交接内容、日志、报告原文、派发前后的工作区记录和会话记录，`runs` 中的 `sessionFile` 定位会话记录，`resumeId` 用于下次恢复。Pi 保存核验过的原生 JSONL 路径，Antigravity 保存原生 conversation ID。旧执行省略 `resumeId` 时按 `null` 读取。
-- 若执行者提交了改动、修改了受保护文件或执行清理失败，结算时写入 `resumeBlocked: true`。正常结束和普通失败均省略此字段。读取缺少该字段的记录时，仍逐项识别 `failure` 中由中文分号分隔的失败原因。任一项为「执行者提交了改动」「执行者改了受保护的文件」或「执行清理失败」，或在这些短语后以中文冒号附上详情，都会阻断续聊。
+- 一次执行结束后，它的事实只记在 `runs` 里。`.runtime/runs/<run-id>/` 是本机的运行资料，不入库：里面留着交接内容、日志、报告原文、派发前后的工作区记录和会话记录，`runs` 中的 `sessionFile` 定位会话记录，`resumeId` 用于下次恢复。Pi 保存核验过的原生 JSONL 路径，Antigravity 保存原生 conversation ID。没有恢复标识时写入 `null`。
+- 派发前快照无法读取、执行者提交了改动、修改了受保护文件或执行清理失败时，结算写入 `resumeBlocked: true`，阻断续聊。正常结束和普通失败均省略此字段。
 - 审查结论随仓库走，换机器不需要重建。
 
 ## 4. 规范
 
 - 内置讨论规范按宿主指引委派。Pi 和 Antigravity 可派发外部执行者，WorkBuddy 和 Qoder 使用宿主自身工具与原生子 Agent。
 - Knit 从安装包 `assets/standards/` 加载讨论、任务编写、任务拆分和交付规范，标识分别为 `knit:standards/discussion.md`、`knit:standards/task-writing.md`、`knit:standards/task-splitting.md` 和 `knit:standards/delivery.md`。升级安装包后下次读取即生效。
-- 内置规范和角色模板随安装包进入每个项目，只写任务怎么讨论、拆分、编写和交付。代码怎么分层、测试怎么组织、哪些改动要独立审查或单独授权，由项目写在自己的 `.knit/standards/` 和 `AGENTS.md` 里，不写进内置规范和角色模板。项目不能用同名文件覆盖内置规范，内容有偏差时直接改内置文本。
-- `knit init` 和 `knit standards list` 会列出旧版留在 `.knit/standards/` 顶层的四份同名副本并提示迁移。原文保留，任务点名旧路径会解析到对应的内置资源。项目可在另名文件中调整提问数量、提交文案语言等团队约定。任务状态、交付授权、受保护文件和报告字段仍由对应操作的代码核验。
+- 内置规范和角色模板随安装包进入每个项目，只写任务怎么讨论、拆分、编写和交付。代码怎么分层、测试怎么组织、哪些改动要独立审查或单独授权，由项目写在自己的 `.knit/standards/` 和 `AGENTS.md` 里，不写进内置规范和角色模板。项目规范按自己的项目路径加载，同名文件也各自独立。需要调整内置规范时直接改内置文本。
+- 项目可在自己的规范中调整提问数量、提交文案语言等团队约定。任务状态、交付授权、受保护文件和报告字段仍由对应操作的代码核验。
 - 项目自己的开发规范由一个初始化任务带着写。`knit init` 运行时项目里一个任务都没有（归档的也算）就建这个任务：标题「完善项目的开发规范」，目录名里的名称 `bootstrap-standards`，状态 `draft`，验证方式 `self`，优先级 `P1`，正文是模板 `assets/templates/tasks/bootstrap-standards.md`。它只做一件事：照代码现在的做法写出 `.knit/standards/development.md`，用户看过、同意后保存。这个任务不自动选中，不自动确认，不派给执行者，由主会话和用户一起做；`knit init` 的输出在最后一行给出它的标题、id 和路径。项目里已经有任务时不建，所以重复运行 `knit init` 不会多建，已经在用 Knit 的项目也不会收到；没有关掉它的选项。
 - 项目规范保存在 `.knit/standards/` 下，支持嵌套目录。普通规范在 Markdown 开头声明适用的环节。
 
@@ -230,7 +230,7 @@ createdAt: 2026-11-14T13:36:56Z
 - Qoder 的 `PreToolUse` 只订阅 `Bash`。选择、取消选择和建草稿的命令带上 `KNIT_HOST=qoder` 与 `KNIT_HOST_SESSION`。Qoder 用 `updatedInput` 整对象替换 `tool_input`，因此返回改写后的 `command` 及其余全部原始字段。`knit run start` 返回 `permissionDecision: deny`，提示改用原生子 Agent 或在外部终端派发。直接放行时 stdout 为空。
 - 规范不写进角色文件：角色文件是 Knit 的模板，升级时会重新生成。
 
-Pi 压缩会话时保留系统提示，把旧消息压成摘要。执行者从系统提示持续取得环节规范。主会话从完整分支的最新 `knit.selection` 读取任务选择，从模型仍可见的 `knit.context` 消息归并各块摘要。恢复或切换分支时，`before_agent_start` 和有工具结果的 `turn_end` 都按该分支已提供的动态块计算差量。若 Pi 在工具边界之后、下一次请求之前自动压缩，`context_with_system` 在压缩后的首个请求末尾补齐缺块。桥接用 `pi.appendEntry` 将这条补充消息和它相对压缩摘要的位置记为当前分支的 `knit.compaction-context` 扩展条目。后续请求和会话重开时都在原位置投影同一条消息，新的状态变化继续追加到末尾。再次压缩后以新的压缩条目为准。旧会话首次使用新桥接时，原全量系统段收敛为讨论规范。
+Pi 压缩会话时保留系统提示，把旧消息压成摘要。执行者从系统提示持续取得环节规范。主会话从完整分支的最新 `knit.selection` 读取任务选择，从模型仍可见的 `knit.context` 消息归并各块摘要。恢复或切换分支时，`before_agent_start` 和有工具结果的 `turn_end` 都按该分支已提供的动态块计算差量。若 Pi 在工具边界之后、下一次请求之前自动压缩，`context_with_system` 在压缩后的首个请求末尾补齐缺块。桥接用 `pi.appendEntry` 将这条补充消息和它相对压缩摘要的位置记为当前分支的 `knit.compaction-context` 扩展条目。后续请求和会话重开时都在原位置投影同一条消息，新的状态变化继续追加到末尾。再次压缩后以新的压缩条目为准。
 
 另外两个工具的做法：
 
@@ -277,7 +277,7 @@ stages:
 ```
 
 - 两头固定：讨论（需求确认之前）和收尾（交付），都在主会话里。中间有哪些环节、什么顺序，由这个文件决定。默认模板设有实现和审查两个环节，都显式开启 `resume: true`。审查角色先用改动摘要和实现报告的证据逐项核验，优先运行定向测试。需求或项目规范指定全量验证，或改动涉及跨模块行为、高风险路径时，运行全量测试。普通审查建议使用 `high`，高风险改动可用 `max`。
-- 环节的 `agent` 接受 `pi` 和 `antigravity`。省略时取派发入口的客户端。Pi 桥接传入 `pi`，其他调用方可通过 `KNIT_SESSION_AGENT` 传入客户端。普通终端缺省为 `pi`。新执行记录写入实际 `agent`，历史记录省略该字段时按 `pi` 读取。`run status`、`run wait` 和 Pi 的续跑通知显示实际 Agent。
+- 环节的 `agent` 接受 `pi` 和 `antigravity`。省略时取派发入口的客户端。Pi 桥接传入 `pi`，其他调用方可通过 `KNIT_SESSION_AGENT` 传入客户端。普通终端缺省为 `pi`。执行记录写入实际 `agent`。`run status`、`run wait` 和 Pi 的续跑通知显示实际 Agent。
 - Pi 模型写成 `provider/模型`，依次取本次 `--model`、环节、流程顶层、主会话。四处都没有模型时拒绝派发。思考等级按相同顺序取本次 `--thinking`、环节、流程顶层、主会话，允许 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。有值时传给 Pi 的 `--thinking`，Pi 按模型能力收窄。省略时由 Pi 取缺省。
 - Antigravity 模型使用 `agy` 自己的 ID。模型和思考等级依次取本次命令行覆盖和环节值。思考等级允许 `low`、`medium`、`high`、`xhigh`、`max`，传给 `--effort`。缺省参数由 CLI 决定。`knit workflow validate` 给出显式配置的错误行号。省略 `agent` 时，模型格式和思考等级还要在派发时按实际客户端核对。
 - Pi 桥接把 `ctx.model.provider`、`ctx.model.id` 和 `ctx.thinkingLevel` 放进子进程的 `PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`，Pi 的 bash 工具也会注入这些变量。`knit workflow show` 显示各环节的 `resume` 值和首次之后最多再进入的次数。省略 `agent` 时，模型与思考等级的缺省来源随派发入口显示。主会话和命令行覆盖值在派发时取用。
@@ -559,7 +559,7 @@ CLI 和宿主钩子从当前目录往上查找最近的项目 `.knit/`，到 Git
 
 `knit run status`、`knit run wait` 和 `knit context <任务>` 共用任务状态。并行成员结束且 `report.md` 存在时显示报告路径。执行已记为失败，或启动阶段已过、进程退出而执行尚未结算时，若执行目录中有 `worker.log`，状态中会显示日志的项目相对路径。状态块用 `（确认后改过需求）` 标出确认失效。已交付和已取消任务在 Pi 中提示使用 `knit_task` 的 `use` 动作并省略 `taskId`，命令型宿主提示 `knit context --unuse`。
 
-`knit context [任务]` 默认输出完整纯文本。`--json` 返回 `discussion`、`status`、`supplement` 和 `pitfalls` 四个字符串，空块为空字符串。指定任务无法读取时仍返回讨论规范和讨论环节的避坑分区，`status` 说明任务 ID 和错误详情。Pi 用该命令取得分块。在工具模式中，JSON 和纯文本入口共用已交付任务的提交摘要缓存。Pi 会话的上下文摘要随自定义消息保存在当前分支。Antigravity、WorkBuddy 和 Qoder 则由钩子按第 5 节做增量注入。`knit context --use <任务>` 和 `--unuse` 在钩子宿主中只刷新动态状态摘要，不清除已发送的规范或指引摘要。选中任务无法读取时，钩子保留选择，报告错误并附上尚未发送或有变化的讨论规范、避坑分区和宿主指引；错误未变时不再注入。旧的 `.knit/.runtime/host-sessions/` 文件保留任务选择，下一次注入时按当前内容重建分块摘要。
+`knit context [任务]` 默认输出完整纯文本。`--json` 返回 `discussion`、`status`、`supplement` 和 `pitfalls` 四个字符串，空块为空字符串。指定任务无法读取时仍返回讨论规范和讨论环节的避坑分区，`status` 说明任务 ID 和错误详情。Pi 用该命令取得分块。在工具模式中，JSON 和纯文本入口共用已交付任务的提交摘要缓存。Pi 会话的上下文摘要随自定义消息保存在当前分支。Antigravity、WorkBuddy 和 Qoder 则由钩子按第 5 节做增量注入。`knit context --use <任务>` 和 `--unuse` 在钩子宿主中只刷新动态状态摘要，不清除已发送的规范或指引摘要。选中任务无法读取时，钩子保留选择，报告错误并附上尚未发送或有变化的讨论规范、避坑分区和宿主指引；错误未变时不再注入。
 
 WorkBuddy GUI 的 `PATH` 可能优先使用内置 Node 22。WorkBuddy 与 Qoder 的钩子脚本优先使用宿主已有的 `PATH`，再补入用户级工具、版本管理器和 Homebrew 目录。CLI 启动时检查 Node 版本；低于 24 时在读取钩子输入前交回启动脚本。找不到 `knit`、`node` 或版本过低时，脚本通过登录 shell 重试。`sh`、`bash`、`zsh`、`ksh` 可直接使用，其他 shell 或未设置 `SHELL` 时使用 `/bin/sh`。自定义安装可通过登录配置或 shims 提供 Node 24 以上和 `knit`。这些路径调整只作用于钩子进程。
 
@@ -626,7 +626,7 @@ Pi 会话中的 Knit 通知使用下列英文标题，保留大写和方括号�
 
 1. 管理本仓库的是安装版（`npm run pack:install` 装到全局），桥接调用安装版。工作区的 `dist` 可以随意重建。
 2. 升级安装版是显式的一步，在一个任务交付之后做。
-3. 核心文件和宿主入口的模板在 `assets/templates/`。Pi 桥接正文在 `src/adapters/pi/bridge.ts`。已有完整扩展副本的项目可运行一次 `knit upgrade --pi` 换成薄壳。之后只改桥接正文时，升级 Knit 安装包，重新启动 Pi 即加载新版。入口模板或项目配置有变更时，在主检出运行 `knit upgrade` 更新项目副本。可用 `--dir <目录>` 选择项目，首次启用宿主时加上 `--pi`、`--agy`、`--workbuddy` 或 `--qoder`。缺少 `.knit/` 的项目先运行 `knit init`。四份内置规范在 `assets/standards/`，安装版升级后，下次读取规范就使用新版本。
+3. 核心文件和宿主入口的模板在 `assets/templates/`。Pi 桥接正文在 `src/adapters/pi/bridge.ts`。只改桥接正文时，升级 Knit 安装包，重新启动 Pi 即加载新版。入口模板或项目配置有变更时，在主检出运行 `knit upgrade` 更新项目副本。可用 `--dir <目录>` 选择项目，首次启用宿主时加上 `--pi`、`--agy`、`--workbuddy` 或 `--qoder`。缺少 `.knit/` 的项目先运行 `knit init`。四份内置规范在 `assets/standards/`，安装版升级后，下次读取规范就使用新版本。
 4. 测试只在临时目录里建夹具，不读本仓库的 `.knit/`、`.pi/` 和 `AGENTS.md`。测试夹具优先通过应用层入口和只读模板仓库复制构造，减少重复启动 CLI 与 `git init` 子进程。
 5. 交付不依赖 `AGENTS.md` 或任何规范文件的摘要。
 6. 普通 `knit init` 只补齐核心和本次显式指定的宿主模板。`knit upgrade` 和 `knit init --force` 还处理已有 Knit 桥接的宿主。Pi 的扩展文件或 Antigravity 的任一 Knit 插件模板存在即可识别。WorkBuddy 和 Qoder 依据各自的 `knit-hook.sh`，或共享 `settings.json` 中运行本宿主脚本的 `SessionStart`、`UserPromptSubmit`、`PreToolUse` 命令识别。显式普通安装保留已有设置，并提示用 `knit upgrade --<宿主>` 合入缺少的钩子。Antigravity 执行者可以读取这两个桌面宿主目录中的文件，两个目录都受写保护。
@@ -636,7 +636,7 @@ Pi 会话中的 Knit 通知使用下列英文标题，保留大写和方括号�
    - `.knit/config.json` 按现行配置 schema 逐字段保留合法值，补齐模板中的缺省值，清理未知字段，用模板缺省替代无效字段。摘要列出新增、清理、替换的键路径和备份原件的位置。`.knit/.gitignore` 保留用户原有行，按模板顺序追加缺少的忽略条目。
    - `.knit/workflow.yaml` 和两份角色文件保留项目原文，缺失时从模板补齐。最后校验流程。校验失败时已完成的升级仍生效，命令逐行报告问题并返回退出码 1。按行号修正后可用 `knit workflow validate` 核对。再次升级时，内容已符合要求的文件保留原文。
 
-8. `knit init --force` 先按同一路径规则备份所有待改写的原件，再将全部核心模板及已启用或显式指定的宿主模板恢复出厂，包括项目配置、`.knit/.gitignore`、工作流、角色文件和整份共享宿主设置。项目规范和已有任务保留原文。旧版内置规范副本按第 4 节提示迁移。
+8. `knit init --force` 先按同一路径规则备份所有待改写的原件，再将全部核心模板及已启用或显式指定的宿主模板恢复出厂，包括项目配置、`.knit/.gitignore`、工作流、角色文件和整份共享宿主设置。项目规范和已有任务保留原文。
 
 ## 11. 不做与延后
 

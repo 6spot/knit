@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { sha256Text } from "../contracts/primitives.js";
 import { trimBlankLines } from "../domain/markdown.js";
 import { PITFALLS_PATH } from "../domain/pitfalls.js";
-import { standardReference, standardsForStage, type Standard } from "../domain/standards.js";
+import { standardsForStage, type Standard } from "../domain/standards.js";
 import { referencesOf, sectionOf, type TaskDocument, type TaskReference } from "../domain/task.js";
 import type { WorkflowStage } from "../domain/workflow.js";
 import { gitSync } from "../infrastructure/process.js";
@@ -71,8 +71,7 @@ export function loadHandoffSources(input: HandoffSourcesInput) {
   const planPath = `${input.task.dir}/plan.md`;
   const standards = loadStandards(input.root);
   const references = referencesOf(input.task.document.requirement);
-  const referencePath = (path: string) => standardReference(projectRelative(path) ?? "");
-  const named = new Set(references.map(({ path }) => referencePath(path)));
+  const named = new Set(references.map(({ path }) => projectRelative(path) ?? ""));
   const includedStandards = standardsForStage(standards, input.stage.id, named);
   const standardPaths = new Set(standards.map((standard) => standard.path));
   // 点名清单时只用主检出的适用分区，不能把 Worktree 中的旧清单作为普通资料附上。
@@ -80,7 +79,7 @@ export function loadHandoffSources(input: HandoffSourcesInput) {
   const materials = readMaterials(
     input.root,
     references.filter(({ path }) => {
-      const normalized = referencePath(path);
+      const normalized = projectRelative(path) ?? "";
       return normalized !== PITFALLS_PATH && !standardPaths.has(normalized);
     }),
     { worktree: input.worktree, canRead, fileBytes: limits.fileBytes, planPath },

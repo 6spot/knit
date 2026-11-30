@@ -1,7 +1,7 @@
 /** 任务走到哪了：每次从流程定义和执行记录推出来，不单独保存。只做计算，不读写文件。 */
 import { RUNS_DIR } from "../contracts/task.js";
 import type { TaskFrontmatter, TaskRecord, TaskRun, TaskStatus } from "../contracts/task.js";
-import { DEFAULT_AGENT, WORKFLOW_VERDICT_ANCHOR, type AgentName } from "../contracts/workflow.js";
+import { WORKFLOW_VERDICT_ANCHOR, type AgentName } from "../contracts/workflow.js";
 import type { WorkflowDefinition, WorkflowStage } from "./workflow.js";
 
 /**
@@ -32,18 +32,13 @@ export function resumableRun(record: TaskRecord, target: { stage: string; execut
 
 export function resumeDecision(record: TaskRecord, target: { stage: string; executor?: string; agent: AgentName }) {
   const matching = record.runs.filter((run) => run.endedAt !== null && run.stage === target.stage &&
-    run.executor === target.executor && (run.agent ?? DEFAULT_AGENT) === target.agent);
-  const prior = matching.findLast((run) => run.requirementDigest === record.confirmedDigest && (run.resumeId || preventsResume(run)));
-  if (prior) return preventsResume(prior) ? { reason: "上次执行已阻断续聊", run: undefined } : { reason: null, run: prior };
+    run.executor === target.executor && run.agent === target.agent);
+  const prior = matching.findLast((run) => run.requirementDigest === record.confirmedDigest && (run.resumeId || run.resumeBlocked));
+  if (prior) return prior.resumeBlocked ? { reason: "上次执行已阻断续聊", run: undefined } : { reason: null, run: prior };
   const last = matching.at(-1);
   if (!last && !record.runs.some((run) => run.stage === target.stage && run.endedAt !== null)) return { reason: null, run: undefined };
   const reason = last && last.requirementDigest !== record.confirmedDigest ? "需求摘要已变更" : "没有匹配的可恢复执行";
   return { reason, run: undefined };
-}
-
-function preventsResume(run: TaskRun): boolean {
-  if (run.resumeBlocked !== undefined) return run.resumeBlocked;
-  return run.failure !== null && /(?:^|；)(?:执行者提交了改动|执行者改了受保护的文件|执行清理失败)(?:：|$)/.test(run.failure);
 }
 
 export function batchOf(record: TaskRecord, member: TaskRun | undefined): TaskRun[] {
@@ -51,7 +46,7 @@ export function batchOf(record: TaskRecord, member: TaskRun | undefined): TaskRu
   return member.batchId === undefined ? [member] : record.runs.filter((run) => run.batchId === member.batchId);
 }
 
-/** 并行批次全员入账后才参与推导，包括需要裁决的失败成员。旧的单执行器失败仍可原地重试。 */
+/** 并行批次全员入账后才参与推导，包括需要裁决的失败成员。单执行器失败后可原地重试。 */
 export function completedBatches(record: TaskRecord): TaskRun[][] {
   const batches = Map.groupBy(record.runs.filter((run) => run.requirementDigest === record.confirmedDigest),
     (run) => run.batchId ?? run);

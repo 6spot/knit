@@ -4,7 +4,7 @@ import { arr, bool, int, nullable, obj, oneOf, opt, str, type Schema, type Stati
 import { checkSchema, schemaProblems } from "../contracts/primitives.js";
 import { WORKFLOW_CONFIG_PATH } from "../contracts/workflow.js";
 import { PITFALLS_PATH, recordPitfall } from "../domain/pitfalls.js";
-import { BUILTIN_STANDARDS, builtinPath, parseStandard, standardReference, STANDARDS_DIR, type Standard } from "../domain/standards.js";
+import { BUILTIN_STANDARDS, builtinPath, parseStandard, STANDARDS_DIR, type Standard } from "../domain/standards.js";
 import { parseWorkflow, type WorkflowDefinition } from "../domain/workflow.js";
 import { atomicWrite, readWithVersion } from "../infrastructure/fs.js";
 import { safeJoin } from "../infrastructure/paths.js";
@@ -121,7 +121,7 @@ export { STANDARDS_DIR };
 
 const builtinDirectory = new URL("../../assets/standards/", import.meta.url);
 
-/** 内置规范来自运行中的安装包。两组各按路径排序，项目中的旧副本不参与注入。 */
+/** 内置规范来自运行中的安装包，两组各按路径排序。 */
 export function loadStandards(root: string): Standard[] {
   const builtin = BUILTIN_STANDARDS.map((file) =>
     parseStandard(builtinPath(file), readFileSync(new URL(file, builtinDirectory), "utf8")));
@@ -130,15 +130,9 @@ export function loadStandards(root: string): Standard[] {
   const project = readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
     .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/"))
-    .filter((path) => standardReference(path) === path)
     .sort()
     .map((path) => parseStandard(path, readFileSync(join(root, path), "utf8")));
   return [...builtin, ...project];
-}
-
-/** 旧版 init 的文件保留给项目核对、迁出定制。 */
-export function legacyStandardCopies(root: string): string[] {
-  return BUILTIN_STANDARDS.map((name) => `${STANDARDS_DIR}/${name}`).filter((path) => existsSync(join(root, path)));
 }
 
 export function savePitfall(root: string, scope: string, title: string, detail: string): void {

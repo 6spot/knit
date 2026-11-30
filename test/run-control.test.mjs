@@ -219,10 +219,6 @@ test("结束之后显示结果和下一步", (t) => {
 
   const review = prepare(dir, task);
   finish(dir, task, review, { verdict: "changes_requested" });
-  const recordPath = join(dir, task.dir, "record.json");
-  const legacy = JSON.parse(readFileSync(recordPath, "utf8"));
-  delete legacy.runs.at(-1).agent;
-  writeFileSync(recordPath, JSON.stringify(legacy));
   assert.equal(
     status(dir, task.id),
     `${head}状态: active(review)\n${worktree}上一次: 审查（${review.id}）\n结论: changes_requested\n` +

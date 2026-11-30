@@ -275,7 +275,7 @@ process.stdin.once('data', () => {
   assert.ok(alive(pids[1]));
 });
 
-test("最后一个 owner 删除被打断和旧版空 owners 都能重复清理", (t) => {
+test("最后一个 owner 删除被打断后可重复清理", (t) => {
   const cwd = agyTempDir();
   t.after(() => rmSync(cwd, { recursive: true }));
   const dir = join(cwd, "runs/current");
@@ -299,14 +299,9 @@ test("最后一个 owner 删除被打断和旧版空 owners 都能重复清理",
   finally { interrupted.mock.restore(); syncBuiltinESMExports(); }
   assert.ok(existsSync(owner));
   cleanAgyRuntime(cwd, dir);
-  for (const content of [generated, "user hook"]) {
-    mkdirSync(owners, { recursive: true });
-    writeFileSync(hook, content);
-    cleanAgyRuntime(cwd, dir);
-    cleanAgyRuntime(cwd, dir);
-    assert.equal(existsSync(owners), false);
-    assert.equal(existsSync(hook), content !== generated);
-  }
+  cleanAgyRuntime(cwd, dir);
+  assert.equal(existsSync(owners), false);
+  assert.equal(existsSync(hook), false);
 });
 
 test("空转录和分段 UTF-8 行从已消费字节继续读取", (t) => {

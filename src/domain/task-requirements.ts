@@ -1,6 +1,5 @@
 /**
  * 需求部分里「完成条件」的行为场景和「待澄清」的未决项：纯函数，输入是 task.md 的需求部分。
- * 从旧代码 contracts/task-inputs.ts 搬来，解析规则不变。
  */
 
 import { linesOutsideFences } from "./markdown.js";

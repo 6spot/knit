@@ -44,7 +44,7 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
   const cwd = taskWorktree(root, stored.dir).path;
   const dir = join(root, RUNS_DIR, runId);
   const cleanupFailure = previousCleanupFailure === undefined
-    ? cleanRun(input.agents[run.agent ?? "pi"], cwd, dir)
+    ? cleanRun(input.agents[run.agent], cwd, dir)
     : previousCleanupFailure;
   const before = readBeforeSnapshot(join(dir, "before.json"));
   const snapshotFailure = before instanceof Error ? before.message : null;
@@ -52,7 +52,7 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
   if (after && run.batchId) {
     for (const member of batchOf(stored.record, run)) {
       const memberDir = join(root, RUNS_DIR, member.id);
-      for (const [path, copy] of Object.entries(input.agents[member.agent ?? "pi"].workspaceCopies ?? {})) {
+      for (const [path, copy] of Object.entries(input.agents[member.agent].workspaceCopies ?? {})) {
         if (after.files[path] !== undefined && existsSync(join(memberDir, copy)) && after.files[path] === fingerprint(memberDir, copy)) {
           delete after.files[path];
         }

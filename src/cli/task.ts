@@ -6,7 +6,6 @@ import { startingWorker } from "../application/run-control.js";
 import { archivedTaskHeaders, createTask, findArchivedTasks, scanTasks, shownTaskDirectory, taskCommit } from "../application/task-store.js";
 import { taskBranch, taskWorktree } from "../application/worktree.js";
 import type { RequirementProblems } from "../application/task-lifecycle.js";
-import { DEFAULT_AGENT } from "../contracts/workflow.js";
 import { RUNS_DIR, TASK_PRIORITIES, TASK_VERIFICATIONS, type TaskFrontmatter, type TaskRecord } from "../contracts/task.js";
 import { nextStep } from "../domain/progress.js";
 import type { WorkflowDefinition } from "../domain/workflow.js";
@@ -221,7 +220,7 @@ export function registerTaskCommands(program: Command): void {
         ...(loaded.record.runs.length ? [`执行历史（${loaded.record.runs.length} 次）:`, ...loaded.record.runs.map((run) => {
           const result = run.endedAt === null ? "进行中" : run.failure !== null ? `失败: ${run.failure}`
             : run.verdict !== null ? `结论: ${run.verdict}` : "正常结束";
-          return `  ${run.id}  ${run.stage}${run.batchId && run.executor ? `/${run.executor}` : ""}  Agent: ${run.agent ?? DEFAULT_AGENT}  ${result.replace(/\s*[\r\n]+\s*/g, " ")}`;
+          return `  ${run.id}  ${run.stage}${run.batchId && run.executor ? `/${run.executor}` : ""}  Agent: ${run.agent}  ${result.replace(/\s*[\r\n]+\s*/g, " ")}`;
         })] : []),
         ...(changed.length > 0 ? [`改动文件（${changed.length}）:`, ...changed.map((path) => `  ${path}`)] : []),
       ];

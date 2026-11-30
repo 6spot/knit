@@ -7,12 +7,6 @@ export const BUILTIN_STANDARDS = ["delivery.md", "discussion.md", "task-splittin
 export const STANDARDS_DIR = ".knit/standards";
 export const builtinPath = (file: string) => `knit:standards/${file}`;
 
-/** 旧任务仍可点名 init 曾复制到项目里的通用规范。 */
-export function standardReference(path: string): string {
-  const file = BUILTIN_STANDARDS.find((name) => path === `${STANDARDS_DIR}/${name}`);
-  return file === undefined ? path : builtinPath(file);
-}
-
 export interface Standard {
   /** 包内规范标识，或用 `/` 分隔的项目相对路径。 */
   readonly path: string;

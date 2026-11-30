@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
@@ -78,7 +78,7 @@ function updateHook(cwd: string, dir: string, install: boolean): void {
       return;
     }
     // 先移除匹配的钩子，后续任一删除步骤中断都可以重做。
-    if (matches || (entry?.isSymbolicLink() && readlinkSync(hook) === generated)) unlinkSync(hook);
+    if (entries?.includes(ownerName) && matches) unlinkSync(hook);
     if (entries) {
       rmSync(owner, { force: true });
       rmdirSync(owners);

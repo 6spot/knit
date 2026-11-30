@@ -15,8 +15,7 @@ type BlockName = (typeof blockNames)[number];
 
 interface SessionState {
   taskId: string | null;
-  // 旧会话的整段摘要不能拆分；没有分块摘要时按首次注入处理。
-  digests?: Partial<Record<BlockName, string>>;
+  digests: Partial<Record<BlockName, string>>;
 }
 
 function withSession<T>(root: string, session: HostSession, action: (path: string) => T): T {
@@ -32,12 +31,14 @@ function saveState(path: string, state: SessionState) {
 
 function readState(path: string): SessionState {
   const file = readWithVersion(path);
-  if (file === null) return { taskId: null };
+  const empty: SessionState = { taskId: null, digests: {} };
+  if (file === null) return empty;
   try {
     const state = JSON.parse(file.data.toString());
-    return state?.taskId === null || typeof state?.taskId === "string" ? state : { taskId: null };
+    return (state?.taskId === null || typeof state?.taskId === "string") && state.digests !== null &&
+      typeof state.digests === "object" && !Array.isArray(state.digests) ? state : empty;
   } catch {
-    return { taskId: null };
+    return empty;
   }
 }
 

@@ -214,7 +214,7 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, stage: Workf
     { ...document, frontmatter: { ...document.frontmatter, status: "active", stage: stage.id } },
     { ...record, runs: [...record.runs, ...runs.map((run) => ({
       id: run.id, stage: stage.id, agent: run.agent, executor: run.executor, batchId, startedAt,
-      endedAt: null, verdict: null, failure: null, requirementDigest: requirementDigest(document), changedPaths: [], sessionFile: null,
+      endedAt: null, verdict: null, failure: null, requirementDigest: requirementDigest(document), changedPaths: [], sessionFile: null, resumeId: null,
     }))] });
   if (conflicts.length) return discard(conflicts);
   return { run: runs[0]!, runs, title: document.frontmatter.title, problems: [] };
@@ -229,7 +229,7 @@ function prepareResumeHandoff(dir: string, input: PrepareRunInput, record: TaskR
   if (prior?.resumeId) {
     const priorDigest = join(input.root, RUNS_DIR, prior.id, "standards.sha256");
     if (!existsSync(priorDigest) || readFileSync(priorDigest, "utf8") !== standardsDigest) {
-      return logSessionMode(dir, "已自动回退新会话（适用规范已有更新或旧执行没有规范摘要）");
+      return logSessionMode(dir, "已自动回退新会话（适用规范已有更新或缺少规范摘要）");
     }
     const inlineLimits = run.stage.tools !== null && !run.stage.tools.includes("read") ? input.config.handoff : undefined;
     writeFileSync(join(dir, "resume-id.txt"), prior.resumeId);
@@ -257,7 +257,7 @@ function resolveExecutor(input: PrepareRunInput, executor: WorkflowExecutor) {
 
 export function arbitrationNotice(id: string, step: Extract<NextStep, { kind: "arbitrate" }>): string[] {
   return ["批次已结束，等待主会话裁决汇总。", ...step.reports.map(({ run, path }) =>
-    `  ${run.executor ?? run.id}（${run.agent ?? "pi"}）：${run.failure ?? run.verdict ?? "正常结束"}，${path}`),
+    `  ${run.executor ?? run.id}（${run.agent}）：${run.failure ?? run.verdict ?? "正常结束"}，${path}`),
     `主会话汇总后派发${step.stage.name}：knit run start ${id} --instruction <修改指令>；指定环节用 --stage <环节>。`];
 }
 

@@ -384,22 +384,6 @@ test("普通 init 保留配置和忽略规则，force 备份后重置两者，�
   assert.deepEqual(contents(own), projectFiles);
 });
 
-test("已有的同名规范不覆盖", (t) => {
-  const dir = initialized(t);
-  const path = ".knit/standards/discussion.md";
-  writeFileSync(join(dir, path), "项目自己改过的讨论规范。\n");
-
-  for (const args of [["init"], ["init", "--force"]]) {
-    const result = knit(dir, ...args);
-    assert.equal(result.code, 0, result.stderr);
-    assert.ok(result.stdout.startsWith(`${listed("已有，没有动:", targets).join("\n")}\n`));
-    assert.match(result.stdout, /旧版通用规范副本.*迁入另名的项目规范/);
-    assert.ok(result.stdout.includes(path));
-    assert.equal(readFileSync(join(dir, path), "utf8"), "项目自己改过的讨论规范。\n");
-  }
-  assert.equal(existsSync(join(dir, ".knit", ".runtime", "backups")), false);
-});
-
 test("流程模板通过校验", () => {
   const { workflow, validation } = parseWorkflow(template("workflow.yaml"));
   assert.deepEqual(validation.issues, []);

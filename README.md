@@ -48,7 +48,7 @@ npm install /path/to/knit-0.1.0.tgz
 
 在 Qoder 桌面端打开项目后，选择默认主 Agent（`agent:default`）。只有它会加载项目的 `.qoder/settings.json`。在聊天窗口用 Qoder 自身工具与原生子 Agent 完成实现和检查，通过 Bash 选择任务、预览交付并在用户授权后交付。钩子会拒绝 `knit run start`。需要外部执行者时，在普通终端、Pi 或 Antigravity 中运行该命令。[宿主协议与验证范围](docs/AGENT-INTEGRATION.md)
 
-讨论、任务编写、任务拆分和交付四份规范由当前 Knit 安装包提供，升级即可生效。`knit standards list` 列出 `knit:standards/` 标识的内置规范，以及 `.knit/standards/` 下的项目规范。旧版 `init` 生成的同名文件会保留并标为停用，可将其中的团队约定迁入另名的项目规范。
+讨论、任务编写、任务拆分和交付四份规范由当前 Knit 安装包提供，升级即可生效。`knit standards list` 列出 `knit:standards/` 标识的内置规范，以及 `.knit/standards/` 下的项目规范。
 
 项目避坑清单用一个文件 `.knit/standards/pitfalls.md`。二级标题 `## 通用` 对所有环节生效，`## implement, review` 对列出的环节生效。每条经验用三级标题。主会话和执行者只收到通用和当前环节的条目。
 
@@ -68,7 +68,7 @@ knit task show <id>              显示一个任务的情况
 knit task ready <id>             确认一个任务的需求
 knit task close <id>             把一个任务记为完成，并写下结果
 knit task cancel <id>            取消一个任务并归档
-knit standards list              列出内置规范、项目规范、避坑分区和旧版副本
+knit standards list              列出内置规范、项目规范和避坑分区
 knit standards pitfalls <stage>   查看通用区和适用于该环节的避坑条目
 knit standards record --section <分区> --title <标题> --body <正文>    新增或补充条目
 knit run start <id>              派发任务的下一个环节；执行者在后台跑，命令立即返回

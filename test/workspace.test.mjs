@@ -99,7 +99,7 @@ test("保护大小写变体并保留原路径与原始字节指纹", (t) => {
     assert.equal(before.files[path], fingerprint(dir, path));
     write(dir, path, "second\n");
   });
-  const after = takeSnapshot(dir, roles, before);
+  const after = takeSnapshot(dir, roles);
   assert.deepEqual(protectedChanges(changesBetween(before, after).changedPaths, workflow), paths);
   paths.forEach((path) => assert.equal(after.files[path], fingerprint(dir, path)));
 });
@@ -148,10 +148,10 @@ test("未初始化、无提交及 Git 元数据异常时按子模块工作文件
     write(module, "docs/sample", "first");
     const before = takeSnapshot(root);
     assert.match(before.files.module, state);
-    assert.deepEqual(takeSnapshot(root, [], before), before);
+    assert.deepEqual(takeSnapshot(root), before);
     assert.ok(matchesFingerprint(root, "module", before.files.module));
     write(module, "docs/sample", "second");
-    const after = takeSnapshot(root, [], before);
+    const after = takeSnapshot(root);
     assert.deepEqual(changesBetween(before, after).changedPaths, ["module"]);
     assert.ok(!matchesFingerprint(root, "module", before.files.module));
     write(module, "docs/sample", "first");
@@ -235,38 +235,31 @@ test("普通文本按 Git 干净语义跨指纹比较，脏状态之间仍按原
   assert.deepEqual(changesBetween(staged, takeSnapshot(dir)).changedPaths, []);
 });
 
-test("归档修改、删除与非普通索引条目按实际内容结算，也兼容旧字节快照", (t) => {
+test("归档修改、删除与非普通索引条目按实际内容结算", (t) => {
   const dir = gitProject(t);
   const path = ".knit/tasks/archive/2026-10/old/task.md";
   write(dir, path, "one\n");
   commitAll(dir, "archive");
   const clean = takeSnapshot(dir);
-  const legacy = { head: clean.head, files: { [path]: fingerprint(dir, path) } };
-  assert.deepEqual(takeSnapshot(dir, [], legacy), legacy);
   git(dir, "update-index", "--assume-unchanged", path);
   write(dir, path, "two\n");
   assert.equal(git(dir, "status", "--porcelain"), "");
   assert.deepEqual(changesBetween(clean, takeSnapshot(dir)).changedPaths, [path]);
   git(dir, "update-index", "--no-assume-unchanged", path);
-  for (const before of [clean, legacy]) {
-    assert.deepEqual(changesBetween(before, takeSnapshot(dir, [], before)).changedPaths, [path]);
-  }
+  assert.deepEqual(changesBetween(clean, takeSnapshot(dir)).changedPaths, [path]);
   rmSync(join(dir, path));
-  for (const before of [clean, legacy]) {
-    assert.deepEqual(changesBetween(before, takeSnapshot(dir, [], before)).changedPaths, [path]);
-  }
+  assert.deepEqual(changesBetween(clean, takeSnapshot(dir)).changedPaths, [path]);
 });
 
-test("批量核对 Git、混合、旧字节、链接及新增删除指纹", (t) => {
+test("批量核对 Git、混合、链接及新增删除指纹", (t) => {
   const dir = gitProject(t);
-  for (const path of ["clean", "dirty", "legacy", "gone"]) write(dir, path, "base");
+  for (const path of ["clean", "dirty", "gone"]) write(dir, path, "base");
   symlinkSync("clean", join(dir, "link"));
   commitAll(dir, "files");
   rmSync(join(dir, "gone"));
   write(dir, "dirty", "reviewed");
   write(dir, "added", "new");
   const expected = takeSnapshot(dir).files;
-  expected.legacy = fingerprint(dir, "legacy");
   const paths = [...Object.keys(expected), "later"];
   write(dir, "later", "after review");
   assert.deepEqual(matchingFingerprints(dir, paths, expected), new Set(Object.keys(expected)));
@@ -274,7 +267,6 @@ test("批量核对 Git、混合、旧字节、链接及新增删除指纹", (t) 
   rmSync(join(dir, "link"));
   symlinkSync("dirty", join(dir, "link"));
   write(dir, "gone", "restored");
-  write(dir, "legacy", "changed");
   const matching = matchingFingerprints(dir, paths, expected);
   assert.deepEqual(matching, new Set(["dirty", "added"]));
   paths.forEach((path) => assert.equal(matchesFingerprint(dir, path, expected[path]), matching.has(path)));
@@ -287,8 +279,7 @@ test("匹配时 Git 文件只让 Git 读内容，批内删除仍校验其余文�
   write(dir, ".gitattributes", "*.txt text\n");
   commitAll(dir, "review");
   write(dir, "mixed.txt", "reviewed\n");
-  const expected = takeSnapshot(dir).files;
-  expected["raw.txt"] = fingerprint(dir, "raw.txt");
+  const expected = takeSnapshot(dir, ["raw.txt"]).files;
   assert.match(expected["mixed.txt"], /\0git /);
   write(dir, "mixed.txt", "reviewed\r\n");
   write(dir, "raw.txt", "base\r\n");
@@ -322,16 +313,6 @@ test("匹配时 Git 文件只让 Git 读内容，批内删除仍校验其余文�
   }
 });
 
-test("旧快照仍可按原始字节结算", (t) => {
-  const dir = gitProject(t);
-  write(dir, "a.txt", "one\n");
-  write(dir, "b.txt", "one\n");
-  commitAll(dir, "files");
-  const before = JSON.parse(JSON.stringify({ head: git(dir, "rev-parse", "HEAD"), files: Object.fromEntries(["a.txt", "b.txt"].map((path) => [path, fingerprint(dir, path)])) }));
-  write(dir, "b.txt", "two\n");
-  assert.deepEqual(changesBetween(before, takeSnapshot(dir, [], before)).changedPaths, ["b.txt"]);
-});
-
 test("Git 列出未跟踪的钩子后，另一成员在取指纹期间删除它", (t) => {
   const dir = gitProject(t);
   const hook = ".agents/hooks.json";
@@ -357,13 +338,14 @@ test("HEAD 动了能看出来", (t) => {
   const dir = gitProject(t);
   write(dir, "src/a.ts", "one\n");
   commitAll(dir, "files");
+  write(dir, "untracked", "same bytes\n");
   const before = takeSnapshot(dir);
   assert.equal(before.head, git(dir, "rev-parse", "HEAD"));
 
   write(dir, "src/a.ts", "two\n");
   commitAll(dir, "change");
 
-  const changes = changesBetween(before, takeSnapshot(dir));
+  const changes = changesBetween(before, takeSnapshot(dir, [], before));
   assert.deepEqual(changes.head, { before: before.head, after: git(dir, "rev-parse", "HEAD") });
   assert.match(changes.head.before, /^[0-9a-f]{40}$/);
   assert.match(changes.head.after, /^[0-9a-f]{40}$/);
@@ -379,6 +361,9 @@ test("HEAD 动了能看出来", (t) => {
   const initial = takeSnapshot(empty);
   assert.deepEqual(initial.files, { "a.txt": fingerprint(empty, "a.txt"), "b.txt": fingerprint(empty, "b.txt") });
   assert.equal(initial.head, null);
+  write(empty, "b.txt", "changed before first commit\n");
+  commitAll(empty, "initial");
+  assert.deepEqual(changesBetween(initial, takeSnapshot(empty, [], initial)).changedPaths, ["b.txt"]);
 });
 
 test("单执行器覆盖角色时仍保护流程引用的共享路径", () => {

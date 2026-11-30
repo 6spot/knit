@@ -125,12 +125,12 @@ test("最简阶段使用 id 作为显示名，其余字段取安全缺省", () =
   });
 });
 
-test("单执行器列表与旧写法解析为相同定义，允许写权限", () => {
+test("单执行器列表与环节字段解析为相同定义，允许写权限", () => {
   const base = "version: 1\nstages:\n  - id: review\n    tools: all\n";
   const fields = ["agent: pi", "model: p/m", "thinking: high", "prompt: roles/review.md"];
-  const legacy = base + fields.map((field) => `    ${field}\n`).join("");
+  const stageFields = base + fields.map((field) => `    ${field}\n`).join("");
   const listed = base + `    executors:\n      - ${fields.join("\n        ")}\n`;
-  assert.deepEqual(assertValid(listed), assertValid(legacy));
+  assert.deepEqual(assertValid(listed), assertValid(stageFields));
   const overridden = assertValid(listed.replace("    executors:", "    prompt: shared.md\n    executors:"));
   assert.deepEqual(workflowPrompts({ ...overridden, stages: overridden.stages.map((stage) => ({ ...stage })) }),
     ["shared.md", "roles/review.md"]);

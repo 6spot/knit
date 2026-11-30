@@ -200,6 +200,7 @@ test("record.json：空记录、往返和格式问题", () => {
     runs: [
       {
         sessionFile: null,
+        agent: "pi",
         resumeId: "native-id",
         requirementDigest: sha256Text("需求"),
         changedPaths: ["next/src/a.ts"],
@@ -220,6 +221,7 @@ test("record.json：空记录、往返和格式问题", () => {
   assert.deepEqual(Object.keys(JSON.parse(rendered).runs[0]), [
     "id",
     "stage",
+    "agent",
     "startedAt",
     "endedAt",
     "verdict",
@@ -245,6 +247,7 @@ test("record.json：空记录、往返和格式问题", () => {
 const runOf = (id, failure) => ({
   id,
   stage: "implement",
+  agent: "pi",
   startedAt: "2026-11-15T01:00:00.000Z",
   endedAt: "2026-11-15T01:10:00.000Z",
   verdict: null,
@@ -268,6 +271,7 @@ test("带失败原因的记录写出再读回不变", () => {
     assert.deepEqual(Object.keys(run), [
       "id",
       "stage",
+      "agent",
       "startedAt",
       "endedAt",
       "verdict",
@@ -280,19 +284,14 @@ test("带失败原因的记录写出再读回不变", () => {
   }
 });
 
-test("旧记录省略 resumeId 时按 null 读", () => {
-  const { resumeId, ...oldRun } = runOf("r-1", null);
-  const record = { confirmedDigest: "x", changedPaths: [], runs: [oldRun], authorization: null };
-  assert.equal(parseTaskRecord(JSON.stringify(record)).record.runs[0].resumeId, null);
-});
-
-test("缺少失败原因字段的记录读不进来", () => {
-  const { failure, ...withoutFailure } = runOf("r-1", null);
-  const parsed = parseTaskRecord(
-    JSON.stringify({ confirmedDigest: "x", changedPaths: [], runs: [withoutFailure], authorization: null }),
-  );
-  assert.equal(parsed.record, null);
-  assert.ok(parsed.problems.some((problem) => problem.includes("failure")), JSON.stringify(parsed.problems));
+test("执行记录缺少必填字段时指出字段名", () => {
+  for (const field of ["agent", "resumeId", "failure"]) {
+    const run = runOf("r-1", null);
+    delete run[field];
+    const parsed = parseTaskRecord(JSON.stringify({ ...EMPTY_RECORD, runs: [run] }));
+    assert.equal(parsed.record, null);
+    assert.ok(parsed.problems.some((problem) => problem.includes(field)), JSON.stringify(parsed.problems));
+  }
 });
 
 const scenario = (name, steps = "- WHEN 执行操作\n- THEN 得到结果") => `#### Scenario: ${name}\n${steps}\n`;

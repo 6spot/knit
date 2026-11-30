@@ -21,7 +21,7 @@
 
 1. **安装项目桥接。** 在 `src/adapters/` 实现平台适配器，在 `assets/templates/` 添加桥接模板，然后在 `src/contracts/host.ts` 的 `HOST_SPECS` 增加一条声明。`id`、`optionDescription` 和 `optionOrder` 决定 `knit init --<id>` 选项及其帮助。`templates` 按生成顺序列出模板相对路径，安装时在路径前加 `.`。与项目共用设置文件的宿主用 `sharedSettings` 声明目标文件、启动脚本路径和事件名，供 `--force` 识别已有桥接。`controlDirs` 中的项目目录自动纳入 Antigravity 工作树写保护。[宿主注册表](../src/contracts/host.ts)
 
-   Pi 的 `.pi/extensions/knit.ts` 是异步扩展入口。主会话从 `PATH` 上的 `knit` 定位安装包：符号链接直接解析，包装脚本通过 `knit --pi-bridge-path` 返回桥接文件路径。项目入口把项目根目录及 Pi 的模块加载函数交给包内实现。执行者设置 `KNIT_PI_EXECUTOR=1` 后跳过包查找。旧项目用一次 `knit upgrade --pi` 换成薄壳，此后升级安装包并重启 Pi 即可使用新版桥接。[项目入口](../assets/templates/pi/extensions/knit.ts) · [Pi 桥接实现](../src/adapters/pi/bridge.ts)
+   Pi 的 `.pi/extensions/knit.ts` 是异步扩展入口。主会话从 `PATH` 上的 `knit` 定位安装包：符号链接直接解析，包装脚本通过 `knit --pi-bridge-path` 返回桥接文件路径。项目入口把项目根目录及 Pi 的模块加载函数交给包内实现。执行者设置 `KNIT_PI_EXECUTOR=1` 后跳过包查找。升级安装包并重启 Pi 即可使用新版桥接。[项目入口](../assets/templates/pi/extensions/knit.ts) · [Pi 桥接实现](../src/adapters/pi/bridge.ts)
 
    命令型宿主在 `hook` 中指定相对 `adapters/` 的编译模块路径、导出函数名、命令是否隐藏，以及返回 `null` 时是否静默。CLI 收到 `knit hook <id> <事件>` 后加载该模块，将事件名和标准输入中的 JSON 传给处理函数。打包检查自动核对登记的模板和编译钩子文件。[钩子入口](../src/cli/knit.ts) · [打包检查](../scripts/pack-check.mjs)
 
@@ -38,7 +38,7 @@
 
 ## 3. 接入工作流执行者
 
-1. **登记派发目标。** 在工作流契约的 `AgentNameSchema` 和 `AGENT_SPECS` 定义 `agent` 名、模型格式、思考等级及缺省值策略，在 `builtinAgents` 增加 `AgentRegistration`，提供 `createAdapter` 和 `sessionDefaults`。Pi 要求 `provider/模型`，可继承工作流或主会话的缺省值。Antigravity 使用自己的模型 ID，省略时由 `agy` 决定。省略 `agent` 时，`knit workflow validate` 可接受任一已登记客户端支持的格式，派发时再按实际客户端复核。命令入口可通过 `KNIT_SESSION_AGENT` 指定客户端，普通终端默认 `pi`。旧执行记录缺少 `agent` 时按 Pi 读取。[工作流契约](../src/contracts/workflow.ts) · [目标校验](../src/domain/workflow.ts) · [执行者注册表](../src/adapters/agents.ts)
+1. **登记派发目标。** 在工作流契约的 `AgentNameSchema` 和 `AGENT_SPECS` 定义 `agent` 名、模型格式、思考等级及缺省值策略，在 `builtinAgents` 增加 `AgentRegistration`，提供 `createAdapter` 和 `sessionDefaults`。Pi 要求 `provider/模型`，可继承工作流或主会话的缺省值。Antigravity 使用自己的模型 ID，省略时由 `agy` 决定。省略 `agent` 时，`knit workflow validate` 可接受任一已登记客户端支持的格式，派发时再按实际客户端复核。命令入口可通过 `KNIT_SESSION_AGENT` 指定客户端，普通终端默认 `pi`。执行记录保存实际派发的 `agent`。[工作流契约](../src/contracts/workflow.ts) · [目标校验](../src/domain/workflow.ts) · [执行者注册表](../src/adapters/agents.ts)
 2. **实现一次会话。** 实现 `AgentAdapter.createSession`，接收 `AgentLaunch` 并返回 `AgentSession`。`root` 是任务资料所在的主检出，`cwd` 是执行者工作的 Worktree，`dir` 是本次执行目录。Knit 准备好 `system.md`、`message.md` 和声明的报告字段。`start()` 报告启动结果，`prompt()` 在原会话发消息，等本轮真正结束才返回报告原文或失败原因，`stop()` 停掉客户端。报告落盘、字段校验、同会话补报一次及执行入账均由 Knit 负责。有交互界面的客户端等待用户输入或审批时，保持进行中的状态。[适配器契约](../src/contracts/agent.ts) · [会话与报告处理](../src/application/run-execute.ts)
 3. **限制环节可用的工具。** 将 `read`、`write`、`exec`、`network` 和 `external` 映射到客户端实际开放的能力。省略 `tools` 或写 `all` 表示请求全部能力，`[]` 关闭项目工具。同一环节配置两个及以上 `executors` 时，必须显式列出 `tools` 并排除 `write`。需要隔离前置条件的客户端通过 `checkDispatch` 检查，无法满足时在派发前返回具体原因。需要在 Worktree 写临时配置的客户端可登记 `workspaceCopies` 和 `cleanRun`，供快照核对和结算清理使用。[派发准备](../src/application/run-prepare.ts) · [执行者注册表](../src/adapters/agents.ts)
 4. **接通可选能力。** `paneCommand` 提供交互启动命令，返回 `null` 时走后台。Rex 窗格的打开、监控和回退由 Knit 负责。支持原生续聊时返回可核实的 `resumeId`、实现 `checkResume`，再用 `resume: true` 验证同需求、环节、执行器和 Agent 的续聊。恢复不可用或启动失败时用完整交接新开会话。已经开始执行本轮指令后发生的错误按本轮结果结算，避免重复执行。[Pi 适配器](../src/adapters/pi/execution.ts) · [Antigravity 适配器](../src/adapters/antigravity/execution.ts) · [设计第 7 节](design/DESIGN.md)

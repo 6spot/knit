@@ -1,6 +1,8 @@
 {
   "id": "r-1c8db8635ae7",
   "stage": "review",
+  "agent": "pi",
+  "resumeId": null,
   "startedAt": "2026-11-17T05:39:53.613Z",
   "endedAt": "2026-11-17T05:40:03.474Z",
   "verdict": "pass",

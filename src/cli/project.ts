@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { Option, type Command } from "commander";
 import { hostProjectRoot } from "../application/project-root.js";
-import { CONFIG_PATH, legacyStandardCopies, loadConfig, loadStandards, readWorkflow, savePitfall } from "../application/project-config.js";
+import { CONFIG_PATH, loadConfig, loadStandards, readWorkflow, savePitfall } from "../application/project-config.js";
 import { taskWorktree } from "../application/worktree.js";
 import { HOST_SPECS, type HostOptions } from "../contracts/host.js";
 import { AGENT_SPECS, DEFAULT_AGENT, TOOL_CAPABILITIES, WORKFLOW_ANCHORS, WORKFLOW_CONFIG_PATH, isReportEnum } from "../contracts/workflow.js";
@@ -32,7 +32,6 @@ export function registerInitCommand(program: Command): void {
         ...section("已恢复成模板:", result.restored),
         ...(result.backupDir === null ? [] : [`备份: ${result.backupDir}/`]),
         ...section("已有，没有动:", result.kept),
-        ...section("旧版通用规范副本（保留原文，已停用；请把项目定制迁入另名的项目规范）:", legacyStandardCopies(root)),
         ...initGuidance(root, options, options.force ?? false, result.kept),
         ...(result.task === null
           ? []
@@ -132,7 +131,7 @@ function knownStages(dir: string): string[] | null {
 export function registerStandardsCommands(program: Command): void {
   const standards = program.command("standards").description("查看内置规范和项目规范，维护项目避坑清单");
   standards.command("list")
-    .description("列出规范来源、适用环节、正文大小和旧版副本")
+    .description("列出规范来源、适用环节和正文大小")
     .option("--dir <目录>", "项目目录", process.cwd())
     .action((options: { dir: string }) => {
       const root = projectRoot(options.dir);
@@ -143,7 +142,6 @@ export function registerStandardsCommands(program: Command): void {
         const size = bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
         return `${standard.path}  ${standard.title}  ${stagesColumn(standard, known)}  ${size}`;
       });
-      lines.push(...legacyStandardCopies(root).map((path) => `${path}  旧版副本，已停用；请把项目定制迁入另名的项目规范`));
       process.stdout.write(`${lines.join("\n")}\n`);
     });
 

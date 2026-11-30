@@ -31,7 +31,7 @@ export type TaskFrontmatter = Static<typeof TaskFrontmatterSchema>;
 export const TaskRunSchema = obj({
   id: str({ minLength: 1 }),
   stage: str({ pattern: WORKFLOW_STAGE_ID_PATTERN }),
-  agent: opt(AgentNameSchema),
+  agent: AgentNameSchema,
   batchId: opt(str({ minLength: 1 })),
   executor: opt(str({ minLength: 1 })),
   startedAt: str({ minLength: 1 }),
@@ -43,7 +43,7 @@ export const TaskRunSchema = obj({
   requirementDigest: str({ minLength: 1 }),
   changedPaths: arr(str({ minLength: 1 })),
   sessionFile: nullable(str({ minLength: 1 })),
-  resumeId: opt(nullable(str({ minLength: 1 }))),
+  resumeId: nullable(str({ minLength: 1 })),
 });
 export type TaskRun = Static<typeof TaskRunSchema>;
 

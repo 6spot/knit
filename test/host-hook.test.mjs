@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { dirname, join } from "node:path";
@@ -310,7 +309,7 @@ test("环节、项目规范和避坑分区分别更新；同环节开始执行�
   assert.deepEqual(await agyHostHook("PreInvocation", payload), {});
 });
 
-test("旧会话保留任务并迁移摘要，CLI 仍完整输出，任务损坏只报告一次", async (t) => {
+test("选中任务后 CLI 完整输出，任务损坏只报告一次", async (t) => {
   const root = project(t);
   initProject(root);
   const task = readyTask(root);
@@ -320,16 +319,14 @@ test("旧会话保留任务并迁移摘要，CLI 仍完整输出，任务损坏�
   assert.deepEqual(standardPaths(full), [...discussionPaths, development]);
   assert.ok(full.includes(`目录: ${task.dir}`));
   const path = join(root, `.knit/.runtime/host-sessions/agy-${session}.json`);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ taskId: task.id, lastDigest: createHash("sha256").update(full).digest("hex") }));
+  assert.equal(selectHostTask(root, { host: "agy", sessionId: session }, task.id).kind, "selected");
   const payload = { cwd: root, conversationId: session };
   const injected = async () => (await agyHostHook("PreInvocation", payload)).injectSteps[0].systemMessage.systemMessage;
-  const migrated = await injected();
-  assert.deepEqual(standardPaths(migrated), [...discussionPaths, development]);
-  assert.match(migrated, /^状态: ready$/m);
+  const initial = await injected();
+  assert.deepEqual(standardPaths(initial), [...discussionPaths, development]);
+  assert.match(initial, /^状态: ready$/m);
   const state = JSON.parse(readFileSync(path, "utf8"));
   assert.equal(state.taskId, task.id);
-  assert.equal(state.lastDigest, undefined);
   assert.match(state.digests.status, /^[a-f0-9]{64}$/);
   assert.deepEqual(await agyHostHook("PreInvocation", payload), {});
 

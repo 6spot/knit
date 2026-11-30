@@ -400,6 +400,8 @@ const runOf = (id, stage, verdict) => ({
   requirementDigest: "x",
   changedPaths: [],
   sessionFile: null,
+  resumeId: null,
+  agent: "pi",
 });
 
 test("完成一个已确认的任务：状态 done，写下结果，登记改动文件", (t) => {
@@ -1014,6 +1016,8 @@ test("task show：标题、状态、场景数、待澄清数和改动文件", (t
           requirementDigest: "x",
           changedPaths: ["next/src/a.ts"],
           sessionFile: null,
+          resumeId: null,
+          agent: "pi",
         },
       ],
     }),

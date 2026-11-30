@@ -57,7 +57,7 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
     report: stage.report,
     protectedPaths: workflowPrompts(input.workflow),
   };
-  const agent = input.agents[run.agent ?? "pi"].createAdapter();
+  const agent = input.agents[run.agent].createAdapter();
   const execute = async (attempt: AgentLaunch) =>
     (input.paneHost ? await runInPane({ host: input.paneHost, runId: run.id, launch: attempt, agent }) : null) ??
     await runAgentSession({ session: agent.createSession(attempt), resume: attempt.resume, declared: stage.report, dir: attempt.dir });
@@ -149,7 +149,7 @@ async function executeInPane<Pane>(input: RunInPaneInput<Pane>): Promise<Session
   if (!existsSync(outcome)) return { verdict: null, failure: "执行者的窗格关掉了，没有交报告", sessionFile: optionalSessionFile(dir), resumeId: null };
   const result = JSON.parse(readFileSync(outcome, "utf8")) as Partial<SessionOutcome> | null;
   const nullableString = (value: unknown): value is string | null => value === null || typeof value === "string";
-  const resumeId = result?.resumeId ?? null;
+  const resumeId = result?.resumeId;
   if (!result || !nullableString(result.verdict) || !nullableString(result.failure) || !nullableString(result.sessionFile) ||
       !nullableString(resumeId) || (result.startupFailure !== undefined && result.startupFailure !== true)) {
     throw new Error(`窗格回执格式无效：${outcome}`);
