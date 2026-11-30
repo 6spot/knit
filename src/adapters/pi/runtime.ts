@@ -13,8 +13,6 @@ import {
   type PiRpcRecord,
 } from "./connection.js";
 
-export const PI_ADAPTER_VERSION = 1;
-
 const PI_EXECUTOR_ENV = { KNIT_PI_EXECUTOR: "1" };
 
 /** dispose 等待 stderr 流收敛的上限；超时保留已有尾部，不阻塞收尾。 */

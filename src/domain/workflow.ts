@@ -89,12 +89,6 @@ export const WORKFLOW_ANCHOR_NAMES: Readonly<Record<WorkflowAnchor, string>> = {
   deliver: "收尾",
 };
 
-/** 阶段显示名：内置锚点用固定名，配置阶段用 name，缺失退回 id。 */
-export function workflowStageDisplayName(workflow: WorkflowDefinition, stage: string): string {
-  if (isWorkflowAnchor(stage)) return WORKFLOW_ANCHOR_NAMES[stage];
-  return workflow.stages.find((entry) => entry.id === stage)?.name ?? stage;
-}
-
 export function workflowPrompts(workflow: WorkflowDefinition): string[] {
   return [...new Set(workflow.stages.flatMap((stage) => [stage.sharedPrompt ?? stage.prompt, ...stage.executors.map((executor) => executor.prompt)]
     .filter((path) => path !== null)))];

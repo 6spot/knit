@@ -54,8 +54,6 @@ export const TOOL_CAPABILITIES: readonly ToolCapability[] = [
   "network",
 ];
 
-export const REPORT_SCALAR_TYPES = ["string", "string[]", "paths", "bool"] as const;
-
 /**
  * 额外报告字段类型；字符串枚举用数组表示（如 [pass, changes_requested]）。
  * 空数组与重复值由 domain 校验给出可读原因，schema 只负责形状。

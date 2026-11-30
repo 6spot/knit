@@ -1,4 +1,19 @@
 {
-  "handoff": { "fileBytes": 16384, "totalBytes": 65536 },
-  "worktree": { "setup": ["npm ci"], "autoMerge": true }
+  "handoff": {
+    "fileBytes": 16384,
+    "totalBytes": 65536
+  },
+  "run": {
+    "mode": "auto"
+  },
+  "runtime": {
+    "retainDays": 14
+  },
+  "worktree": {
+    "setup": [
+      "npm ci"
+    ],
+    "setupTimeoutSeconds": null,
+    "autoMerge": true
+  }
 }

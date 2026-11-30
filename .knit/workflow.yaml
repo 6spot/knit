@@ -32,7 +32,7 @@
 #   onVerdict  按结论去哪个环节；没写的结论走顺序的下一个
 #   maxVisits  第一次之后最多再进入几次；不写用 maxRepairRounds，null 表示不设上限
 version: 1
-model: magpie/remote/codex/gpt-6.2-sol
+model: magpie/remote/group/astra
 thinking: high
 stages:
   - id: implement
@@ -43,8 +43,9 @@ stages:
     tools: [read, write, exec]
   - id: review
     name: 审查
-    agent: pi
-    thinking: high
+    agent: antigravity
+    # model: gemini-3.8-flash-low
+    # thinking: high  # 普通审查建议 high，高风险改动可用 max
     prompt: .knit/agents/review.md
     resume: true
     tools: [read, write, exec]

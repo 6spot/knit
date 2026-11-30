@@ -214,11 +214,6 @@ export function livePane(root: string, runId: string): number | null {
   return recordedProcess(join(root, RUNS_DIR, runId, PANE_FILE));
 }
 
-/** 后台和 Rex 窗格及其后代。 */
-export function workerProcesses(root: string, runId: string): WorkerProcess[] {
-  return processChains([liveWorker(root, runId), livePane(root, runId)])?.chain ?? [];
-}
-
 function processChains(roots: readonly (number | null)[], snapshot?: ReturnType<typeof processTable>) {
   const live = roots.filter((pid) => pid !== null);
   if (!live.length) return null;
