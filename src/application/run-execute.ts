@@ -13,7 +13,7 @@ import { PANE_FILE, registerPane, stopPaneProcesses } from "./run-control.js";
 import { finishRun } from "./run-finish.js";
 import { RUNS_DIR } from "./run-prepare.js";
 import { findTask } from "./task-store.js";
-import { taskWorktree } from "./worktree.js";
+import { taskCheckout } from "./worktree.js";
 
 export interface ExecuteRunInput<Pane> {
   readonly root: string;
@@ -51,7 +51,7 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
     root: input.root,
     model: input.model,
     thinking: input.thinking ?? null,
-    cwd: taskWorktree(input.root, stored.dir).path,
+    cwd: taskCheckout(input.root, stored.dir, stored.record?.worktreeEnabled).path,
     dir,
     capabilities: stage.tools,
     report: stage.report,

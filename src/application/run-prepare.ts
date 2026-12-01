@@ -10,7 +10,7 @@ import { RUNS_DIR, TASK_ID_PATTERN, type TaskRecord, type TaskRun } from "../con
 import { AGENT_SPECS, DEFAULT_AGENT, type AgentName, type ThinkingLevel, type ToolCapability } from "../contracts/workflow.js";
 import { completedBatches, dispatchLimit, nextStep, resumeDecision, type NextStep } from "../domain/progress.js";
 import { stageRules } from "../domain/report.js";
-import { currentStatus, parseTaskDocument, requirementDigest } from "../domain/task.js";
+import { currentStatus, parseTaskDocument, recordedPaths, requirementDigest } from "../domain/task.js";
 import { validateAgentTarget, workflowPrompts, type WorkflowDefinition, type WorkflowExecutor, type WorkflowStage } from "../domain/workflow.js";
 import { atomicWrite } from "../infrastructure/fs.js";
 import { fileURLToPath } from "node:url";
@@ -22,7 +22,7 @@ import { logSessionMode } from "./run-execute.js";
 import { withTaskRunLock } from "./run-control.js";
 import { findTask, saveTask, type LoadedTask } from "./task-store.js";
 import { takeSnapshot } from "./workspace.js";
-import { ensureWorktree, rollbackWorktree, taskWorktree, type TaskWorktree } from "./worktree.js";
+import { ensureWorktree, rollbackWorktree, taskCheckout, taskWorktree, type TaskWorktree } from "./worktree.js";
 
 /** 一次执行的目录是 `<RUNS_DIR>/<run-id>`。 */
 export { RUNS_DIR };
@@ -142,24 +142,25 @@ function prepareStage(input: PrepareRunInput, task: LoadedTask): PrepareRunResul
 
 function prepareExecutors(input: PrepareRunInput, task: LoadedTask, stage: WorkflowStage, targets: readonly ReturnType<typeof resolveExecutor>[]): PrepareRunResult {
   const { root, stored, document, record } = task;
-  const worktree = taskWorktree(root, stored.dir);
+  const worktreeEnabled = record.worktreeEnabled ?? (record.runs.length > 0 || input.config.worktree?.enabled !== false);
+  const worktree = taskCheckout(root, stored.dir, worktreeEnabled);
   const agents = [...new Set(targets.map((target) => target.agent))];
   const checkIsolation = () => agents.flatMap((agent) => input.checkAgent?.(agent, stage.tools, worktree) ?? []);
   const unavailable = checkIsolation();
   if (unavailable.length) return refuse(...unavailable);
-  const preparedWorktree = ensureWorktree(root, worktree);
-  if (preparedWorktree.problems.length > 0) return refuse(...preparedWorktree.problems);
+  const preparedWorktree = worktreeEnabled ? ensureWorktree(root, worktree) : null;
+  if (preparedWorktree?.problems.length) return refuse(...preparedWorktree.problems);
   const refusePrepared = (problems: readonly string[], force = false) =>
-    refuse(...problems, ...rollbackWorktree(root, worktree, preparedWorktree, force));
+    refuse(...problems, ...(preparedWorktree ? rollbackWorktree(root, worktree, preparedWorktree, force) : []));
 
   const batches = completedBatches(record);
   const previous = batches.at(-1) ?? [];
-  const metadata = gitSync(["rev-parse", "--absolute-git-dir"], worktree.path);
-  if (metadata.code !== 0) return refusePrepared([metadata.stderr]);
-  const marker = join(metadata.stdout.trimEnd(), "knit-setup.sha256");
-  const commands = input.config.worktree?.setup ?? [];
+  const metadata = worktreeEnabled ? gitSync(["rev-parse", "--absolute-git-dir"], worktree.path) : null;
+  if (metadata && metadata.code !== 0) return refusePrepared([metadata.stderr]);
+  const marker = metadata && join(metadata.stdout.trimEnd(), "knit-setup.sha256");
+  const commands = worktreeEnabled ? input.config.worktree?.setup ?? [] : [];
   const digest = sha256Text(JSON.stringify(commands));
-  const setup = existsSync(marker) && readFileSync(marker, "utf8") === digest ? [] : commands;
+  const setup = marker && existsSync(marker) && readFileSync(marker, "utf8") === digest ? [] : commands;
   const batchId = targets.length > 1 ? `b-${randomBytes(6).toString("hex")}` : undefined;
   const runs = targets.map(({ executor, agent, model, thinking }) => {
     const id = `r-${randomBytes(6).toString("hex")}`;
@@ -182,8 +183,8 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, stage: Workf
     });
     const issues = handoffs.flatMap((handoff) => handoff.problems);
     if (issues.length) return refusePrepared(issues);
-    if (!commands.length || setup.length) rmSync(marker, { force: true });
-    if (setup.length) {
+    if (marker && (!commands.length || setup.length)) rmSync(marker, { force: true });
+    if (marker && setup.length) {
       const result = spawnSync(process.execPath, [fileURLToPath(new URL("./worktree-setup.js", import.meta.url))], {
         cwd: worktree.path, encoding: "utf8", stdio: ["pipe", "pipe", "inherit"],
         input: JSON.stringify({ commands, timeoutSeconds: input.config.worktree?.setupTimeoutSeconds ?? null, parent: process.pid }),
@@ -193,7 +194,7 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, stage: Workf
       const unavailableAfterSetup = checkIsolation();
       if (unavailableAfterSetup.length) return refusePrepared(unavailableAfterSetup, true);
     }
-    const changes = Object.hasOwn(stage.report, "verdict") ? reviewChanges(worktree.path) : null;
+    const changes = Object.hasOwn(stage.report, "verdict") ? reviewChanges(worktree.path, worktreeEnabled ? undefined : recordedPaths(record)) : null;
     const snapshot = Buffer.from(`${JSON.stringify(takeSnapshot(worktree.path, workflowPrompts(input.workflow)))}\n`);
     runs.forEach((run, index) => {
       const dir = join(root, run.dir);
@@ -212,7 +213,7 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, stage: Workf
   const startedAt = new Date().toISOString();
   const conflicts = saveTask(root, stored,
     { ...document, frontmatter: { ...document.frontmatter, status: "active", stage: stage.id } },
-    { ...record, runs: [...record.runs, ...runs.map((run) => ({
+    { ...record, worktreeEnabled, runs: [...record.runs, ...runs.map((run) => ({
       id: run.id, stage: stage.id, agent: run.agent, executor: run.executor, batchId, startedAt,
       endedAt: null, verdict: null, failure: null, requirementDigest: requirementDigest(document), changedPaths: [], sessionFile: null, resumeId: null,
     }))] });
@@ -280,6 +281,7 @@ function dependencyProblems(root: string, id: string): string[] {
   const status = dependency.document.frontmatter.status;
   if (status === "cancelled") return [`依赖的任务还没有完成：${id}（${status}）`];
   if (status !== "delivered") return [`依赖的任务还没有交付：${id}（${status}）；交付并合并之后再派发`];
+  if (dependency.record?.worktreeEnabled === false) return [];
   const branch = taskWorktree(root, dependency.dir).branch;
   const reference = `refs/heads/${branch}`;
   if (gitSync(["show-ref", "--verify", "--quiet", reference], root).code !== 0) return [];

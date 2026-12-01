@@ -16,7 +16,7 @@ import { PANE_FILE, startingWorker } from "./run-control.js";
 import { readSessionFile, readSessionNotice } from "./run-execute.js";
 import { arbitrationNotice, limitNotice, RUNS_DIR } from "./run-prepare.js";
 import { readTask, shownTaskDirectory, taskCommit, type LoadedTask, type TaskRefusal } from "./task-store.js";
-import { taskWorktree } from "./worktree.js";
+import { taskCheckout, taskWorktree } from "./worktree.js";
 
 /** context、run status 和 run wait 展示同一份状态。 */
 export function buildTaskStatus(root: string, dir: string | null, workflow: WorkflowDefinition, document: TaskDocument, record: TaskRecord, batchId?: string) {
@@ -40,10 +40,10 @@ export function buildTaskStatus(root: string, dir: string | null, workflow: Work
       pane: registeredPid(pane, identities) !== null,
       worker: registeredPid(worker, identities) !== null };
   });
-  const worktree = dir === null ? null : taskWorktree(root, dir);
+  const worktree = dir === null ? null : taskCheckout(root, dir, record.worktreeEnabled);
   return {
     frontmatter: document.frontmatter, status, members,
-    worktree: worktree !== null && existsSync(join(worktree.path, ".git")) ? worktree : null,
+    worktree: worktree !== null && (record.worktreeEnabled === false || existsSync(join(worktree.path, ".git"))) ? worktree : null,
     stageName: workflow.stages.find((stage) => stage.id === members[0]?.run.stage)?.name ?? members[0]?.run.stage,
     next: active === undefined && (status === "ready" || status === "active") ? nextStep(workflow, document.frontmatter.verification, record) : null,
     workflow, record,
@@ -87,7 +87,7 @@ export function readSelectedContext(root: string, id?: string, cacheCommit = fal
 function cachedTaskCommit(task: LoadedTask): string | null {
   const file = join(task.root, ".knit/.runtime/task-commits", task.document.frontmatter.id);
   const refs = gitSync(["cat-file", "--batch-check"], task.root, undefined,
-    `HEAD\nrefs/heads/${taskWorktree(task.root, task.stored.dir).branch}\n`);
+    task.record.worktreeEnabled === false ? "HEAD\n" : `HEAD\nrefs/heads/${taskWorktree(task.root, task.stored.dir).branch}\n`);
   const version = JSON.stringify([
     shownTaskDirectory(task), task.stored.versions.task, task.stored.versions.record,
     refs.code === 0 ? refs.stdout : null,
@@ -171,7 +171,7 @@ export function statusLines(task: SessionTaskStatus, dispatchMode?: DispatchMode
   return [
     `任务: ${task.frontmatter.title}（${task.frontmatter.id}）`,
     `状态: ${task.status === "active" ? `active(${task.frontmatter.stage})` : task.status}${task.status !== task.frontmatter.status ? "（确认后改过需求）" : ""}`,
-    ...(task.worktree === null ? [] : [`Worktree: ${task.worktree.path}（${task.worktree.branch}）`]),
+    ...(task.worktree === null ? [] : [`${task.record.worktreeEnabled === false ? "项目当前检出" : "Worktree"}: ${task.worktree.path}（${task.worktree.branch}）`]),
     ...(task.members.length ? task.members.flatMap((member) => [
       ...(member.run.batchId ? [`执行器: ${member.run.executor ?? member.run.id}`] : []),
       ...(member.run.batchId && member.report !== null ? [`报告: ${member.report}`] : []),

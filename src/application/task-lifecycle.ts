@@ -113,7 +113,7 @@ export function cancelTask(root: string, id: string, options: { readonly reason:
 }
 
 function archiveCancelledTask(root: string, id: string, options: { readonly reason: string }): TaskRefusal |
-  { kind: "cancelled"; title: string; archiveDir: string; cleanup: WorktreeCleanup; parent: TaskSummary | null } {
+  { kind: "cancelled"; title: string; archiveDir: string; cleanup: WorktreeCleanup | null; parent: TaskSummary | null } {
   const loaded = readTask(root, id);
   if (loaded.kind === "refused") return loaded;
   const { stored, document, record } = loaded.task;
@@ -138,6 +138,7 @@ function archiveCancelledTask(root: string, id: string, options: { readonly reas
     const rollback = saveTask(root, { ...stored, versions }, document, record);
     return { kind: "refused", problems: [`取消归档失败：${error instanceof Error ? error.message : String(error)}`, ...rollback] };
   }
-  return { kind: "cancelled", title: document.frontmatter.title, archiveDir, cleanup: cleanCancelledWorktree(root, taskWorktree(root, stored.dir)),
+  return { kind: "cancelled", title: document.frontmatter.title, archiveDir,
+    cleanup: record.runs.length && record.worktreeEnabled !== false ? cleanCancelledWorktree(root, taskWorktree(root, stored.dir)) : null,
     parent: parentWithoutActiveChildren(root, document.frontmatter.parent) };
 }

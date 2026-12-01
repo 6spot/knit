@@ -78,6 +78,7 @@ function deliveredLines(root: string, id: string, result: Extract<DeliveryResult
     `已交付 ${taskLabel(result.title, id)}`,
     `归档: ${worktree === null ? result.archiveDir : join(result.archiveRoot, result.archiveDir)}`,
     `提交: ${commit === null ? "这个项目不在 Git 仓库里，没有提交" : commit.kind === "nothing" ? "没有要提交的文件" : commit.summary}`,
+    ...(result.projectBranch ? [`交付分支: ${result.projectBranch}`] : []),
     ...(worktree === null ? [] : [
       `Worktree: ${worktree.path}（${worktree.branch}）`,
       ...(commit?.kind === "committed" && integration === null ? [
@@ -104,6 +105,7 @@ function previewLines(id: string, result: Extract<DeliveryResult, { kind: "previ
   return [
     `任务: ${taskLabel(result.title, id)}`,
     `归档: ${result.taskDir} → ${preview.worktree === null ? preview.archiveDir : join(preview.archiveRoot, preview.archiveDir)}`,
+    ...(result.projectBranch ? [`交付分支: ${result.projectBranch}`] : []),
     ...(preview.worktree === null ? [] : [
       `Worktree: ${preview.worktree.path}（${preview.worktree.branch}）`,
       ...(mergeBranch === null

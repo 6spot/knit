@@ -10,7 +10,7 @@ import { runPaneSession, SESSION_FILE_LOCATOR } from "../../application/run-exec
 import { executorEnv, signalProcessGroup, withFileLock } from "../../infrastructure/process.js";
 import { atomicWrite } from "../../infrastructure/fs.js";
 import { AgyBroker } from "./broker.js";
-import { agyExecutable, COMMAND_TEMP_PREFIX, commandScope, handoffReadPaths, HOOKS, permits, SANDBOX, sandboxProfile, stopCommandProcesses } from "./isolation.js";
+import { AGY_SETTINGS, agyExecutable, COMMAND_TEMP_PREFIX, commandScope, handoffReadPaths, HOOKS, permits, SANDBOX, sandboxProfile, stopCommandProcesses } from "./isolation.js";
 import { type AgyObject, errorText, object, permissionError, resultOf, SUBMIT, transcriptTurn, TURN_INSTRUCTIONS } from "./protocol.js";
 
 const HOOK_TARGET = "agy-hooks.json";
@@ -221,7 +221,7 @@ class AgySession implements AgentSession {
     const nativePermissions = existsSync(nativeSettings) ? object(object(readFileSync(nativeSettings, "utf8"))?.permissions) : null;
     const handoff = permits(this.input.capabilities, "read") ? handoffReadPaths(this.input.root) : [];
     const exec = permits(this.input.capabilities, "exec");
-    writeFileSync(join(this.input.dir, "agy-settings.json"), JSON.stringify({
+    writeFileSync(join(this.temp!, AGY_SETTINGS), JSON.stringify({
       trustedWorkspaces: [this.input.cwd], enableTerminalSandbox: false, allowNonWorkspaceAccess: false,
       toolPermission: "request-review", disableSlashCommands: true, agentMode: "", statusLine: { enabled: false }, title: { enabled: false },
       permissions: {
@@ -255,7 +255,7 @@ class AgySession implements AgentSession {
       cli: { home: homedir(), temporary: this.temp!, external: permits(this.input.capabilities, "external") },
       network: true, write: permits(this.input.capabilities, "write") });
     const env = this.pane ? process.env : Object.fromEntries(Object.entries(executorEnv()).filter(([key]) => !key.startsWith("PI_")));
-    const child = spawn(SANDBOX, ["-p", profile, this.executable!, "--settings", join(this.input.dir, "agy-settings.json"),
+    const child = spawn(SANDBOX, ["-p", profile, this.executable!, "--settings", join(this.temp!, AGY_SETTINGS),
       ...(this.input.resume ? ["--conversation", this.input.resume.resumeId] : []),
       ...(this.input.model === null ? [] : [`--model=${this.input.model}`]),
       ...(this.input.thinking === null ? [] : [`--effort=${this.input.thinking}`]),

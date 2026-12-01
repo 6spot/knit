@@ -13,7 +13,7 @@ import { RUNS_DIR } from "./run-prepare.js";
 import { logWorkerError, readSessionFile } from "./run-execute.js";
 import { findTask, saveTask } from "./task-store.js";
 import { changesBetween, fingerprint, protectedChanges, takeSnapshot, type WorkspaceSnapshot } from "./workspace.js";
-import { taskWorktree } from "./worktree.js";
+import { taskCheckout } from "./worktree.js";
 
 export interface FinishRunInput {
   readonly agents: AgentRegistry;
@@ -41,7 +41,7 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
   if (stored == null || stored.document === null || stored.record === null || run === undefined) {
     return [`执行 ${runId} 不在任务 ${taskId} 的记录里，或者已经结束`];
   }
-  const cwd = taskWorktree(root, stored.dir).path;
+  const cwd = taskCheckout(root, stored.dir, stored.record?.worktreeEnabled).path;
   const dir = join(root, RUNS_DIR, runId);
   const cleanupFailure = previousCleanupFailure === undefined
     ? cleanRun(input.agents[run.agent], cwd, dir)

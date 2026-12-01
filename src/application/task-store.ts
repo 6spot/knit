@@ -219,7 +219,7 @@ export function taskCommit(task: LoadedTask): string | null {
     }
     return null;
   };
-  return log("HEAD") ?? log(`refs/heads/${taskWorktree(task.root, task.stored.dir).branch}`);
+  return log("HEAD") ?? (task.record.worktreeEnabled === false ? null : log(`refs/heads/${taskWorktree(task.root, task.stored.dir).branch}`));
 }
 
 export interface TaskRefusal {

@@ -450,7 +450,7 @@ test("upgrade 从子目录升级已安装的四种宿主，保留项目定制，
   Object.entries(custom).forEach(([path, text]) => assert.equal(content(path), text));
   assert.deepEqual(loadConfig(dir), { problems: [], config: {
     handoff: { fileBytes: 321, totalBytes: 65536 }, run: { mode: "background" }, runtime: { retainDays: 14 },
-    worktree: { autoMerge: true, setup: ["  npm ci  "], setupTimeoutSeconds: null },
+    worktree: { enabled: true, autoMerge: true, setup: ["  npm ci  "], setupTimeoutSeconds: null },
   } });
   assert.equal(content(".knit/.gitignore"), `${changed[".knit/.gitignore"]}\r\n.runtime/\r\n`);
   assert.deepEqual(JSON.parse(content(".workbuddy/settings.json")), { ...settings, hooks: {
@@ -572,7 +572,7 @@ test("配置模板显式写出运行时各项缺省值", (t) => {
   writeFileSync(join(dir, ".knit/config.json"), template("config.json"));
   assert.deepEqual(loadConfig(dir), { problems: [], config: {
     handoff: { fileBytes: 16384, totalBytes: 65536 }, run: { mode: "auto" }, runtime: { retainDays: 14 },
-    worktree: { setup: [], setupTimeoutSeconds: null, autoMerge: false },
+    worktree: { enabled: true, setup: [], setupTimeoutSeconds: null, autoMerge: false },
   } });
 });
 

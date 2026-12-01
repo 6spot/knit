@@ -30,14 +30,25 @@ export function taskWorktree(root: string, taskDir: string): TaskWorktree {
   };
 }
 
+export function projectCheckout(root: string): TaskWorktree {
+  return { path: root, branch: gitSync(["branch", "--show-current"], root).stdout.trim() || "HEAD" };
+}
+
+export function taskCheckout(root: string, taskDir: string, worktreeEnabled = true): TaskWorktree {
+  return worktreeEnabled ? taskWorktree(root, taskDir) : projectCheckout(root);
+}
+
 export interface PreparedWorktree {
   readonly problems: readonly string[];
   readonly created: boolean;
   readonly branchCreated: boolean;
 }
 
-/** 核对已有 Worktree 当前是否检出任务分支；切偏或 detached HEAD 时返回恢复提示。 */
+/** 核对已有 Worktree 当前是否检出任务分支；目录缺失、切偏或 detached HEAD 时返回恢复提示。 */
 export function worktreeBranchProblem(worktree: TaskWorktree, action: "派发" | "交付"): string | null {
+  if (!existsSync(join(worktree.path, ".git"))) {
+    return `任务的 Worktree 目录不存在：${worktree.path}；若分支 ${worktree.branch} 仍在，可在主检出恢复后再${action}：git worktree prune && git worktree add ${shellQuote(worktree.path)} ${shellQuote(worktree.branch)}`;
+  }
   const ref = gitSync(["symbolic-ref", "--quiet", "HEAD"], worktree.path);
   return ref.code === 0 && ref.stdout.trimEnd() === `refs/heads/${worktree.branch}`
     ? null

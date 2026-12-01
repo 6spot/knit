@@ -359,6 +359,18 @@ test("Worktree 切偏分支或处于 detached HEAD 时拒绝预览与交付，�
   assert.equal(existsSync(join(root, archive, "task.md")), true);
 });
 
+test("独立 Worktree 目录缺失时拒绝预览与交付，给出恢复 Worktree 的命令", async (t) => {
+  const { root, task, worktree, deliver } = await completed(t, false);
+  rmSync(worktree.path, { recursive: true, force: true });
+  for (const options of [{ preview: true }, {}]) {
+    const refused = deliver(options);
+    assert.equal(refused.kind, "refused");
+    assert.match(refused.problems.join("\n"), /Worktree 目录不存在/);
+    assert.ok(refused.problems.join("\n").includes(`git worktree prune && git worktree add '${worktree.path}' '${worktree.branch}'`));
+  }
+  assert.equal(existsSync(join(root, task.dir, "task.md")), true);
+});
+
 test("回滚时主检出原位置被占用，报告两个路径并保留两侧文件", async (t) => {
   const { root, task, worktree, archive, deliver } = await completed(t, true);
   const old = taskFiles(worktree.path, task);

@@ -30,11 +30,11 @@ test("升级按现行 schema 逐个修复字段，保留合法的空值、零值
   };
   const merged = mergeConfig(old, defaults);
   assert.deepEqual(merged.value, {
-    ...defaults, runtime: { retainDays: 0 }, worktree: { setup: [], setupTimeoutSeconds: null, autoMerge: true },
+    ...defaults, runtime: { retainDays: 0 }, worktree: { enabled: true, setup: [], setupTimeoutSeconds: null, autoMerge: true },
   });
-  assert.deepEqual(merged.details.sort(), ["替换 handoff（使用模板缺省）", "清理 runtime.days",
+  assert.deepEqual(merged.details.sort(), ["新增 worktree.enabled", "替换 handoff（使用模板缺省）", "清理 runtime.days",
     "替换 run.mode（使用模板缺省）", "替换 worktree.setup（使用模板缺省）"].sort());
-  const valid = { ...defaults, runtime: { retainDays: null }, worktree: { setup: ["npm ci", "  npm run prepare  "], autoMerge: false } };
+  const valid = { ...defaults, runtime: { retainDays: null }, worktree: { enabled: false, setup: ["npm ci", "  npm run prepare  "], autoMerge: false } };
   assert.deepEqual(mergeConfig(valid, defaults), {
     value: { ...valid, worktree: { ...valid.worktree, setupTimeoutSeconds: null } }, details: ["新增 worktree.setupTimeoutSeconds"],
   });
@@ -106,6 +106,20 @@ test("Worktree 准备命令保留内容和顺序，空数组合法", (t) => {
     const loaded = loadConfig(projectWithConfig(t, JSON.stringify({ worktree })));
     assert.equal(loaded.config, null);
     assert.match(loaded.problems.join("\n"), /^\.knit\/config\.json：.*worktree/);
+  });
+});
+
+test("worktree.enabled 接受布尔值，非布尔值指出出错字段", (t) => {
+  [false, true].forEach((enabled) => {
+    assert.deepEqual(loadConfig(projectWithConfig(t, JSON.stringify({ worktree: { enabled } }))), {
+      config: { handoff: { fileBytes: 16384, totalBytes: 65536 }, worktree: { enabled } },
+      problems: [],
+    });
+  });
+  [null, 0, "false", [], {}].forEach((enabled) => {
+    const loaded = loadConfig(projectWithConfig(t, JSON.stringify({ worktree: { enabled } })));
+    assert.equal(loaded.config, null);
+    assert.match(loaded.problems.join("\n"), /^\.knit\/config\.json：.*worktree\/enabled/);
   });
 });
 

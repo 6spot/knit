@@ -141,7 +141,7 @@ export function prepareHandoff(input: HandoffInput, sources: ReturnType<typeof l
     .reduce((sum, text) => sum + Buffer.byteLength(text), 0);
   const standardBlocks = includedStandards.map(renderStandard);
   const systemPrompt = [...roleText, ...standardBlocks].join("\n\n");
-  const location = `你在任务的 Worktree 里工作：${input.worktree}。仓库资料的相对路径以这里为准。\n任务目录和以前的报告在主检出（${resolve(input.root)}），只读，不要改。任务目录：${resolve(input.root, input.task.dir)}；${canRead ? "这些资料和报告按给出的绝对路径读取。" : "本环节无 read 权限，使用下方附上的资料和报告。"}`;
+  const location = `你在${input.worktree === input.root ? "项目当前检出里" : "任务的 Worktree 里"}工作：${input.worktree}。仓库资料的相对路径以这里为准。\n任务目录和以前的报告在主检出（${resolve(input.root)}），只读，不要改。任务目录：${resolve(input.root, input.task.dir)}；${canRead ? "这些资料和报告按给出的绝对路径读取。" : "本环节无 read 权限，使用下方附上的资料和报告。"}`;
   return {
     standardsDigest: sha256Text(standardBlocks.join("\n\n")), systemPrompt, problems: [...problems, ...sources.problems],
     message(changes: ReturnType<typeof reviewChanges>, rules: string) {
@@ -196,17 +196,19 @@ function attachmentNotice(bytes: number, used: number, limits: HandoffLimits, ca
 const MAX_DIFF_BYTES = 8192;
 
 /** 准备命令完成后，在同批审查者共用的 Worktree 读取一次。 */
-export function reviewChanges(worktree: string) {
-  const gitArgs = ["-c", "core.quotePath=false"];
+export function reviewChanges(worktree: string, paths?: readonly string[]) {
+  if (paths?.length === 0) return null;
+  const pathspec = ["--", ...(paths ?? [])];
+  const gitArgs = ["--literal-pathspecs", "-c", "core.quotePath=false"];
   const diffArgs = [...gitArgs, "diff", "--no-color", "--no-ext-diff", "--no-textconv"];
-  const stat = gitSync([...diffArgs, "--stat", "HEAD", "--"], worktree);
-  const untracked = gitSync([...gitArgs, "ls-files", "--others", "--exclude-standard"], worktree);
+  const stat = gitSync([...diffArgs, "--stat", "HEAD", ...pathspec], worktree);
+  const untracked = gitSync([...gitArgs, "ls-files", "--others", "--exclude-standard", ...pathspec], worktree);
   if (stat.code !== 0 || untracked.code !== 0) throw new Error(`无法读取 Worktree 改动摘要：${stat.stderr}${untracked.stderr}`);
   if (!stat.stdout && !untracked.stdout) return null;
   const names = untracked.stdout.split("\n").filter(Boolean);
   const listing = [...names.slice(0, 200), ...(names.length > 200 ? [`等共 ${names.length} 个文件`] : [])];
   const summary = [stat.stdout.trimEnd(), listing.length && `未跟踪文件：\n${listing.join("\n")}`].filter(Boolean).join("\n\n");
-  const diff = stat.stdout ? gitSync([...diffArgs, "--unified=1", "HEAD", "--"], worktree, MAX_DIFF_BYTES) : null;
+  const diff = stat.stdout ? gitSync([...diffArgs, "--unified=1", "HEAD", ...pathspec], worktree, MAX_DIFF_BYTES) : null;
   return { summary, patch: diff === null ? "" : diff.code === 0 ? diff.stdout : null };
 }
 

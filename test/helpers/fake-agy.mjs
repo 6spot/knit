@@ -91,6 +91,12 @@ function tools() {
       return { decision: result.decision, stdout: command.stdout, stderr: command.stderr, code: command.status };
     }
     try {
+      if (spec.name === "find_by_name" || spec.name === "grep_search") {
+        const search = spec.name === "find_by_name"
+          ? spawnSync("/usr/bin/find", ["-L", spec.args.SearchDirectory, "-type", "f", "-name", spec.args.Pattern], { encoding: "utf8" })
+          : spawnSync("/usr/bin/grep", ["-RFl", "--", spec.args.Query, spec.args.SearchPath], { encoding: "utf8" });
+        return { decision: result.decision, files: search.stdout.trim().split("\n").filter(Boolean) };
+      }
       if (spec.name === "edit_file") {
         const { Path, Target, Replacement } = spec.args;
         writeFileSync(Path, readFileSync(Path, "utf8").replace(Target, Replacement));

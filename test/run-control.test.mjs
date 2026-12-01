@@ -108,6 +108,54 @@ const startedRunId = (stdout) => stdout.match(/（(r-[0-9a-f]{12})）/)[1];
   });
 });
 
+test("项目当前检出经实现、审查和授权交付，保留用户分支和无关的暂存及工作文件", async (t) => {
+  const root = runProject(t);
+  git(root, "switch", "-c", "user/feature");
+  const task = readyTask(root);
+  const config = (enabled) => writeFileSync(join(root, ".knit/config.json"), JSON.stringify({
+    run: { mode: "background" }, worktree: { enabled, setup: ["touch setup-ran"], autoMerge: true },
+  }));
+  config(false);
+  writeFileSync(join(root, "user.txt"), "staged");
+  git(root, "add", "user.txt");
+  writeFileSync(join(root, "user.txt"), "working");
+  const branches = git(root, "branch", "--list");
+  const pi = fakePi(t, root);
+  pi.script({ commands: [[process.execPath, "-e", "require('node:fs').copyFileSync('user.txt','result.txt')"]] });
+  const start = async () => {
+    const started = await pi.knit("run", "start", task.id);
+    assert.equal(started.code, 0, started.stderr);
+    assert.match(started.stdout, /项目当前检出: .*（user\/feature）/);
+    const run = await finished(root, task, startedRunId(started.stdout));
+    assert.equal(run.failure, null);
+    return run;
+  };
+  assert.deepEqual((await start()).changedPaths, ["result.txt"]);
+  assert.equal(readFileSync(join(root, "result.txt"), "utf8"), "working");
+  config(true);
+  pi.script({ texts: ['审查通过。\n\n```json\n{"verdict":"pass"}\n```'] });
+  const review = await start();
+  assert.equal(review.verdict, "pass");
+  const message = readFileSync(join(root, RUNS_DIR, review.id, "message.md"), "utf8");
+  assert.match(message, /<worktree-changes[\s\S]*result\.txt/);
+  assert.doesNotMatch(message, /user\.txt/);
+  const closed = await pi.knit("task", "close", task.id, "--result", "已实现并审查");
+  assert.equal(closed.code, 0, closed.stderr);
+  for (const args of [["--preview"], ["--authorization", "user:delivery", "--message", "提交测试结果"]]) {
+    const delivered = await pi.knit("deliver", task.id, ...args);
+    assert.equal(delivered.code, 0, delivered.stderr);
+    assert.match(delivered.stdout, /交付分支: user\/feature/);
+  }
+  assert.equal(git(root, "branch", "--show-current"), "user/feature");
+  assert.equal(git(root, "branch", "--list"), branches);
+  assert.equal(git(root, "worktree", "list", "--porcelain").match(/^worktree /gm).length, 1);
+  assert.equal(existsSync(join(root, "setup-ran")), false);
+  assert.equal(git(root, "show", "HEAD:result.txt"), "working");
+  assert.equal(git(root, "show", ":user.txt"), "staged");
+  assert.equal(readFileSync(join(root, "user.txt"), "utf8"), "working");
+  assert.equal(git(root, "ls-tree", "HEAD", "--", "user.txt", ".knit/config.json"), "");
+});
+
 test("不能派发时不启动进程", async (t) => {
   const dir = runProject(t);
   const pi = fakePi(t, dir);

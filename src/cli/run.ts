@@ -63,7 +63,7 @@ export function registerRunCommands(program: Command): void {
       const label = taskLabel(prepared.title, id);
       prepared.runs.forEach((started) => process.stdout.write(
         `已派发 ${label}：${started.stage.name}（${started.id}）${started.executor ? ` ${started.executor}` : ""}\n` +
-        `Worktree: ${started.worktree.path}（${started.worktree.branch}）\n` +
+        `${started.worktree.path === root ? "项目当前检出" : "Worktree"}: ${started.worktree.path}（${started.worktree.branch}）\n` +
         (started.setupCommands === undefined ? "" : `已运行准备命令：${started.setupCommands} 条\n`) +
         (readResume(join(root, started.dir)) ? `会话记录位置见 knit run status ${id}\n` : `会话记录：${started.dir}/session/\n`),
       ));

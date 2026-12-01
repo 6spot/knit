@@ -149,7 +149,7 @@ function agyFixture(t, projectLifetime, { tools = "[read, write, exec]", agent =
       config: loadConfig(root).config, model: null });
     assert.deepEqual(prepared.problems, []);
     const worker = prepared.run;
-    childEnv.KNIT_FAKE_AGY = JSON.stringify(script);
+    childEnv.KNIT_FAKE_AGY = JSON.stringify(typeof script === "function" ? script(worker) : script);
     await run("run", "worker", worker.id, "--task", task.id,
       ...(worker.model === null ? [] : ["--model", worker.model]), ...(worker.thinking === null ? [] : ["--thinking", worker.thinking]));
     const settled = lastRun(root, task);
@@ -687,6 +687,38 @@ async function independentRuns(suite) {
       readFileSync(path.startsWith("/") ? path : join(cwd, path), "utf8")), ["edited", "original", "plan", "previous"]);
   });
 
+  check("项目当前检出从根目录搜索文件名和内容，递归搜索及链接均读不到本次运行记录", isolated, async (t) => {
+    const f = fixture(t);
+    writeFileSync(join(f.root, ".knit/config.json"), JSON.stringify({ worktree: { enabled: false } }));
+    const file = "checkout-search.txt";
+    const query = "checkout-search-needle";
+    writeFileSync(join(f.root, file), query);
+    const run = await f.complete((worker) => {
+      const dir = join(f.root, worker.dir);
+      writeFileSync(join(dir, file), query);
+      symlinkSync(dir, join(f.root, "run-link"));
+      return { configReads: [join(dir, file), join(f.root, "run-link", file)], tools: [
+        { name: "find_by_name", args: { SearchDirectory: ".", Pattern: file } },
+        { name: "grep_search", args: { SearchPath: ".", Query: query } },
+        { name: "find_by_name", args: { SearchDirectory: dir, Pattern: file } },
+        { name: "grep_search", args: { SearchPath: ".knit", Query: query } },
+        { name: "read_file", args: { Path: join(dir, file) } },
+        { name: "view_file", args: { AbsolutePath: join(f.root, "run-link", file) } },
+        { name: "write_to_file", args: { TargetFile: ".knit/config.json" } },
+        { name: "run_command", args: { CommandLine: `cat run-link/${file}` } },
+      ] };
+    });
+    assert.equal(run.failure, null);
+    const rows = readRows(f.transcripts()[0]);
+    assert.equal(rows[0].cwd, realpathSync.native(f.root));
+    assert.deepEqual(rows[0].configReads, ["EPERM", "EPERM"]);
+    const checks = rows.find((row) => row.type === "TOOL_CHECKS").checks;
+    assert.deepEqual(checks.map((check) => check.decision), ["allow", "allow", "deny", "deny", "deny", "deny", "deny", "auto_approve"]);
+    assert.equal(checks.at(-1).code, 1);
+    assert.match(checks.at(-1).stderr, /Operation not permitted/);
+    assert.deepEqual(checks.slice(0, 2).map((check) => check.files), [[`./${file}`], [`./${file}`]]);
+  });
+
   for (const mode of ["stream", "pane", "missing", "incompatible", "wrong-id"]) {
     check(`Antigravity 沙箱内返工会话 ${mode}`, isolated, async (t) => {
       const pane = mode === "pane" || mode === "incompatible";
@@ -816,7 +848,8 @@ async function independentRuns(suite) {
         const locator = join(runDir(f.root, run), "session-file.txt");
         await until(() => existsSync(locator));
         const transcript = readRows(readFileSync(locator, "utf8").trim());
-        assert.ok(transcript[0].args.includes(realpathSync.native(join(runDir(f.root, run), "agy-settings.json"))));
+        const temporary = readFileSync(join(runDir(f.root, run), "agy-temp-path"), "utf8").trim();
+        assert.ok(transcript[0].args.includes(join(temporary, "agy-settings.json")));
       }
       const shared = readFileSync(hook, "utf8");
       assert.ok(!shared.includes("tool.sock"));

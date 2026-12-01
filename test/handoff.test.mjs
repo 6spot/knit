@@ -33,7 +33,7 @@ function taskWith(dir, references, result = null) {
 }
 
 const IMPLEMENT = { id: "implement", prompt: ".knit/agents/implement.md", tools: ["read"] };
-const location = (dir, task) => `你在任务的 Worktree 里工作：${dir}。仓库资料的相对路径以这里为准。\n任务目录和以前的报告在主检出（${dir}），只读，不要改。任务目录：${join(dir, task.dir)}；这些资料和报告按给出的绝对路径读取。`;
+const location = (dir, task) => `你在项目当前检出里工作：${dir}。仓库资料的相对路径以这里为准。\n任务目录和以前的报告在主检出（${dir}），只读，不要改。任务目录：${join(dir, task.dir)}；这些资料和报告按给出的绝对路径读取。`;
 
 test("系统提示里是角色文件和规范", (t) => {
   const dir = project(t);
@@ -271,7 +271,7 @@ test("合计超过上限时后面的只给路径", (t) => {
   assert.equal(
     handoff.firstMessage,
     [
-      `你在任务的 Worktree 里工作：${dir}。仓库资料的相对路径以这里为准。\n任务目录和以前的报告在主检出（${dir}），只读，不要改。任务目录：${join(dir, task.dir)}；这些资料和报告按给出的绝对路径读取。`,
+      `你在项目当前检出里工作：${dir}。仓库资料的相对路径以这里为准。\n任务目录和以前的报告在主检出（${dir}），只读，不要改。任务目录：${join(dir, task.dir)}；这些资料和报告按给出的绝对路径读取。`,
       `<task path="${join(dir, task.dir, "task.md")}">\n${taskContent}\n</task>`,
       `<material path="docs/one.md">\n${"1".repeat(100)}\n</material>`,
       '<material path="src/pi">\n这是一个目录，没有附上内容。\n</material>',

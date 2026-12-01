@@ -20,7 +20,7 @@ const ConfigFileSchema = obj({
   handoff: opt(obj({ fileBytes: opt(int({ minimum: 1 })), totalBytes: opt(int({ minimum: 1 })) })),
   run: opt(obj({ mode: opt(RunModeSchema) })),
   runtime: opt(obj({ retainDays: opt(nullable(int({ minimum: 0 }))) })),
-  worktree: opt(obj({ setup: opt(arr(str({ pattern: "\\S" }))), setupTimeoutSeconds: opt(nullable(int({ minimum: 1 }))), autoMerge: opt(bool()) })),
+  worktree: opt(obj({ enabled: opt(bool()), setup: opt(arr(str({ pattern: "\\S" }))), setupTimeoutSeconds: opt(nullable(int({ minimum: 1 }))), autoMerge: opt(bool()) })),
 });
 
 /** 按内容的 UTF-8 字节数算，不算块外面的标记行。 */
@@ -37,7 +37,7 @@ export interface ProjectConfig {
   readonly handoff: HandoffLimits;
   readonly run?: { readonly mode?: Static<typeof RunModeSchema> };
   readonly runtime?: { readonly retainDays?: number | null };
-  readonly worktree?: { readonly setup?: readonly string[]; readonly setupTimeoutSeconds?: number | null; readonly autoMerge?: boolean };
+  readonly worktree?: { readonly enabled?: boolean; readonly setup?: readonly string[]; readonly setupTimeoutSeconds?: number | null; readonly autoMerge?: boolean };
 }
 
 export interface ConfigLoadResult {

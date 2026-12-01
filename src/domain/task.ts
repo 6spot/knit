@@ -137,9 +137,15 @@ export function parseTaskRecord(json: string | null): TaskRecordParse {
   return { record: value, problems: [] };
 }
 
+/** 任务记录的改动路径：主会话登记的和各次执行的合在一起。 */
+export function recordedPaths(record: TaskRecord): string[] {
+  return [...new Set([...record.changedPaths, ...record.runs.flatMap((run) => run.changedPaths)])].sort();
+}
+
 export function renderTaskRecord(record: TaskRecord): string {
   const ordered = {
     confirmedDigest: record.confirmedDigest,
+    worktreeEnabled: record.worktreeEnabled,
     changedPaths: record.changedPaths,
     runs: record.runs.map((run) => ({
       id: run.id,

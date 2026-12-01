@@ -75,6 +75,22 @@ test("取消真实派发且已结束的任务：强制丢弃各类改动，只�
   assert.ok(git(root, "worktree", "list", "--porcelain").includes(other.worktree.path));
 });
 
+test("当前检出任务取消时保留与任务同名的用户分支及未提交改动", (t) => {
+  const root = runProject(t);
+  writeFileSync(join(root, ".knit/config.json"), '{"worktree":{"enabled":false}}');
+  const { task, worktree } = dispatch(root);
+  git(root, "switch", "-c", worktree.branch);
+  writeFileSync(join(root, ".knit/config.json"), '{"worktree":{"enabled":true}}');
+  writeFileSync(join(root, "user.txt"), "user changes");
+  const before = gitState(root);
+  const result = cancelTask(root, task.id, { reason: "不做了" });
+  assert.equal(result.kind, "cancelled");
+  assert.equal(result.cleanup, null);
+  assertArchived(root, task);
+  assert.deepEqual(gitState(root), before);
+  assert.equal(readFileSync(join(root, "user.txt"), "utf8"), "user changes");
+});
+
 test("没有派发过的任务：取消输出逐字不变，Worktree 和分支列表不变", (t) => {
   const root = runProject(t);
   dispatch(root);

@@ -4,10 +4,9 @@
  */
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
-import type { TaskRecord } from "../contracts/task.js";
 import { lastPassedReview } from "../domain/progress.js";
 import { sha256Text } from "../contracts/primitives.js";
-import { currentStatus, renderTaskDocument, renderTaskRecord, type TaskDocument } from "../domain/task.js";
+import { currentStatus, recordedPaths, renderTaskDocument, renderTaskRecord, type TaskDocument } from "../domain/task.js";
 import { moveDirectory, removeCopy } from "../infrastructure/fs.js";
 import { gitSync } from "../infrastructure/process.js";
 import { loadConfig } from "./project-config.js";
@@ -16,7 +15,7 @@ import { RUNS_DIR } from "./run-prepare.js";
 import { withTaskWriteLock } from "./run-control.js";
 import { archiveDirOf, parentWithoutActiveChildren, readTask, saveTask, scanTasks, type StoredTask, type TaskRefusal, type TaskSummary } from "./task-store.js";
 import { matchingFingerprints, RUNTIME_PREFIX, type WorkspaceSnapshot } from "./workspace.js";
-import { mergeAndCleanWorktree, taskWorktree, worktreeBranchProblem, type TaskWorktree, type WorktreeIntegration } from "./worktree.js";
+import { mergeAndCleanWorktree, projectCheckout, taskWorktree, worktreeBranchProblem, type TaskWorktree, type WorktreeIntegration } from "./worktree.js";
 
 export interface DeliveryPreview {
   /** 归档之后的任务目录。 */
@@ -54,9 +53,9 @@ export interface DeliveryOptions {
 
 export type DeliveryResult = TaskRefusal
   | { kind: "preview"; preview: DeliveryPreview; title: string; taskDir: string; result: string | null;
-      message: string | undefined; mergeBranch: string | null }
+      projectBranch: string | null; message: string | undefined; mergeBranch: string | null }
   | { kind: "rolledBack"; reason: "move" | "commit"; error: string; taskDir: string; rollbackProblems: string[] }
-  | { kind: "delivered"; title: string; archiveDir: string; archiveRoot: string; worktree: TaskWorktree | null;
+  | { kind: "delivered"; title: string; archiveDir: string; archiveRoot: string; worktree: TaskWorktree | null; projectBranch: string | null;
       commit: Exclude<DeliveryCommit, { kind: "refused" }> | null; integration: WorktreeIntegration | null;
       cleanup: ReturnType<typeof cleanArchivedRuns>; parent: TaskSummary | null };
 
@@ -80,7 +79,8 @@ function performDelivery(root: string, id: string, options: DeliveryOptions): De
   const status = currentStatus(document, record);
   if (status === "delivered" || status === "cancelled") return { kind: "refused", problems: [`任务 ${id} 已经结束（${status}），不能交付`] };
   if (status !== "done") return { kind: "refused", problems: [`任务 ${id} 还没有完成（${status}）；完成之后再交付：knit task close ${id}`] };
-  const checkout = deliveryCheckout(root, stored.dir);
+  const checkout = deliveryCheckout(root, stored);
+  const projectBranch = checkout.git && record.worktreeEnabled === false ? projectCheckout(root).branch : null;
   const { git, worktree } = checkout;
   const branchProblem = worktree === null ? null : worktreeBranchProblem(worktree, "交付");
   if (branchProblem !== null) return { kind: "refused", problems: [branchProblem] };
@@ -104,7 +104,7 @@ function performDelivery(root: string, id: string, options: DeliveryOptions): De
   if (message === "") return { kind: "refused", problems: [`提交文案是空的：${file ?? "--message"}`] };
   if (options.preview) {
     const preview = previewDelivery(root, stored, mergeBranch !== null, checkout);
-    return { kind: "preview", preview, title: document.frontmatter.title, taskDir: stored.dir, result: document.result, message, mergeBranch };
+    return { kind: "preview", preview, title: document.frontmatter.title, taskDir: stored.dir, result: document.result, message, mergeBranch, projectBranch };
   }
 
   const workspace = worktree?.path ?? root;
@@ -191,22 +191,17 @@ function performDelivery(root: string, id: string, options: DeliveryOptions): De
   if (integration?.merged === false && archiveRoot !== root) removeCopy(source);
   const cleanup = cleanArchivedRuns(root, id, record.runs, git, config.config.runtime?.retainDays);
   return { kind: "delivered", title: document.frontmatter.title, archiveDir, archiveRoot: integration?.merged ? root : archiveRoot,
-    worktree, commit, integration, cleanup, parent: parentWithoutActiveChildren(root, document.frontmatter.parent) };
+    worktree, projectBranch, commit, integration, cleanup, parent: parentWithoutActiveChildren(root, document.frontmatter.parent) };
 }
 
 export function insideGit(root: string): boolean {
   return gitSync(["rev-parse", "--is-inside-work-tree"], root).code === 0;
 }
 
-/** 只用派发时的位置算法定位，不建 Worktree。 */
-export function deliveryWorktree(root: string, taskDir: string): TaskWorktree | null {
-  return deliveryCheckout(root, taskDir).worktree;
-}
-
-function deliveryCheckout(root: string, taskDir: string) {
-  if (!insideGit(root)) return { git: false, worktree: null };
-  const worktree = taskWorktree(root, taskDir);
-  return { git: true, worktree: existsSync(join(worktree.path, ".git")) ? worktree : null };
+function deliveryCheckout(root: string, stored: StoredTask) {
+  const git = insideGit(root);
+  const record = stored.record;
+  return { git, worktree: git && record?.runs.length && record.worktreeEnabled !== false ? taskWorktree(root, stored.dir) : null };
 }
 
 function errorText(error: unknown): string {
@@ -278,13 +273,8 @@ function workspaceChanges(root: string, paths: readonly string[], forCommit = fa
   return { files: [...new Set(files)].sort(), unstageOnly: [...new Set(unstageOnly)].sort(), submodules, indexChanges };
 }
 
-/** 任务记录的改动路径：主会话登记的和各次执行的合在一起。 */
-export function recordedPaths(record: TaskRecord): string[] {
-  return [...new Set([...record.changedPaths, ...record.runs.flatMap((run) => run.changedPaths)])].sort();
-}
-
 /** 交付会做什么；只读。 */
-export function previewDelivery(root: string, stored: StoredTask, autoMerge?: boolean, checkout = deliveryCheckout(root, stored.dir)): DeliveryPreview {
+export function previewDelivery(root: string, stored: StoredTask, autoMerge?: boolean, checkout = deliveryCheckout(root, stored)): DeliveryPreview {
   const id = stored.document?.frontmatter.id;
   const openChildren = scanTasks(root, "active").flatMap((task) => {
     const frontmatter = task.document?.frontmatter;

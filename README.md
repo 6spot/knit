@@ -54,6 +54,8 @@ npm install /path/to/knit-0.1.0.tgz
 
 派发 Pi 执行者时，主会话的模型从 `PI_PROVIDER`、`PI_MODEL` 读取，思考等级从 `PI_REASONING_LEVEL` 读取；桥接的 start 则从当前的 `ctx.model`、`ctx.thinkingLevel` 取值。不在 Pi 会话里时，要在流程里配置模型或加 `--model`，思考等级仍可不指定。Pi 会按模型能力收窄思考等级。
 
+默认情况下，Knit 为派发的任务创建独立 Git 工作树和任务分支。要在自己选好的分支上工作，在项目的 `.knit/config.json` 中设置 `"worktree": { "enabled": false }`。新任务的执行者可以读取当前检出中未提交的文件，实现、审查和交付都在这里进行。交付前用 `knit deliver <id> --preview` 核对分支和待提交文件。已有执行记录的任务沿用首次派发的位置。
+
 ## 命令
 
 ```text

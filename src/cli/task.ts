@@ -4,7 +4,7 @@ import { Option, type Command } from "commander";
 import { readWorkflow } from "../application/project-config.js";
 import { startingWorker } from "../application/run-control.js";
 import { archivedTaskHeaders, createTask, findArchivedTasks, scanTasks, shownTaskDirectory, taskCommit } from "../application/task-store.js";
-import { taskBranch, taskWorktree } from "../application/worktree.js";
+import { taskBranch, taskCheckout } from "../application/worktree.js";
 import type { RequirementProblems } from "../application/task-lifecycle.js";
 import { RUNS_DIR, TASK_PRIORITIES, TASK_VERIFICATIONS, type TaskFrontmatter, type TaskRecord } from "../contracts/task.js";
 import { nextStep } from "../domain/progress.js";
@@ -78,7 +78,7 @@ function taskListLines(root: string, archive: boolean, grep?: string, limit?: nu
   const activeIds = new Set(tasks.map((task) => task.id));
   const dependencies = rows.flatMap((row) => row.frontmatter.dependsOn).filter((id) => !activeIds.has(id));
   const satisfied = new Set([...findArchivedTasks(root, dependencies)]
-    .filter((task) => task.document?.frontmatter.status === "delivered" && !unmerged.has(taskBranch(task.dir)))
+    .filter((task) => task.document?.frontmatter.status === "delivered" && (task.record?.worktreeEnabled === false || !unmerged.has(taskBranch(task.dir))))
     .map((task) => task.id));
 
   const workflow = readWorkflow(root).workflow;
@@ -102,7 +102,7 @@ function taskListLines(root: string, archive: boolean, grep?: string, limit?: nu
   // 手写 parent 形成环时，这组任务也要可见。
   rows.forEach((row) => visit(row, 0));
   lines.push(...footer(rows.length, broken.length > 0));
-  const activeBranches = new Set(tasks.map((task) => taskBranch(task.dir)));
+  const activeBranches = new Set(tasks.filter((task) => task.record?.worktreeEnabled !== false).map((task) => taskBranch(task.dir)));
   const leftover = [...unmerged].filter((branch) => !activeBranches.has(branch));
   if (leftover.length) lines.push("", "尚未合并进 HEAD 的任务分支，可在当前检出运行：",
     ...leftover.map((branch) => `  git merge --no-edit ${shellQuote(branch)}`));
@@ -198,9 +198,9 @@ export function registerTaskCommands(program: Command): void {
       const status = shownStatus(loaded.document, loaded.record);
       const scenarios = scenarioStateOf(loaded.document.requirement);
       const clarify = clarifyStateOf(loaded.document.requirement);
-      const { recordedPaths } = await import("../application/delivery.js");
+      const { recordedPaths } = await import("../domain/task.js");
       const changed = recordedPaths(loaded.record);
-      const worktree = taskWorktree(loaded.root, loaded.stored.dir);
+      const worktree = taskCheckout(loaded.root, loaded.stored.dir, loaded.record.worktreeEnabled);
       const commit = taskCommit(loaded);
       const lines = [
         `标题: ${frontmatter.title}`,
@@ -211,7 +211,7 @@ export function registerTaskCommands(program: Command): void {
         `父任务: ${frontmatter.parent ?? "无"}`,
         `依赖: ${frontmatter.dependsOn.join(", ") || "无"}`,
         `目录: ${shownTaskDirectory(loaded)}`,
-        ...(existsSync(join(worktree.path, ".git")) ? [`Worktree: ${worktree.path}（${worktree.branch}）`] : []),
+        ...(loaded.record.worktreeEnabled === false ? [`项目当前检出: ${worktree.path}（${worktree.branch}）`] : existsSync(join(worktree.path, ".git")) ? [`Worktree: ${worktree.path}（${worktree.branch}）`] : []),
         ...(commit === null ? [] : [`提交: ${commit}`]),
         `完成条件: ${scenarios.scenarios.length} 个场景` +
           (scenarios.issues.length > 0 ? `，${scenarios.issues.length} 处写法问题` : ""),

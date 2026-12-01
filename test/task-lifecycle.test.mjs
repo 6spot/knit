@@ -98,12 +98,14 @@ test("创建一个任务：文件能解析，输出 id 和路径", (t) => {
 });
 
 test("多引用只扫描一次，识别活跃、主检出归档和 Worktree 交付并保留报错顺序", (t) => {
-  const root = gitProject(t);
+  const root = runProject(t);
   const active = draft(root);
   const archived = draft(root, { slug: "archived" });
   assert.equal(cancelTask(root, archived.id, { reason: "取消" }).kind, "cancelled");
-  const done = doneTask(root);
-  git(root, "worktree", "add", "-b", `knit/${basename(done.dir)}`, worktreeOf(root, done), "HEAD");
+  const done = closeFixture(root);
+  finish(root, done, prepare(root, done));
+  assert.equal(closeTask(root, done.id, { result: "完成", paths: [] }).kind, "done");
+  writeFileSync(join(root, ".knit/config.json"), '{"worktree":{"enabled":false}}');
   const delivery = deliverTask(root, done.id, { authorization: "已同意", message: "完成" });
   assert.equal(delivery.kind, "delivered");
   assert.equal(delivery.archiveRoot, worktreeOf(root, done));

@@ -117,7 +117,7 @@ exec ${client} "$KNIT_AGY_REQUEST"
       if (real === null || !roots.some((root) => inside(root, real)) || inside(this.launch.dir, real)) {
         return deny("只允许读取 Worktree 和主检出的交接资料");
       }
-      if ((name === "find_by_name" || name === "grep_search") && inside(real, this.launch.dir)) {
+      if ((name === "find_by_name" || name === "grep_search") && inside(real, this.launch.dir) && real !== this.launch.cwd) {
         return deny("搜索范围包含本次执行目录");
       }
       return { decision: "allow" };

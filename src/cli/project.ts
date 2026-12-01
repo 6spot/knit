@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Option, type Command } from "commander";
 import { hostProjectRoot } from "../application/project-root.js";
 import { CONFIG_PATH, loadConfig, loadStandards, readWorkflow, savePitfall } from "../application/project-config.js";
-import { taskWorktree } from "../application/worktree.js";
+import { taskCheckout } from "../application/worktree.js";
 import { HOST_SPECS, type HostOptions } from "../contracts/host.js";
 import { AGENT_SPECS, DEFAULT_AGENT, TOOL_CAPABILITIES, WORKFLOW_ANCHORS, WORKFLOW_CONFIG_PATH, isReportEnum } from "../contracts/workflow.js";
 import { PITFALLS_PATH, pitfallScope, pitfallSections } from "../domain/pitfalls.js";
@@ -230,7 +230,8 @@ async function reportEnvironment(root: string, workflow: WorkflowDefinition): Pr
     }
   };
   check(`Node ${process.version}`, () => Number.parseInt(process.versions.node, 10) >= 24 ? null : "需要 Node ≥ 24", "请升级 Node 后重试");
-  check(CONFIG_PATH, () => loadConfig(root).problems.join("\n") || null, `请修正 ${CONFIG_PATH} 后重试`);
+  const config = loadConfig(root);
+  check(CONFIG_PATH, () => config.problems.join("\n") || null, `请修正 ${CONFIG_PATH} 后重试`);
   check("角色文件", () => {
     const invalid = workflowPrompts(workflow).filter((path) => !statSync(join(root, path), { throwIfNoEntry: false })?.isFile());
     return invalid.length ? `缺失或非普通文件：${invalid.join("、")}` : null;
@@ -264,8 +265,7 @@ async function reportEnvironment(root: string, workflow: WorkflowDefinition): Pr
   for (const [label, group] of groups) {
     const target = group[0]!;
     if (target.agent === "antigravity") {
-      // 使用新任务的位置，从 HEAD 预检将要检出的内容，不创建目录或分支。
-      const tree = taskWorktree(root, `env-${randomUUID()}`);
+      const tree = taskCheckout(root, `env-${randomUUID()}`, config.config?.worktree?.enabled);
       check(label, () => builtinAgents.antigravity.checkDispatch!(root, tree.path, tree.branch, target.tools),
         "请在 macOS 配置 agy ≥ 1.5.13 并修正所列隔离条件，或在流程中改用 Pi");
       continue;

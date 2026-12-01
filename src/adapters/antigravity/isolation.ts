@@ -12,6 +12,7 @@ import { findExecutable, gitSync } from "../../infrastructure/process.js";
 export const SANDBOX = "/usr/bin/sandbox-exec";
 export const COMMAND_TEMP_PREFIX = "knit-agy-exec-";
 export const COMMAND_CLIENT = "run-command";
+export const AGY_SETTINGS = "agy-settings.json";
 const COMMAND_STOP_TIMEOUT = 5000;
 const COMMAND_TRACKER = fileURLToPath(new URL("./command-processes", import.meta.url));
 const CUSTOMIZATION_DIR = ".agents";
@@ -345,14 +346,16 @@ export function sandboxProfile(input: SandboxInput, pathRules = protectedPath): 
     ...(input.command ? [`(allow file-write* ${subpath(input.command.temporary)})`] : []),
     `(deny file-write* ${knitPlugin} ${[...controls, ...externalInputs].flatMap(pathRules).join(" ")})`,
     `(deny file-read-data ${knitPlugin})`,
+    `(deny file-read-data ${subpath(input.dir)})`,
     "(deny file-link)",
-    ...(input.cli === undefined ? [
-      `(deny file-read-data ${subpath(input.dir)})`,
-      ...(input.command === undefined ? [] : [`(deny network-outbound (remote unix-socket ${literal(input.command.socket)}))`]),
-    ] : [
-      `(deny file-write* ${literal(join(input.cli.temporary, COMMAND_CLIENT))})`,
+    ...(input.command ? [
+      `(deny file-read-data ${literal(join(dirname(input.command.socket), AGY_SETTINGS))})`,
+      `(deny network-outbound (remote unix-socket ${literal(input.command.socket)}))`,
+    ] : []),
+    ...(input.cli ? [
+      `(deny file-write* ${literal(join(input.cli.temporary, COMMAND_CLIENT))} ${literal(join(input.cli.temporary, AGY_SETTINGS))})`,
       `(deny file-read-data ${externalInputs.filter((path) => !readable.has(path)).flatMap(pathRules).join(" ")})`,
-    ]),
+    ] : []),
     ...(input.network ? [] : ["(deny network*)"]),
   ].join("\n");
 }

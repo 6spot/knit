@@ -278,7 +278,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
     name: "knit_deliver",
     label: "Knit deliver",
     description:
-      "交付一个完成的任务：归档；项目在 Git 仓库里时再提交一次，不推送。派发过的任务在它的 Worktree 和任务分支上交付；项目配置 worktree.autoMerge 为 true 时，交付成功后自动合并进主检出的当前分支并清理 Worktree 和任务分支，否则由主会话按 knit deliver 输出给出的命令合并和清理。一次交付的授权同时覆盖合并和清理。自动合并或清理失败仍返回交付成功，须看输出；合并失败时由主会话把 Git 错误给用户看并问他怎么处理，不自己解决冲突或强行合并。preview 为真时只列出会做什么。实际交付前须取得用户明确授权。authorization 记录用户同意交付的依据或原话，例如用户在选项卡片中确认交付。message 是提交文案，在 Git 仓库里交付时要有。",
+      "交付一个完成的任务：归档；项目在 Git 仓库里时再提交一次，不推送。首次派发在项目当前检出的任务直接在当前分支交付。使用独立 Worktree 的任务在任务分支上交付；这类任务的项目配置 worktree.autoMerge 为 true 时，交付成功后自动合并进主检出的当前分支并清理 Worktree 和任务分支，否则由主会话按 knit deliver 输出给出的命令合并和清理。一次交付的授权同时覆盖合并和清理。自动合并或清理失败仍返回交付成功，须看输出；合并失败时由主会话把 Git 错误给用户看并问他怎么处理，不自己解决冲突或强行合并。preview 为真时只列出会做什么。实际交付前须取得用户明确授权。authorization 记录用户同意交付的依据或原话，例如用户在选项卡片中确认交付。message 是提交文案，在 Git 仓库里交付时要有。",
     parameters: {
       type: "object",
       properties: {

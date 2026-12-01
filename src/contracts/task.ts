@@ -48,6 +48,7 @@ export const TaskRunSchema = obj({
 export type TaskRun = Static<typeof TaskRunSchema>;
 
 export const TaskRecordSchema = obj({
+  worktreeEnabled: opt(bool()),
   confirmedDigest: nullable(str({ minLength: 1 })),
   changedPaths: arr(str({ minLength: 1 })),
   runs: arr(TaskRunSchema),

@@ -80,6 +80,33 @@ test("执行者写入任务 Worktree；主检出分支和 HEAD 不变，记录�
   assert.equal(readFileSync(join(root, "main-only.txt"), "utf8"), "尚未提交\n");
 });
 
+test("显式启用或旧配置首次派发创建独立分支，关闭后旧执行记录仍复用原位置", (t) => {
+  for (const enabled of [true, undefined]) {
+    const root = runProject(t);
+    const config = join(root, ".knit/config.json");
+    writeFileSync(config, JSON.stringify({ worktree: { enabled } }));
+    const task = readyTask(root);
+    const first = prepare(root, task);
+    assert.deepEqual(first.problems, []);
+    assert.equal(first.run.worktree.path, expectedWorktree(root, task));
+    assert.equal(git(first.run.worktree.path, "branch", "--show-current"), branchOf(task));
+    writeFileSync(join(first.run.worktree.path, "pending.txt"), "implementation");
+    assert.deepEqual(finish(root, task, first.run), []);
+    if (enabled === undefined) {
+      const recordFile = join(root, task.dir, "record.json");
+      const record = JSON.parse(readFileSync(recordFile));
+      delete record.worktreeEnabled;
+      writeFileSync(recordFile, JSON.stringify(record));
+    }
+    writeFileSync(config, '{"worktree":{"enabled":false}}');
+    const review = prepare(root, task);
+    assert.deepEqual(review.problems, []);
+    assert.deepEqual(review.run.worktree, first.run.worktree);
+    assert.equal(readFileSync(join(review.run.worktree.path, "pending.txt"), "utf8"), "implementation");
+    assert.deepEqual(finish(root, task, review.run), []);
+  }
+});
+
 test("执行期间主检出的受保护文件和无关文件不算执行者改动", async (t) => {
   const root = runProject(t);
   mkdirSync(join(root, ".knit/standards"));

@@ -60,7 +60,8 @@ export function loadWorkflow(root: string): WorkflowDefinition | null {
   return loaded.workflow;
 }
 
-export function cleanupLines(root: string, cleanup: WorktreeCleanup): string[] {
+export function cleanupLines(root: string, cleanup: WorktreeCleanup | null): string[] {
+  if (cleanup === null) return [];
   const worktree = cleanup.worktree;
   if (cleanup.kind === "absent") return [];
   if (cleanup.kind === "retained") {
