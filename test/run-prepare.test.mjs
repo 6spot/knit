@@ -370,6 +370,31 @@ test("声明了报告字段的环节", () => {
     stageRules(shared, shared.stages[1]).split("\n")[2],
     "- 不要修改这些文件，改了这次执行记为失败：.knit/standards/ 下的文件、.knit/workflow.yaml、.knit/config.json、.knit/agents/implement.md。",
   );
+
+  assert.equal(
+    stageRules(workflow, workflow.stages[0], false),
+    [
+      "<rules>",
+      ...FIXED,
+      "- 报告的结尾放一个 json 代码块，用 changedPaths 列出本轮实际改动的具体文件，以项目根为基准。只读参考文件不列入，没有改动写 []。",
+      "</rules>",
+    ].join("\n"),
+  );
+  assert.equal(
+    stageRules(workflow, workflow.stages[1], false),
+    [
+      "<rules>",
+      ...FIXED,
+      "- 报告的结尾放一个 json 代码块，给出这些字段：",
+      "  - verdict：pass、changes_requested、blocked 之一",
+      "  - findings：字符串数组",
+      "  - changedPaths：路径数组",
+      "  - selfVerified：true 或 false",
+      "  - note：字符串",
+      "- 在报告结尾的同一个 json 代码块中用 changedPaths 列出本轮实际改动的具体文件，以项目根为基准。只读参考文件不列入，没有改动写 []。",
+      "</rules>",
+    ].join("\n"),
+  );
 });
 
 test("派发时写进系统提示", (t) => {

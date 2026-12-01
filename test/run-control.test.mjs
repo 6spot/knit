@@ -121,26 +121,44 @@ test("项目当前检出经实现、审查和授权交付，保留用户分支�
   writeFileSync(join(root, "user.txt"), "working");
   const branches = git(root, "branch", "--list");
   const pi = fakePi(t, root);
-  pi.script({ commands: [[process.execPath, "-e", "require('node:fs').copyFileSync('user.txt','result.txt')"]] });
+  const report = (fields) => `参考 user.txt。\n\n\`\`\`json\n${JSON.stringify(fields)}\n\`\`\``;
+  const gate = join(process.env.KNIT_HOME, "user-edit-finished");
+  pi.script({ waitFor: gate, commands: [[process.execPath, "-e", "require('node:fs').copyFileSync('user.txt','a.ts')"]],
+    texts: [report({ changedPaths: ["./a.ts", "user.txt"] })] });
   const start = async () => {
+    rmSync(gate, { force: true });
     const started = await pi.knit("run", "start", task.id);
     assert.equal(started.code, 0, started.stderr);
     assert.match(started.stdout, /项目当前检出: .*（user\/feature）/);
+    writeFileSync(join(root, "other.txt"), startedRunId(started.stdout));
+    writeFileSync(gate, "done");
     const run = await finished(root, task, startedRunId(started.stdout));
     assert.equal(run.failure, null);
     return run;
   };
-  assert.deepEqual((await start()).changedPaths, ["result.txt"]);
-  assert.equal(readFileSync(join(root, "result.txt"), "utf8"), "working");
+  assert.deepEqual((await start()).changedPaths, ["a.ts"]);
+  assert.equal(readFileSync(join(root, "a.ts"), "utf8"), "working");
   config(true);
-  pi.script({ texts: ['审查通过。\n\n```json\n{"verdict":"pass"}\n```'] });
+  pi.script({ waitFor: gate, writes: [{ path: "a.ts", content: "reviewed" }], texts: [report({ verdict: "pass", changedPaths: ["a.ts"] })] });
   const review = await start();
   assert.equal(review.verdict, "pass");
   const message = readFileSync(join(root, RUNS_DIR, review.id, "message.md"), "utf8");
-  assert.match(message, /<worktree-changes[\s\S]*result\.txt/);
-  assert.doesNotMatch(message, /user\.txt/);
+  assert.deepEqual(review.changedPaths, ["a.ts"]);
+  assert.match(message, /<worktree-changes[\s\S]*a\.ts/);
+  assert.match(readFileSync(join(root, RUNS_DIR, review.id, "system.md"), "utf8"), /changedPaths/);
+  assert.doesNotMatch(message.match(/<worktree-changes[\s\S]*?<\/worktree-changes>/)[0], /user\.txt|other\.txt/);
   const closed = await pi.knit("task", "close", task.id, "--result", "已实现并审查");
   assert.equal(closed.code, 0, closed.stderr);
+  writeFileSync(join(root, "main.ts"), "main session");
+  const added = await pi.knit("task", "close", task.id, "--paths", "main.ts");
+  assert.equal(added.code, 0, added.stderr);
+  const record = JSON.parse(readFileSync(join(root, task.dir, "record.json"), "utf8"));
+  assert.deepEqual(record.changedPaths, ["main.ts"]);
+  assert.deepEqual(record.runs.map((run) => run.changedPaths), [["a.ts"], ["a.ts"]]);
+  assert.deepEqual(readdirSync(join(root, task.dir)).sort(), ["record.json", "task.md"]);
+  assert.deepEqual(readdirSync(join(root, ".knit/.runtime")).sort(), [`${task.id}.lock`, "runs"]);
+  const shown = await pi.knit("task", "show", task.id);
+  assert.match(shown.stdout, /改动文件（2）:\n  a\.ts\n  main\.ts\n/);
   for (const args of [["--preview"], ["--authorization", "user:delivery", "--message", "提交测试结果"]]) {
     const delivered = await pi.knit("deliver", task.id, ...args);
     assert.equal(delivered.code, 0, delivered.stderr);
@@ -150,10 +168,11 @@ test("项目当前检出经实现、审查和授权交付，保留用户分支�
   assert.equal(git(root, "branch", "--list"), branches);
   assert.equal(git(root, "worktree", "list", "--porcelain").match(/^worktree /gm).length, 1);
   assert.equal(existsSync(join(root, "setup-ran")), false);
-  assert.equal(git(root, "show", "HEAD:result.txt"), "working");
+  assert.equal(git(root, "show", "HEAD:a.ts"), "reviewed");
+  assert.equal(git(root, "show", "HEAD:main.ts"), "main session");
   assert.equal(git(root, "show", ":user.txt"), "staged");
   assert.equal(readFileSync(join(root, "user.txt"), "utf8"), "working");
-  assert.equal(git(root, "ls-tree", "HEAD", "--", "user.txt", ".knit/config.json"), "");
+  assert.equal(git(root, "ls-tree", "HEAD", "--", "user.txt", "other.txt", ".knit/config.json"), "");
 });
 
 test("不能派发时不启动进程", async (t) => {

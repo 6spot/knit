@@ -5,6 +5,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { AgentRegistry } from "../contracts/agent.js";
+import { projectRelative } from "../infrastructure/paths.js";
+import { reportedPaths } from "../domain/report.js";
 import { batchOf } from "../domain/progress.js";
 import { workflowPrompts, type WorkflowDefinition } from "../domain/workflow.js";
 import { atomicWrite } from "../infrastructure/fs.js";
@@ -63,6 +65,10 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
     before instanceof Error || after === null
       ? { changedPaths: [], head: null }
       : changesBetween(before, after);
+  const reportFile = join(dir, "report.md");
+  const claimed = stored.record.worktreeEnabled === false
+    ? new Set(existsSync(reportFile) ? reportedPaths(readFileSync(reportFile, "utf8")).map(projectRelative) : [])
+    : null;
   const guarded = protectedChanges(changes.changedPaths, input.workflow);
   const violation = changes.head !== null
     ? `执行者提交了改动：HEAD 从 ${changes.head.before?.slice(0, 7) ?? "没有提交"} 变成 ${changes.head.after?.slice(0, 7) ?? "没有提交"}`
@@ -100,7 +106,7 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
             failure,
             ...(snapshotFailure !== null || violation !== null || cleanupFailure !== null ? { resumeBlocked: true } : {}),
             // 任务目录在交付时整个提交，不逐个记。
-            changedPaths: changes.changedPaths.filter((path) => !path.startsWith(`${stored.dir}/`)),
+            changedPaths: changes.changedPaths.filter((path) => !path.startsWith(`${stored.dir}/`) && (claimed === null || claimed.has(path))),
             resumeId: input.resumeId ?? null,
             sessionFile: recordedSessionPath(root, session.file),
           }

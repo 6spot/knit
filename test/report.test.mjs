@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readReport, reportOutcome, verificationEvidence } from "../dist/domain/report.js";
+import { readReport, reportedPaths, reportOutcome, verificationEvidence } from "../dist/domain/report.js";
 
 const FENCE = "`".repeat(3);
 const block = (value) => [`${FENCE}json`, typeof value === "string" ? value : JSON.stringify(value, null, 2), FENCE].join("\n");
@@ -30,6 +30,13 @@ test("只有结论、计划、示例、沿用上轮或未执行时省略通知�
 test("没有声明字段时不要求代码块", () => {
   assert.deepEqual(readReport({}, "改了两个文件，测试都过了。"), { fields: {}, problems: [] });
   assert.deepEqual(readReport({}, `做完了。\n\n${block({ verdict: "pass" })}\n`), { fields: {}, problems: [] });
+});
+
+test("归属只读取报告结尾的路径数组", () => {
+  const example = block({ changedPaths: ["example.ts"] });
+  for (const text of ["参考 a.ts", `${example}\n只是示例。`, block({ verdict: "pass" }), block({ changedPaths: [] }),
+    block({ changedPaths: "a.ts" }), block({ changedPaths: ["a.ts", null] })]) assert.deepEqual(reportedPaths(text), []);
+  assert.deepEqual(reportedPaths(`${example}\n\n${block({ verdict: "pass", changedPaths: ["a.ts"] })}\n`), ["a.ts"]);
 });
 
 test("读出声明的字段", () => {

@@ -47,6 +47,86 @@ async function waitUntil(done) {
   assert.ok(done(), "执行者没有写出文件");
 }
 
+for (const [scenario, separateFiles, worktreeEnabled] of [
+  ["共享检出只交付 A 的文件，保留 B 和用户的改动", true, false],
+  ["共享检出交付同一文件里 A、B 和用户的完整修改", false, false],
+  ["独立 Worktree 分别登记同一文件并只交付 A 的修改", false, true],
+]) {
+  test(scenario, async (t) => {
+    const root = runProject(t);
+    writeFileSync(join(root, ".knit/config.json"), JSON.stringify({ worktree: { enabled: worktreeEnabled, autoMerge: false } }));
+    writeFileSync(join(root, "config.ts"), "// defaults\n");
+    writeFileSync(join(root, "README.md"), "original\n");
+    commitAll(root, "baseline");
+    const pathA = separateFiles ? "a.ts" : "config.ts";
+    const pathB = separateFiles ? "b.ts" : "config.ts";
+    if (!worktreeEnabled && !separateFiles) writeFileSync(join(root, pathA), "// defaults\n// user\n");
+    const a = readyTask(root, { verification: "self" });
+    const b = readyTask(root, { verification: "self" });
+    const runA = prepare(root, a);
+    const runB = prepare(root, b);
+    assert.deepEqual([runA.problems, runB.problems], [[], []]);
+    const gate = join(process.env.KNIT_HOME, "finish-a");
+    const change = (path, line) => ({
+      commands: [[process.execPath, "-e", "require('node:fs').appendFileSync(process.argv[1], process.argv[2])", path, `${line}\n`]],
+      texts: [worktreeEnabled ? "做完了。" : `\`\`\`json\n${JSON.stringify({ changedPaths: [path] })}\n\`\`\``],
+    });
+    script(t, { ...change(pathA, "const timeout = 10;"), waitFor: gate });
+    const running = execute(root, a, runA.run);
+    try {
+      const file = join(runA.run.worktree.path, pathA);
+      await waitUntil(() => existsSync(file) && readFileSync(file, "utf8").includes("timeout"));
+      if (separateFiles) writeFileSync(join(root, "README.md"), "user edits\n");
+      script(t, change(pathB, "const retries = 3;"));
+      assert.deepEqual(await execute(root, b, runB.run), []);
+    } finally {
+      writeFileSync(gate, "done");
+      assert.deepEqual(await running, []);
+    }
+    for (const [task, path] of [[a, pathA], [b, pathB]]) {
+      const run = lastRun(root, task);
+      assert.equal(run.failure, null);
+      assert.deepEqual(run.changedPaths, [path]);
+      assert.ok(knit(root, "task", "show", task.id).stdout.includes(`改动文件（1）:\n  ${path}\n`));
+    }
+    assert.equal(closeTask(root, a.id, { result: "已修改", paths: [] }).kind, "done");
+    const preview = knit(root, "deliver", a.id, "--preview");
+    assert.equal(preview.code, 0, preview.stderr);
+    assert.ok(preview.stdout.includes(`提交的文件:\n  ${pathA}\n`));
+    if (separateFiles) assert.doesNotMatch(preview.stdout, /^  (README\.md|b\.ts)$/m);
+    const delivered = knit(root, "deliver", a.id, "--authorization", "测试用户同意交付 A", "--message", "交付 A");
+    assert.equal(delivered.code, 0, delivered.stderr);
+    const ref = worktreeEnabled ? branchOf(a) : "HEAD";
+    assert.deepEqual(git(root, "show", "--format=", "--name-only", ref).split("\n").filter((p) => !p.startsWith(".knit/tasks/")), [pathA]);
+    const expected = separateFiles ? "const timeout = 10;" : worktreeEnabled ? "// defaults\nconst timeout = 10;" : "// defaults\n// user\nconst timeout = 10;\nconst retries = 3;";
+    assert.equal(git(root, "show", `${ref}:${pathA}`), expected);
+    if (separateFiles) {
+      assert.equal(readFileSync(join(root, pathB), "utf8"), "const retries = 3;\n");
+      assert.equal(readFileSync(join(root, "README.md"), "utf8"), "user edits\n");
+      assert.equal(git(root, "show", "HEAD:README.md"), "original");
+    }
+    if (worktreeEnabled) assert.equal(readFileSync(join(runB.run.worktree.path, pathB), "utf8"), "// defaults\nconst retries = 3;\n");
+  });
+}
+
+test("共享检出省略或清空清单时仍检查完整差异中的受保护文件和 HEAD", (t) => {
+  const root = runProject(t);
+  writeFileSync(join(root, ".knit/config.json"), JSON.stringify({ worktree: { enabled: false } }));
+  const role = ".knit/agents/implement.md";
+  for (const [report, violation] of [["完成。", /改了受保护的文件/], ['```json\n{"changedPaths":[]}\n```', /HEAD 从/]]) {
+    const task = readyTask(root);
+    const { run, problems } = prepare(root, task);
+    assert.deepEqual(problems, []);
+    writeFileSync(join(root, RUNS_DIR, run.id, "report.md"), report);
+    writeFileSync(join(root, "unclaimed.ts"), task.id);
+    if (report.startsWith("```")) git(root, "commit", "--allow-empty", "-qm", "unreported commit");
+    else writeFileSync(join(root, role), "edited role");
+    assert.deepEqual(finish(root, task, run), []);
+    assert.match(lastRun(root, task).failure, violation);
+    assert.deepEqual(lastRun(root, task).changedPaths, []);
+  }
+});
+
 test("执行者写入任务 Worktree；主检出分支和 HEAD 不变，记录相对路径", async (t) => {
   const root = runProject(t);
   const task = readyTask(root);

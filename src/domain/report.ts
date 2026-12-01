@@ -43,7 +43,7 @@ const SCALAR_WORDING = {
 } as const;
 
 /** 接在系统提示末尾的一段；同样的输入得到逐字相同的输出。 */
-export function stageRules(workflow: WorkflowDefinition, stage: WorkflowStage): string {
+export function stageRules(workflow: WorkflowDefinition, stage: WorkflowStage, worktreeEnabled = true): string {
   // 和结束一次执行时核对的受保护文件是同一批。
   const guarded = [
     ".knit/standards/ 下的文件",
@@ -63,6 +63,13 @@ export function stageRules(workflow: WorkflowDefinition, stage: WorkflowStage): 
       : [
           "- 报告的结尾放一个 json 代码块，给出这些字段：",
           ...fields.map(([name, type]) => `  - ${name}：${wordingOf(type)}`),
+        ]),
+    ...(worktreeEnabled
+      ? []
+      : [
+          fields.length === 0
+            ? "- 报告的结尾放一个 json 代码块，用 changedPaths 列出本轮实际改动的具体文件，以项目根为基准。只读参考文件不列入，没有改动写 []。"
+            : "- 在报告结尾的同一个 json 代码块中用 changedPaths 列出本轮实际改动的具体文件，以项目根为基准。只读参考文件不列入，没有改动写 []。",
         ]),
     "</rules>",
   ].join("\n");
@@ -125,20 +132,25 @@ export function reportRetryMessage(problems: readonly string[]): string {
 }
 
 /** 只认独占一行的闭围栏，JSON 字符串中的围栏和转义换行均保留为内容。 */
-function lastFenceContent(text: string): string | null {
+function lastFenceContent(text: string, requireEnd = false): string | null {
   let open: RegExpExecArray | undefined;
   let end: number | undefined;
+  let afterFence = 0;
   for (const marker of text.matchAll(/(?:^|\n)( {0,3})(`{3,}|~{3,})([^\n]*)/g)) {
     const [, indent, fence, info] = marker;
     if (open && end === undefined) {
-      if (fence!.startsWith(open[2]!) && /^[ \t]*\r?$/.test(info!)) end = marker.index;
+      if (fence!.startsWith(open[2]!) && /^[ \t]*\r?$/.test(info!)) {
+        end = marker.index;
+        afterFence = end + marker[0].length;
+      }
       continue;
     }
     if (indent || (fence![0] === "`" && info!.includes("`"))) continue;
     open = marker;
     end = undefined;
   }
-  return open === undefined || end === undefined ? null : text.slice(open.index + open[0].length, end);
+  if (open === undefined || end === undefined || (requireEnd && text.slice(afterFence).trim() !== "")) return null;
+  return text.slice(open.index + open[0].length, end);
 }
 
 function jsonObject(text: string): Record<string, unknown> | null {
@@ -151,6 +163,17 @@ function jsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
+function pathList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string" && item !== "");
+}
+
+/** 共享检出以本轮报告末尾的具体文件清单认领改动。 */
+export function reportedPaths(text: string): readonly string[] {
+  const block = lastFenceContent(text, true);
+  const paths = block === null ? undefined : jsonObject(block)?.changedPaths;
+  return pathList(paths) ? paths : [];
+}
+
 function fieldProblem(name: string, type: ReportFieldType, fields: Record<string, unknown>): string | null {
   if (!Object.hasOwn(fields, name)) return `报告缺少字段 ${name}`;
   const value = fields[name];
@@ -160,6 +183,6 @@ function fieldProblem(name: string, type: ReportFieldType, fields: Record<string
   }
   if (type === "string") return typeof value === "string" ? null : `报告的字段 ${name} 应当是字符串`;
   if (type === "string[]") return strings ? null : `报告的字段 ${name} 应当是字符串数组`;
-  if (type === "paths") return strings && value.every((item) => item !== "") ? null : `报告的字段 ${name} 应当是路径数组`;
+  if (type === "paths") return pathList(value) ? null : `报告的字段 ${name} 应当是路径数组`;
   return typeof value === "boolean" ? null : `报告的字段 ${name} 应当是 true 或 false`;
 }

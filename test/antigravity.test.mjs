@@ -697,7 +697,8 @@ async function independentRuns(suite) {
       const dir = join(f.root, worker.dir);
       writeFileSync(join(dir, file), query);
       symlinkSync(dir, join(f.root, "run-link"));
-      return { configReads: [join(dir, file), join(f.root, "run-link", file)], tools: [
+      return { responses: ['KNIT_AGY_SUBMIT\n审查修复。\n```json\n{"verdict":"pass","changedPaths":["fix.ts"]}\n```'],
+        configReads: [join(dir, file), join(f.root, "run-link", file)], tools: [
         { name: "find_by_name", args: { SearchDirectory: ".", Pattern: file } },
         { name: "grep_search", args: { SearchPath: ".", Query: query } },
         { name: "find_by_name", args: { SearchDirectory: dir, Pattern: file } },
@@ -705,6 +706,7 @@ async function independentRuns(suite) {
         { name: "read_file", args: { Path: join(dir, file) } },
         { name: "view_file", args: { AbsolutePath: join(f.root, "run-link", file) } },
         { name: "write_to_file", args: { TargetFile: ".knit/config.json" } },
+        { name: "write_to_file", args: { TargetFile: "fix.ts" } },
         { name: "run_command", args: { CommandLine: `cat run-link/${file}` } },
       ] };
     });
@@ -713,7 +715,9 @@ async function independentRuns(suite) {
     assert.equal(rows[0].cwd, realpathSync.native(f.root));
     assert.deepEqual(rows[0].configReads, ["EPERM", "EPERM"]);
     const checks = rows.find((row) => row.type === "TOOL_CHECKS").checks;
-    assert.deepEqual(checks.map((check) => check.decision), ["allow", "allow", "deny", "deny", "deny", "deny", "deny", "auto_approve"]);
+    assert.deepEqual(run.changedPaths, ["fix.ts"]);
+    assert.equal(run.verdict, "pass");
+    assert.deepEqual(checks.map((check) => check.decision), ["allow", "allow", "deny", "deny", "deny", "deny", "deny", "allow", "auto_approve"]);
     assert.equal(checks.at(-1).code, 1);
     assert.match(checks.at(-1).stderr, /Operation not permitted/);
     assert.deepEqual(checks.slice(0, 2).map((check) => check.files), [[`./${file}`], [`./${file}`]]);

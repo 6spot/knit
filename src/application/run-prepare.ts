@@ -199,7 +199,7 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, stage: Workf
     runs.forEach((run, index) => {
       const dir = join(root, run.dir);
       mkdirSync(dir, { recursive: true });
-      const rules = stageRules(input.workflow, stage);
+      const rules = stageRules(input.workflow, stage, worktreeEnabled);
       const handoff = handoffs[index]!;
       const system = `${handoff.systemPrompt}\n\n${rules}`;
       writeFileSync(join(dir, "system.md"), system);
