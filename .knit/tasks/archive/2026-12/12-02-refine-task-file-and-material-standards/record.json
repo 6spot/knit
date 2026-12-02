@@ -1,0 +1,10 @@
+{
+  "confirmedDigest": "d0308533a9582b88b403af41bc9504292aac8454dd89fc3332db9d6c00b02645",
+  "changedPaths": [
+    "assets/standards/task-splitting.md",
+    "assets/standards/task-writing.md",
+    "docs/design/DESIGN.md"
+  ],
+  "runs": [],
+  "authorization": "用户在对话中明确指示：交付 并执行安装"
+}
