@@ -185,6 +185,27 @@ test("普通目录的上级是 Knit 用户目录时，继续查找实际工作�
   assert.equal(existsSync(join(store, ".runtime")), false);
 });
 
+test("AGY 原生子 Agent 跳过上下文注入，命令检查仍使用子会话 ID", async (t) => {
+  const cwd = project(t);
+  initProject(cwd);
+  const child = { cwd, conversationId: "native-child", rootConversationId: session };
+  for (const event of ["SessionStart", "PreInvocation"]) {
+    assert.deepEqual(await agyHostHook(event, child), {});
+  }
+  const command = "knit context --unuse";
+  assert.deepEqual(await preTool(child, command), {
+    decision: "allow",
+    overwrite: { CommandLine: `env KNIT_HOST=agy KNIT_HOST_SESSION='${child.conversationId}' ${command}` },
+  });
+
+  const root = { cwd, conversationId: session, rootConversationId: session };
+  const first = await agyHostHook("SessionStart", root);
+  assert.deepEqual(standardPaths(first.injectSteps[0].systemMessage.systemMessage), discussionPaths);
+  assert.deepEqual(await agyHostHook("PreInvocation", root), {});
+  const states = readdirSync(join(cwd, ".knit/.runtime/host-sessions")).filter((name) => name.endsWith(".json"));
+  assert.deepEqual(states, [`agy-${session}.json`]);
+});
+
 test("AGY 从 stdin 注入、按会话去重，选择和状态变化后刷新", async (t) => {
   const root = project(t);
   const plain = process.env.KNIT_HOME;
@@ -197,7 +218,10 @@ test("AGY 从 stdin 注入、按会话去重，选择和状态变化后刷新", 
   const subdir = join(root, "subdir");
   mkdirSync(subdir);
   payload.workspacePaths = [subdir];
-  const injected = async (event = "PreInvocation") => (await agyHostHook(event, payload)).injectSteps[0].systemMessage.systemMessage;
+  const injected = async (event = "PreInvocation") => {
+    const result = await agyHostHook(event, { ...payload, rootConversationId: payload.conversationId });
+    return result.injectSteps[0].systemMessage.systemMessage;
+  };
   const called = spawnSync(process.execPath, [cli, "hook", "agy", "SessionStart"], { input: JSON.stringify(payload), encoding: "utf8" });
   assert.equal(called.status, 0, called.stderr);
   const first = JSON.parse(called.stdout).injectSteps[0].systemMessage.systemMessage;
