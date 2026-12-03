@@ -7,6 +7,8 @@ export async function agyHostHook(event: string, input: unknown) {
   const cwd = typeof payload?.cwd === "string" && payload.cwd ? payload.cwd : undefined;
   if (event === "SessionStart" || event === "PreInvocation") {
     if (typeof sessionId !== "string" || !sessionId) return {};
+    const rootConversationId = payload?.rootConversationId;
+    if (typeof rootConversationId === "string" && rootConversationId && rootConversationId !== sessionId) return {};
     const workspaces = Array.isArray(payload?.workspacePaths) ? payload.workspacePaths.filter((path): path is string => typeof path === "string" && !!path) : [];
     const root = hostProjectRoot(...(cwd ? [cwd, ...workspaces] : workspaces));
     if (root === null) return {};

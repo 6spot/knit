@@ -98,7 +98,10 @@ for (const flags of [["--agy"], ["--pi", "--agy"]]) {
       .map((entry) => join(entry.parentPath, entry.name).slice(agents.length + 1)).sort();
     assert.deepEqual(paths, ["plugins/knit/hooks.json", "plugins/knit/plugin.json", "plugins/knit/rules/AGENTS.md"]);
     for (const path of paths) assert.equal(readFileSync(join(agents, path), "utf8"), template(`agents/${path}`));
-    assert.equal(JSON.parse(readFileSync(join(agents, "plugins/knit/plugin.json"))).name, "knit");
+    const manifest = JSON.parse(readFileSync(join(agents, "plugins/knit/plugin.json")));
+    assert.equal(manifest.name, "knit");
+    assert.ok(manifest.version?.trim());
+    assert.deepEqual(manifest, JSON.parse(readFileSync(new URL("../.agents/plugins/knit/plugin.json", import.meta.url))));
     const command = (event) => ({ type: "command", command: `knit hook agy ${event}` });
     assert.deepEqual(JSON.parse(readFileSync(join(agents, "plugins/knit/hooks.json"))), { knit: {
       SessionStart: [command("SessionStart")],
