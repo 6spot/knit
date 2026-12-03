@@ -13,7 +13,7 @@ const cli = fileURLToPath(new URL("../../dist/cli/knit.js", import.meta.url));
  * `PATH` 最前面放一个链接或包装脚本，指向本次构建的 CLI。执行者场景使用空目录。
  * 返回 `{ tool, fire, entries, messages, definitions }`：调用工具、触发事件、会话记录、桥接发出的消息及工具声明。
  */
-export async function loadBridge(t, dir, { onMessage = () => {}, executor = false, symlink = false, projection = "buildSessionContext", sessionManager, withStatus = false } = {}) {
+export async function loadBridge(t, dir, { onMessage = () => {}, executor = false, symlink = false, projection = "buildSessionContext", sessionManager, withWidget = false } = {}) {
   const bin = mkdtempSync(join(tmpdir(), "knit-bin-"));
   const path = process.env.PATH;
   const inheritedExecutor = process.env.KNIT_PI_EXECUTOR;
@@ -33,10 +33,10 @@ export async function loadBridge(t, dir, { onMessage = () => {}, executor = fals
   assert.equal(initialized.code, 0, initialized.stderr);
 
   const bridge = await import(pathToFileURL(join(dir, ".pi", "extensions", "knit.ts")).href);
-  return bridgeSession(bridge, onMessage, projection, sessionManager, withStatus);
+  return bridgeSession(bridge, onMessage, projection, sessionManager, withWidget);
 }
 
-async function bridgeSession(bridge, onMessage, projection, sessionManager, withStatus) {
+async function bridgeSession(bridge, onMessage, projection, sessionManager, withWidget) {
   const sessionId = randomUUID();
   const tools = new Map();
   const handlers = new Map();
@@ -57,12 +57,18 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager, with
       }),
     ] };
   };
-  const statuses = [];
-  const ctx = { ...(withStatus ? { ui: { setStatus: (key, value) => statuses.push([key, value]) } } : {}),
-    sessionManager: { getBranch: () => sessionManager?.getBranch() ?? entries,
-    getSessionId: () => sessionManager?.getSessionId() ?? sessionId,
-    ...(projection ? { [projection]: projectContext } : {}),
-  } };
+  const widgets = [];
+  const ctx = {
+    ui: withWidget ? {
+      setWidget: (...args) => widgets.push(args),
+      setStatus: () => assert.fail("桥接写入了底部状态栏"),
+    } : undefined,
+    sessionManager: {
+      getBranch: () => sessionManager?.getBranch() ?? entries,
+      getSessionId: () => sessionManager?.getSessionId() ?? sessionId,
+      ...(projection ? { [projection]: projectContext } : {}),
+    },
+  };
   const append = (entry) => {
     if (!sessionManager) {
       const id = randomUUID();
@@ -87,7 +93,7 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager, with
   await bridge.default(api);
 
   return {
-    openSession: () => bridgeSession(bridge, () => {}, projection, undefined, withStatus),
+    openSession: () => bridgeSession(bridge, () => {}, projection, undefined, withWidget),
     reload: async (restoredManager = sessionManager) => {
       sessionManager = restoredManager;
       tools.clear();
@@ -120,7 +126,7 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager, with
     },
     get entries() { return ctx.sessionManager.getBranch(); },
     messages,
-    statuses,
+    widgets,
     events: [...handlers.keys()],
     definitions: [...tools.values()],
   };

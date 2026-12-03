@@ -540,7 +540,7 @@ test("用户明确要求后用现有工具建草稿、写需求，成功或失�
 
 test("启动中的已选任务复用上下文，重复读取保留计时，新的执行重新计时", async (t) => {
   const dir = project(t);
-  const bridge = await loadBridge(t, dir, { withStatus: true });
+  const bridge = await loadBridge(t, dir, { withWidget: true });
   const task = readyTask(dir);
   await bridge.tool("knit_task", { action: "use", taskId: task.id });
   const bin = emptyDir(t);
@@ -555,17 +555,17 @@ test("启动中的已选任务复用上下文，重复读取保留计时，新�
   t.mock.timers.enable({ apis: ["Date", "setInterval"] });
   starting("r-123456789abc");
   await sectionsAfterTurn(bridge);
-  const footer = (duration) => ["knit", `Knit: 执行中 ${task.id} 实现（${duration}）`];
-  assert.deepEqual(bridge.statuses.at(-1), footer("<1m"));
+  const widget = (duration) => ["knit", [`Knit: 执行中 ${task.id} 实现（${duration}）`], { placement: "aboveEditor" }];
+  assert.deepEqual(bridge.widgets.at(-1), widget("<1m"));
   t.mock.timers.tick(120_000);
   await endReadTurn(bridge);
-  assert.deepEqual(bridge.statuses.at(-1), footer("2m"));
+  assert.deepEqual(bridge.widgets.at(-1), widget("2m"));
   starting("r-abcdef012345");
   await endReadTurn(bridge);
-  assert.deepEqual(bridge.statuses.at(-1), footer("<1m"));
+  assert.deepEqual(bridge.widgets.at(-1), widget("<1m"));
   writeFileSync(data, JSON.stringify(blocks));
   await sectionsAfterTurn(bridge);
-  assert.deepEqual(bridge.statuses.at(-1), ["knit", undefined]);
+  assert.deepEqual(bridge.widgets.at(-1), ["knit", undefined]);
   assert.deepEqual(calls, Array(4).fill(["context", "--json", task.id, "--dir", realpathSync(dir)]));
 });
 
