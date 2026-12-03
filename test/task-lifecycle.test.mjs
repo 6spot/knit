@@ -791,7 +791,7 @@ test("task list：按优先级和创建时间排，写坏的排在最后", (t) =
   const listed = knit(dir, "task", "list");
   assert.equal(listed.code, 0, listed.stderr);
   const lines = listed.stdout.trimEnd().split("\n");
-  assert.deepEqual(lines.slice(0, 2), [`P0  ${first.id}  draft  甲（确认后改过需求）`, `P2  ${second.id}  active(implement)  乙`]);
+  assert.deepEqual(lines.slice(0, 2), [`P0  ${first.id}  draft（待完善，确认后改过需求）  甲`, `P2  ${second.id}  active(implement)  乙`]);
   assert.match(lines[2], /^\.knit\/tasks\/00-broken：task\.md：没有开头字段/);
   assert.match(lines[3], new RegExp(`^${third.dir}：record\\.json：不是合法的 JSON`));
   assert.equal(lines.length, 4);
@@ -846,11 +846,11 @@ test("task list：子任务逐层排序，只标出未满足的依赖和未合�
   for (const name of [branch, `knit/${basename(child.dir)}`, "other"]) git(dir, "branch", name, tip);
   git(dir, "branch", "knit/already-merged", "HEAD");
   const lines = [
-    `P1  ${orphan.id}  draft  父任务已归档  父:${old.id}`,
-    `P2  ${parent.id}  draft  父任务`,
-    `  P0  ${child.id}  draft  高优先级子任务`,
-    `    P2  ${grandchild.id}  draft  孙任务  阻塞:${later.id}, ${dropped.id}`,
-    `  P2  ${later.id}  draft  低优先级子任务`,
+    `P1  ${orphan.id}  draft（待完善）  父任务已归档  父:${old.id}`,
+    `P2  ${parent.id}  draft（待完善）  父任务`,
+    `  P0  ${child.id}  draft（待完善）  高优先级子任务`,
+    `    P2  ${grandchild.id}  draft（待完善）  孙任务  阻塞:${later.id}, ${dropped.id}`,
+    `  P2  ${later.id}  draft（待完善）  低优先级子任务`,
   ];
   const before = [...lines];
   before[3] += `, ${old.id}`;
@@ -858,7 +858,7 @@ test("task list：子任务逐层排序，只标出未满足的依赖和未合�
   assert.equal(listed.code, 0, listed.stderr);
   const hints = ["", "尚未合并进 HEAD 的任务分支，可在当前检出运行：", `  git merge --no-edit '${branch}'`];
   const filtered = (...args) => knit(dir, "task", "list", ...args).stdout.trimEnd().split("\n");
-  assert.deepEqual(filtered("--grep=子任务", "--limit=1"), [`P0  ${child.id}  draft  高优先级子任务  父:${parent.id}`, "仅显示前 1 条，共 2 条", ...hints]);
+  assert.deepEqual(filtered("--grep=子任务", "--limit=1"), [`P0  ${child.id}  draft（待完善）  高优先级子任务  父:${parent.id}`, "仅显示前 1 条，共 2 条", ...hints]);
   assert.deepEqual(filtered(`--grep=${grandchild.id.toUpperCase()}`), [before[3].trimStart().replace("  阻塞:", `  父:${child.id}  阻塞:`), ...hints]);
   assert.deepEqual(filtered("--grep=missing"), ["没有匹配的任务", ...hints]);
   assert.deepEqual(filtered("--limit=3"), [...before.slice(0, 3), "仅显示前 3 条，共 5 条", ...hints]);
@@ -973,6 +973,21 @@ test("按 ID 查找跳过无关归档的记录与 YAML，同时保留损坏任�
   assert.match(shown.stderr, /^task\.md：开头字段不是合法的 YAML：/);
 });
 
+test("齐备的独立审查草稿在列表、详情和上下文中提示用户确认", (t) => {
+  const dir = runProject(t);
+  const task = create(dir, requirementOf({ acceptance: TWO, clarify: "- [assumed] 默认上限" })
+    .replace("## 目标与范围", "## 目标与范围\n展示上限。"), { verification: "independent" });
+  const list = knit(dir, "task", "list");
+  assert.equal(list.code, 0, list.stderr);
+  assert.ok(list.stdout.includes(`P2  ${task.id}  draft（待确认）  任务`));
+  for (const args of [["task", "show"], ["context"]]) {
+    const result = knit(dir, ...args, task.id);
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /^状态: draft（待确认）$/m);
+    assert.ok(result.stdout.includes(`需求已齐备，含 1 项未确认假设 [assumed]，待用户确认（确认后运行 knit task ready ${task.id}）`));
+  }
+});
+
 test("task show：标题、状态、场景数、待澄清数和改动文件", (t) => {
   const dir = project(t);
   const parent = draft(dir, { title: "上级", slug: "parent" });
@@ -1030,7 +1045,8 @@ test("task show：标题、状态、场景数、待澄清数和改动文件", (t
     stdout: [
       "标题: 交接只传需求部分",
       `ID: ${task.id}`,
-      "状态: draft",
+      "状态: draft（待完善）",
+      `下一步: 缺少目标与范围、还有 2 项 [blocking]。请先补齐需求，用户确认后运行 knit task ready ${task.id}`,
       "验证: self",
       "优先级: P2",
       `父任务: ${parent.id}`,
@@ -1059,7 +1075,8 @@ test("task show：标题、状态、场景数、待澄清数和改动文件", (t
   mkdirSync(worktreeOf(dir, parent), { recursive: true });
   const bare = knit(dir, "task", "show", parent.id).stdout;
   assert.doesNotMatch(bare, /Worktree:|执行历史/);
-  assert.match(bare, /^状态: draft（确认后改过需求，需要重新 task ready）$/m);
+  assert.match(bare, /^状态: draft（待完善，确认后改过需求）$/m);
+  assert.ok(bare.includes("缺少目标与范围、场景写法有问题"));
   assert.match(bare, /^父任务: 无\n依赖: 无\n/m);
   assert.match(bare, /^完成条件: 0 个场景，1 处写法问题\n待澄清: 0 项 blocking，0 项 assumed\n$/m);
   assert.equal(bare.includes("改动文件"), false);

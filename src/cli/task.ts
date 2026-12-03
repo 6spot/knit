@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { Option, type Command } from "commander";
 import { readWorkflow } from "../application/project-config.js";
 import { startingWorker } from "../application/run-control.js";
+import { draftNextAction, shownStatus } from "../application/session-context.js";
 import { archivedTaskHeaders, createTask, findArchivedTasks, scanTasks, shownTaskDirectory, taskCommit } from "../application/task-store.js";
 import { taskBranch, taskCheckout } from "../application/worktree.js";
 import type { RequirementProblems } from "../application/task-lifecycle.js";
@@ -11,7 +12,7 @@ import { nextStep } from "../domain/progress.js";
 import type { WorkflowDefinition } from "../domain/workflow.js";
 import { gitSync, processIdentities, readProcessRegistration, registeredPid, shellQuote } from "../infrastructure/process.js";
 import { clarifyStateOf, SCENARIO_FORMAT_EXAMPLE, scenarioStateOf } from "../domain/task-requirements.js";
-import { cleanupLines, fail, knitRoot, loadTask, parentClosureHint, shownStatus, taskLabel } from "./shared.js";
+import { cleanupLines, fail, knitRoot, loadTask, parentClosureHint, taskLabel } from "./shared.js";
 
 function requirementLines(problems: RequirementProblems): string[] {
   return [
@@ -61,8 +62,7 @@ function taskListLines(root: string, archive: boolean, grep?: string, limit?: nu
     const frontmatter = task.document.frontmatter;
     if (!matches(frontmatter)) return [];
     const status = shownStatus(task.document, task.record);
-    const line = lineOf(frontmatter, status.text) +
-      (status.stale ? "（确认后改过需求）" : "");
+    const line = lineOf(frontmatter, status.text);
     return [{ frontmatter, record: task.record, stale: status.stale, line }];
   });
   rows.sort((a, b) => a.frontmatter.priority.localeCompare(b.frontmatter.priority) ||
@@ -196,8 +196,8 @@ export function registerTaskCommands(program: Command): void {
       if (loaded === null) return;
       const frontmatter = loaded.document.frontmatter;
       const status = shownStatus(loaded.document, loaded.record);
-      const scenarios = scenarioStateOf(loaded.document.requirement);
-      const clarify = clarifyStateOf(loaded.document.requirement);
+      const scenarios = status.draft?.scenarios ?? scenarioStateOf(loaded.document.requirement);
+      const clarify = status.draft?.clarify ?? clarifyStateOf(loaded.document.requirement);
       const { recordedPaths } = await import("../domain/task.js");
       const changed = recordedPaths(loaded.record);
       const worktree = taskCheckout(loaded.root, loaded.stored.dir, loaded.record.worktreeEnabled);
@@ -205,7 +205,8 @@ export function registerTaskCommands(program: Command): void {
       const lines = [
         `标题: ${frontmatter.title}`,
         `ID: ${frontmatter.id}`,
-        `状态: ${status.text}${status.stale ? "（确认后改过需求，需要重新 task ready）" : ""}`,
+        `状态: ${status.text}`,
+        ...(status.draft === null ? [] : [`下一步: ${draftNextAction(status.draft, id)}`]),
         `验证: ${frontmatter.verification}`,
         `优先级: ${frontmatter.priority}`,
         `父任务: ${frontmatter.parent ?? "无"}`,

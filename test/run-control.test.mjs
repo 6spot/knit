@@ -258,7 +258,7 @@ test("没派发过时给出下一步", (t) => {
 
   assert.equal(
     status(dir, draft),
-    `任务: 还没确认（${draft}）\n状态: draft\n还没有派发过\n下一步: 先确认需求（knit task ready ${draft}）\n`,
+    `任务: 还没确认（${draft}）\n状态: draft（待完善）\n还没有派发过\n下一步: 缺少目标与范围、缺少完成条件。请先补齐需求，用户确认后运行 knit task ready ${draft}\n`,
   );
   assert.equal(
     status(dir, ready.id),

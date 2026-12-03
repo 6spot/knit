@@ -2,8 +2,6 @@ import { locateProject } from "../application/project-root.js";
 import { readTask, type LoadedTask, type TaskSummary } from "../application/task-store.js";
 import { readWorkflow } from "../application/project-config.js";
 import type { WorktreeCleanup, WorktreeIntegration } from "../application/worktree.js";
-import type { TaskRecord } from "../contracts/task.js";
-import { currentStatus, type TaskDocument } from "../domain/task.js";
 import type { WorkflowDefinition } from "../domain/workflow.js";
 
 /** 面向用户的任务标识：`标题（id）`。 */
@@ -42,15 +40,6 @@ export function loadTask(dir: string, id: string): LoadedTask | null {
     return null;
   }
   return result.task;
-}
-
-/** 显示用的状态；`stale` 表示文件里写着已确认，但确认之后需求被改过。 */
-export function shownStatus(document: TaskDocument, record: TaskRecord): { text: string; stale: boolean } {
-  const status = currentStatus(document, record);
-  return {
-    text: status === "active" ? `active(${document.frontmatter.stage})` : status,
-    stale: status !== document.frontmatter.status,
-  };
 }
 
 /** 读取并校验项目的流程文件；文件不存在或有问题时把原因写到标准错误，返回 null。 */

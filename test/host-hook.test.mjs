@@ -223,8 +223,8 @@ test("AGY 从 stdin 注入、按会话去重，选择和状态变化后刷新", 
   assert.equal(state().digests.discussion, initialState.digests.discussion);
   assert.equal(state().digests.status, undefined);
   const selected = await injected();
-  assert.match(selected, /^状态: draft$/m);
-  assert.ok(selected.includes(`下一步: 先确认需求（knit task ready ${task.id}）`));
+  assert.match(selected, /^状态: draft（待完善）$/m);
+  assert.ok(selected.includes(`下一步: 缺少目标与范围、缺少完成条件。请先补齐需求，用户确认后运行 knit task ready ${task.id}`));
   assert.ok(selected.includes(`目录: ${dirname(task.file)}`));
   assert.deepEqual(standardPaths(selected), []);
 

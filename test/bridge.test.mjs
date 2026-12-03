@@ -188,7 +188,7 @@ test("按标题筛选并限制列表、查看详情、按原因取消并检索�
   }).created);
   const call = (args) => bridge.tool("knit_task", args);
   const list = await call({ action: "list", grep: "-alpha", limit: 1 });
-  assert.deepEqual(text(list).split("\n"), [`P2  ${tasks[0].id}  draft  -Alpha one`, "仅显示前 1 条，共 2 条"]);
+  assert.deepEqual(text(list).split("\n"), [`P2  ${tasks[0].id}  draft（待完善）  -Alpha one`, "仅显示前 1 条，共 2 条"]);
   const shown = await call({ action: "show", taskId: tasks[0].id });
   assert.match(text(shown), /^标题: -Alpha one$/m);
   assert.deepEqual(bridge.entries, []);
@@ -475,8 +475,8 @@ test("草稿切换、取消选择和待交付任务：每轮保留讨论规范�
     const selected = bridge.entries.at(-1).content;
     assert.deepEqual(paths(selected), []);
     assert.match(selected, new RegExp(`^任务: .+（${task.id}）$`, "m"));
-    assert.match(selected, /^状态: draft$/m);
-    assert.match(selected, new RegExp(`^下一步: 先确认需求（knit task ready ${task.id}）$`, "m"));
+    assert.match(selected, /^状态: draft（待完善）$/m);
+    assert.match(selected, new RegExp(`^下一步: 缺少目标与范围、缺少完成条件。请先补齐需求，用户确认后运行 knit task ready ${task.id}$`, "m"));
     assert.doesNotMatch(selected.slice(selected.indexOf("任务:")), /<standard/);
   }
   await bridge.tool("knit_task", { action: "use" });

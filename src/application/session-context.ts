@@ -7,6 +7,7 @@ import { batchOf, lastPassedReview, nextStep, sessionStage } from "../domain/pro
 import { verificationEvidence } from "../domain/report.js";
 import { standardsForStage, type Standard } from "../domain/standards.js";
 import { currentStatus, type TaskDocument } from "../domain/task.js";
+import { draftReadinessOf } from "../domain/task-requirements.js";
 import type { WorkflowDefinition } from "../domain/workflow.js";
 import { renderStandard } from "./handoff.js";
 import { loadStandards, readWorkflow } from "./project-config.js";
@@ -18,9 +19,26 @@ import { arbitrationNotice, limitNotice, RUNS_DIR } from "./run-prepare.js";
 import { readTask, shownTaskDirectory, taskCommit, type LoadedTask, type TaskRefusal } from "./task-store.js";
 import { taskCheckout, taskWorktree } from "./worktree.js";
 
+export function shownStatus(document: TaskDocument, record: TaskRecord) {
+  const status = currentStatus(document, record);
+  const stale = status !== document.frontmatter.status;
+  const draft = status === "draft" ? draftReadinessOf(document.requirement, document.frontmatter.verification) : null;
+  const text = draft !== null ? `draft（${draft.reasons.length ? "待完善" : "待确认"}${stale ? "，确认后改过需求" : ""}）`
+    : status === "active" ? `active(${document.frontmatter.stage})` : status;
+  return { status, stale, text, draft };
+}
+
+export function draftNextAction(draft: ReturnType<typeof draftReadinessOf>, id: string, tools = false): string {
+  const command = tools ? `knit_task action=ready taskId=${id}` : `knit task ready ${id}`;
+  if (draft.reasons.length) return `${draft.reasons.join("、")}。请先补齐需求，用户确认后运行 ${command}`;
+  const assumptions = draft.clarify.assumed ? `，含 ${draft.clarify.assumed} 项未确认假设 [assumed]` : "";
+  return `需求已齐备${assumptions}，待用户确认（确认后运行 ${command}）`;
+}
+
 /** context、run status 和 run wait 展示同一份状态。 */
 export function buildTaskStatus(root: string, dir: string | null, workflow: WorkflowDefinition, document: TaskDocument, record: TaskRecord, batchId?: string) {
-  const status = currentStatus(document, record);
+  const display = shownStatus(document, record);
+  const status = display.status;
   const active = record.runs.find((run) => run.endedAt === null);
   const member = batchId === undefined ? active ?? record.runs.at(-1) : record.runs.find((run) => run.batchId === batchId);
   const batch = batchOf(record, member).map((run) => {
@@ -42,7 +60,7 @@ export function buildTaskStatus(root: string, dir: string | null, workflow: Work
   });
   const worktree = dir === null ? null : taskCheckout(root, dir, record.worktreeEnabled);
   return {
-    frontmatter: document.frontmatter, status, members,
+    frontmatter: document.frontmatter, status, statusText: display.text, draft: display.draft, members,
     worktree: worktree !== null && (record.worktreeEnabled === false || existsSync(join(worktree.path, ".git"))) ? worktree : null,
     stageName: workflow.stages.find((stage) => stage.id === members[0]?.run.stage)?.name ?? members[0]?.run.stage,
     next: active === undefined && (status === "ready" || status === "active") ? nextStep(workflow, document.frontmatter.verification, record) : null,
@@ -144,7 +162,7 @@ function nextActions(task: SessionTaskStatus, dispatchMode?: DispatchMode): stri
   const id = task.frontmatter.id;
   const status = task.status;
   const tools = dispatchMode === "tools";
-  if (status === "draft") return [`先确认需求（${tools ? `knit_task action=ready taskId=${id}` : `knit task ready ${id}`}）`];
+  if (task.draft !== null) return [draftNextAction(task.draft, id, tools)];
   if (status === "done") return [`用户授权后交付（${tools ? `knit_deliver taskId=${id}` : `knit deliver ${id}`}）`];
   if (status === "delivered" || status === "cancelled") return [`任务已结束，可取消选中（${tools ? "knit_task action=use，省略 taskId" : "knit context --unuse"}）`];
   const step = task.next;
@@ -170,7 +188,7 @@ function nextActions(task: SessionTaskStatus, dispatchMode?: DispatchMode): stri
 export function statusLines(task: SessionTaskStatus, dispatchMode?: DispatchMode): string[] {
   return [
     `任务: ${task.frontmatter.title}（${task.frontmatter.id}）`,
-    `状态: ${task.status === "active" ? `active(${task.frontmatter.stage})` : task.status}${task.status !== task.frontmatter.status ? "（确认后改过需求）" : ""}`,
+    `状态: ${task.statusText}`,
     ...(task.worktree === null ? [] : [`${task.record.worktreeEnabled === false ? "项目当前检出" : "Worktree"}: ${task.worktree.path}（${task.worktree.branch}）`]),
     ...(task.members.length ? task.members.flatMap((member) => [
       ...(member.run.batchId ? [`执行器: ${member.run.executor ?? member.run.id}`] : []),

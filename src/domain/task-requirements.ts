@@ -2,7 +2,9 @@
  * 需求部分里「完成条件」的行为场景和「待澄清」的未决项：纯函数，输入是 task.md 的需求部分。
  */
 
+import type { TaskFrontmatter } from "../contracts/task.js";
 import { linesOutsideFences } from "./markdown.js";
+import { headingsOf } from "./task.js";
 
 /** task.md「待澄清」区段：固定二级标题，位置在完成条件之后、相关资料之前。 */
 export const CLARIFY_HEADING = "## 待澄清";
@@ -135,6 +137,11 @@ const STEP_PATTERN = /^[-*+][ \t]+(?:\*\*(GIVEN|WHEN|THEN|AND)\*\*|(GIVEN|WHEN|T
  * 核心只核对结构，不区分 MUST／SHOULD／MAY，也不判断场景内容是否合理。
  */
 export function scenarioStateOf(taskMarkdown: string): ScenarioState {
+  const { scenarios, issues } = parseScenarios(taskMarkdown);
+  return { scenarios, issues };
+}
+
+function parseScenarios(taskMarkdown: string) {
   const found: Array<ScenarioIssue & { line: number }> = [];
   const requirements: RequirementNode[] = [];
   let inSection = false;
@@ -223,12 +230,14 @@ export function scenarioStateOf(taskMarkdown: string): ScenarioState {
   }
 
   const scenarios: AcceptanceScenario[] = [];
+  const validScenarios: AcceptanceScenario[] = [];
   const requirementNames = new Set<string>();
   let requirementNo = 0;
   for (const node of requirements) {
     if (!node.wellFormed) continue;
     requirementNo += 1;
-    if (requirementNames.has(node.name)) {
+    const duplicateRequirement = requirementNames.has(node.name);
+    if (duplicateRequirement) {
       found.push({ line: node.line, kind: "name_duplicate", message: `Requirement 名称重复：「${node.name}」` });
     }
     requirementNames.add(node.name);
@@ -240,7 +249,8 @@ export function scenarioStateOf(taskMarkdown: string): ScenarioState {
     for (const child of node.scenarios) {
       if (!child.wellFormed) continue;
       scenarioNo += 1;
-      if (scenarioNames.has(child.name)) {
+      const duplicateScenario = scenarioNames.has(child.name);
+      if (duplicateScenario) {
         found.push({ line: child.line, kind: "name_duplicate", message: `Scenario 名称重复：「${child.name}」（Requirement「${node.name}」）` });
       }
       scenarioNames.add(child.name);
@@ -252,7 +262,9 @@ export function scenarioStateOf(taskMarkdown: string): ScenarioState {
           message: `Scenario「${child.name}」（Requirement「${node.name}」）缺少 ${missing.join(" 与 ")}`,
         });
       }
-      scenarios.push({ id: `R${requirementNo}.S${scenarioNo}`, requirement: node.name, name: child.name, steps: child.steps });
+      const scenario = { id: `R${requirementNo}.S${scenarioNo}`, requirement: node.name, name: child.name, steps: child.steps };
+      scenarios.push(scenario);
+      if (!duplicateRequirement && !duplicateScenario && missing.length === 0) validScenarios.push(scenario);
     }
   }
   // 结构错误按文档顺序给出；同一行的多条保持发现顺序。
@@ -260,5 +272,26 @@ export function scenarioStateOf(taskMarkdown: string): ScenarioState {
     .map((issue, order) => ({ issue, order }))
     .sort((a, b) => a.issue.line - b.issue.line || a.order - b.order)
     .map(({ issue }) => ({ kind: issue.kind, message: issue.message }));
-  return { scenarios, issues };
+  return { scenarios, issues, validScenarioCount: validScenarios.length };
+}
+
+/** 只读提示。空区段也需要继续讨论，但不参与 task ready 的校验。 */
+export function draftReadinessOf(requirement: string, verification: TaskFrontmatter["verification"]) {
+  const lines = requirement.split(/\r?\n/);
+  const headings = headingsOf(lines).filter((heading) => heading.level <= 2);
+  const hasBody = (title: string) => {
+    const index = headings.findIndex((heading) => lines[heading.line]?.trimEnd() === title);
+    const heading = headings[index];
+    return heading !== undefined && lines.slice(heading.line + 1, headings[index + 1]?.line).some((line) => line.trim() !== "");
+  };
+  const clarify = clarifyStateOf(requirement);
+  const scenarios = parseScenarios(requirement);
+  const reasons = [
+    ...(hasBody("## 目标与范围") ? [] : ["缺少目标与范围"]),
+    ...(hasBody(ACCEPTANCE_HEADING) ? [] : ["缺少完成条件"]),
+    ...(clarify.blocking ? [`还有 ${clarify.blocking} 项 [blocking]`] : []),
+    ...(scenarios.issues.length ? ["场景写法有问题"] : []),
+    ...(verification === "independent" && scenarios.validScenarioCount === 0 ? ["独立审查缺少合法场景"] : []),
+  ];
+  return { reasons, clarify, scenarios };
 }

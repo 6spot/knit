@@ -159,7 +159,7 @@ test("Pi 扩展逐轮提示任务工具，确认失效时标出需求变化", as
   const file = join(dir, task.dir, "task.md");
   writeFileSync(file, readFileSync(file, "utf8").replace("加一个问候语。", "改成两句问候语。"));
   const stale = await turn();
-  assert.match(stale, /^状态: draft（确认后改过需求）$/m);
+  assert.match(stale, /^状态: draft（待确认，确认后改过需求）$/m);
   assert.match(stale, /此前注入的环节补充规范已不再适用/);
   assert.match(stale, /此前注入的避坑条目已不再适用/);
   assert.match(stale, /^下一步: .*knit_task action=ready/m);

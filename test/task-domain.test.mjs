@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { readMaterials } from "../dist/application/handoff.js";
 import { sha256Text } from "../dist/contracts/primitives.js";
-import { clarifyStateOf, scenarioStateOf } from "../dist/domain/task-requirements.js";
+import { clarifyStateOf, draftReadinessOf, scenarioStateOf } from "../dist/domain/task-requirements.js";
 import { currentStatus, headingsOf, parseTaskDocument, parseTaskRecord, referencesOf, renderTaskDocument, renderTaskRecord, requirementDigest, sectionOf, taskDocumentMayHaveId, unparsedTaskId } from "../dist/domain/task.js";
 import { project } from "./helpers/cli.mjs";
 
@@ -297,6 +297,27 @@ test("执行记录缺少必填字段时指出字段名", () => {
 const scenario = (name, steps = "- WHEN 执行操作\n- THEN 得到结果") => `#### Scenario: ${name}\n${steps}\n`;
 const THREE = `## 完成条件\n\n### Requirement: 第一需求\n${scenario("第一场景")}${scenario("第二场景")}\n### Requirement: 第二需求\n${scenario("第三场景")}`;
 const refs = scenarioStateOf(THREE).scenarios;
+
+test("草稿齐备提示逐项指出缺口，保留假设及合法场景数", () => {
+  const goal = "## 目标与范围\n显示问候语。\n";
+  const plain = "## 完成条件\n输出问候语。\n";
+  for (const [body, verification, reasons] of [
+    ["## 目标与范围\r\n  \r\n" + plain, "self", ["缺少目标与范围"]],
+    [goal + "## 完成条件\n\n## 待澄清\n- [assumed] 采用默认值", "none", ["缺少完成条件"]],
+    ["~~~\n" + goal + plain + "~~~", "self", ["缺少目标与范围", "缺少完成条件"]],
+    [goal + THREE + "\n## 待澄清\n- [blocking] 谁来验收？", "independent", ["还有 1 项 [blocking]"]],
+    [goal + plain, "independent", ["独立审查缺少合法场景"]],
+    [goal + plain, "self", []],
+    [goal + plain, "none", []],
+    [goal + plain + "### Requirement: 问候\n#### Scenario: 新用户\n- WHEN 登录", "independent", ["场景写法有问题", "独立审查缺少合法场景"]],
+  ]) {
+    assert.deepEqual(draftReadinessOf(body, verification).reasons, reasons, body);
+  }
+  const complete = draftReadinessOf(goal + THREE + "\n## 待澄清\n- [assumed] 使用中文", "independent");
+  assert.deepEqual(complete.reasons, []);
+  assert.equal(complete.clarify.assumed, 1);
+  assert.equal(complete.scenarios.validScenarioCount, 3);
+});
 
 test("解析：编号与两级名称、加粗等价、围栏、自由列表", () => {
   assert.deepEqual(refs.map(({ id, requirement, name }) => [id, requirement, name]), [["R1.S1", "第一需求", "第一场景"], ["R1.S2", "第一需求", "第二场景"], ["R2.S1", "第二需求", "第三场景"]]);
