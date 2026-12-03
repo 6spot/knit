@@ -342,6 +342,29 @@ test("Seatbelt 两种 external 配置都只允许写入必需的 CLI 状态", (t
   }
 });
 
+test("PreToolUse 放行 update_steps，仅为具备 exec 的普通命令登记授权", (t) => {
+  const root = agyTempDir();
+  t.after(() => rmSync(root, { recursive: true }));
+  for (const capabilities of [[], ["read", "exec"]]) {
+    const broker = new AgyBroker({ root, cwd: root, dir: join(root, "run"), capabilities }, join(root, "sock"), async () => ({}));
+    t.after(() => broker.stop());
+    const gate = (name, args) => broker.gate({ toolCall: { name, args } });
+    assert.deepEqual(gate("update_steps", { Steps: ["核对隔离"] }), { decision: "allow" });
+    const command = (args) => gate("run_command", { CommandLine: "pwd", ...args });
+    for (const args of [{}, { IsDaemon: false }]) {
+      const result = command(args);
+      assert.equal(result.decision, capabilities.includes("exec") ? "auto_approve" : "deny");
+    }
+    if (capabilities.includes("exec")) {
+      for (const args of [{ IsDaemon: true }, { RunPersistent: true }, { RequestedTerminalID: "fixture" }]) {
+        const result = command(args);
+        assert.equal(result.decision, "deny");
+        assert.match(result.reason, /Knit：run_command .*普通命令.*生命周期/);
+      }
+    }
+  }
+});
+
 test("Broker 对慢读 socket 暂停双流，命令启动失败和未领取授权可回收", isolated, async (t) => {
   const root = realpathSync.native(mkdtempSync("/tmp/knit-broker-"));
   const path = join(root, "sock");
@@ -1063,11 +1086,34 @@ async function independentRuns(suite) {
   });
 
   for (const tools of ["[read, write, exec]", "[read, write, exec, external, network]", "all", null]) {
+    check(`tools ${tools ?? "省略"} 下全局技能链接及真实目标受外层沙箱保护`, isolated, async (t) => {
+      const f = fixture(t, { tools });
+      const skills = join(f.home, ".agents/skills");
+      const cache = join(f.state, "cache");
+      const target = join(cache, "linked-skills");
+      const file = "demo/SKILL.md";
+      mkdirSync(dirname(skills), { recursive: true });
+      mkdirSync(join(target, dirname(file)), { recursive: true });
+      writeFileSync(join(target, file), "# Demo\n");
+      symlinkSync(target, skills);
+      const paths = [join(skills, file), join(target, file)];
+      // 缓存目录本身可写，只有链接目标受技能目录的拒写规则保护。
+      const control = join(cache, "probe");
+      writeFileSync(control, "cache");
+      await f.start({ configReads: paths, configWrites: [...paths, control] });
+      const run = await f.ended();
+      assert.equal(run.verdict, "pass", run.failure);
+      const result = readRows(f.transcripts()[0])[0];
+      const read = tools === "[read, write, exec]" ? "EPERM" : "allowed";
+      assert.deepEqual(result.configReads, [read, read]);
+      assert.deepEqual(result.configWrites, ["EPERM", "EPERM", "allowed"]);
+    });
+
     check(`tools ${tools ?? "省略"} 的 external 声明控制外层沙箱读取定制文本`, isolated, async (t) => {
       const f = fixture(t, { tools });
       const workspace = [".agents/skills/demo/SKILL.md", ".agents/rules/demo.md", ".agent/workflows/demo.md",
         "_agents/agents/demo.md", "_agent/skills.json", ".agents/agents.json", ".agents/rules.json"];
-      const home = [".gemini/antigravity-cli/skills/demo/SKILL.md", ".gemini/skills/demo/SKILL.md", ".gemini/config/rules/demo.md"]
+      const home = [".agents/skills/demo/SKILL.md", ".gemini/antigravity-cli/skills/demo/SKILL.md", ".gemini/skills/demo/SKILL.md", ".gemini/config/rules/demo.md"]
         .map((path) => join(f.home, path));
       mkdirSync(join(f.root, ".agent"));
       mkdirSync(join(f.root, "team-workflows"));

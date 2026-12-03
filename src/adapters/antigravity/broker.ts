@@ -17,7 +17,7 @@ const READ_TOOLS = new Set(["read_file", "view_file", "list_dir", "find_by_name"
 const WRITE_TOOLS = new Set(["write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content", "sed_file"]);
 const NETWORK_TOOLS = new Set(["search_web", "read_url_content", "open_browser_url", "read_browser_page", "browser_subagent"]);
 const EXTERNAL_TOOLS = new Set(["call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts"]);
-const LOCAL_TOOLS = new Set(["ask_question", "finish", "list_permissions", "wait", "wait_5_seconds"]);
+const LOCAL_TOOLS = new Set(["ask_question", "finish", "list_permissions", "update_steps", "wait", "wait_5_seconds"]);
 
 export { shellQuote };
 
@@ -129,7 +129,7 @@ exec ${client} "$KNIT_AGY_REQUEST"
     }
     if (name === "run_command") {
       if (!permits(this.launch.capabilities, "exec")) return deny("需要 exec");
-      if (typeof args.CommandLine !== "string" || !args.CommandLine.trim() || args.RunPersistent || args.RequestedTerminalID) {
+      if (typeof args.CommandLine !== "string" || !args.CommandLine.trim() || args.RunPersistent || args.RequestedTerminalID || args.IsDaemon) {
         return deny("需要普通命令及工作目录，Knit 管理命令的生命周期");
       }
       const cwd = typeof args.Cwd === "string" && args.Cwd ? this.realPath(resolve(this.launch.cwd, args.Cwd)) : this.launch.cwd;

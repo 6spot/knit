@@ -29,7 +29,7 @@ const WORKSPACE_EXTERNAL = [
 ];
 const HOME_EXTERNAL = [
   ...SOURCE_NAMES.map((name) => join(".gemini/config", name)),
-  ".gemini/antigravity-cli/skills", ".gemini/skills",
+  ".agents/skills", ".gemini/antigravity-cli/skills", ".gemini/skills",
 ];
 const startupSource = (path: string) => !TEXT_SOURCES.has(basename(path));
 const WORKSPACE_STARTUP = WORKSPACE_EXTERNAL.filter(startupSource);

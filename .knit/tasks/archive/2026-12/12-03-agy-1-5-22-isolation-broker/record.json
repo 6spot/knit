@@ -1,0 +1,44 @@
+{
+  "confirmedDigest": "9988aa141be0f626df40aff0e79a685bf9cf030f819cc55c8364b67891f1c4ce",
+  "worktreeEnabled": true,
+  "changedPaths": [
+    "docs/design/DESIGN.md",
+    "src/adapters/antigravity/broker.ts",
+    "src/adapters/antigravity/isolation.ts",
+    "test/antigravity.test.mjs"
+  ],
+  "runs": [
+    {
+      "id": "r-a028a958c987",
+      "stage": "implement",
+      "agent": "pi",
+      "startedAt": "2026-12-03T13:45:04.142Z",
+      "endedAt": "2026-12-03T13:53:33.163Z",
+      "verdict": null,
+      "failure": null,
+      "requirementDigest": "9988aa141be0f626df40aff0e79a685bf9cf030f819cc55c8364b67891f1c4ce",
+      "changedPaths": [
+        "docs/design/DESIGN.md",
+        "src/adapters/antigravity/broker.ts",
+        "src/adapters/antigravity/isolation.ts",
+        "test/antigravity.test.mjs"
+      ],
+      "sessionFile": ".knit/.runtime/runs/r-a028a958c987/session/2026-12-03T13-45-04-560Z_92216006-0f95-4838-99ac-1874bfa4e58c.jsonl",
+      "resumeId": "/Users/me/IdeaProjects/knit/.knit/.runtime/runs/r-a028a958c987/session/2026-12-03T13-45-04-560Z_92216006-0f95-4838-99ac-1874bfa4e58c.jsonl"
+    },
+    {
+      "id": "r-c4f65c2b4adc",
+      "stage": "review",
+      "agent": "antigravity",
+      "startedAt": "2026-12-03T13:53:56.063Z",
+      "endedAt": "2026-12-03T13:58:45.797Z",
+      "verdict": "pass",
+      "failure": null,
+      "requirementDigest": "9988aa141be0f626df40aff0e79a685bf9cf030f819cc55c8364b67891f1c4ce",
+      "changedPaths": [],
+      "sessionFile": "/Users/me/.gemini/antigravity-cli/brain/588dedb8-7ca3-4fb4-bd10-6ef4ba4d65a7/.system_generated/logs/transcript_full.jsonl",
+      "resumeId": "588dedb8-7ca3-4fb4-bd10-6ef4ba4d65a7"
+    }
+  ],
+  "authorization": "用户在授权选项中明确选择“按顺序交付第 1 至 4 项（推荐）”，授权这四项分别提交、归档、合并进 main 并清理对应工作树。"
+}
