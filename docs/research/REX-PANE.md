@@ -96,13 +96,14 @@ rex --autostart=false wait "$pane_block_id" -s "$REX_BLOCK"
 命令（参数和后台执行的一样，只是没有 `--mode rpc` 和 `--no-themes`）：
 
 ```
-/usr/bin/env -u PI_SESSION_ID … PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 KNIT_PANE_DIR=<执行目录> \
+/usr/bin/env -u PI_SESSION_ID … -u OSC7577_TOKEN PI_SKIP_VERSION_CHECK=1 KNIT_PANE_DIR=<执行目录> \
   pi --no-prompt-templates --no-approve --offline --no-mcp --no-skills --no-extensions \
      --extension <扩展文件的绝对路径> --session-dir <执行目录>/session \
      --tools read,grep,find,ls --provider <provider> --model <模型> \
      --append-system-prompt <执行目录>/system.md --session-id <uuid> --name "Knit worker session"
 ```
 
+- `-u OSC7577_TOKEN` 防止交互 Pi 向 Rex 登记一次性执行者的启动命令。
 - 不带 `--mode` 而且在终端里时 Pi 是交互界面，扩展里 `ctx.mode` 是 `"tui"`。
 - `--append-system-prompt` 的值是一个存在的文件时，Pi 读文件内容；系统提示里是内容，不是路径。
 - `--no-themes` 不能带：界面会因为找不到用户设置的主题报错。

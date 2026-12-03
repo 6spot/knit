@@ -262,7 +262,7 @@ export function signalProcessGroup(pid: number, signal: NodeJS.Signals, options:
   }
 }
 
-export const MAIN_SESSION_KEYS = ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL", "PI_OFFLINE"];
+export const MAIN_SESSION_KEYS = ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL", "PI_OFFLINE", "OSC7577_TOKEN"];
 
 export function executorEnv(): Record<string, string> {
   const env = { ...process.env } as Record<string, string>;

@@ -106,7 +106,6 @@ export function isolatedEnv(
   const env = executorEnv();
   if (options.offline !== false) env.PI_OFFLINE = "1";
   env.PI_SKIP_VERSION_CHECK = "1";
-  env.PI_TELEMETRY = "0";
   return { ...env, ...extra, ...PI_EXECUTOR_ENV };
 }
 
@@ -154,7 +153,7 @@ export function buildPiArgs(options: PiRuntimeOptions): string[] {
  * 所以写成 `/usr/bin/env -u … KEY=VALUE … pi 参数`，隔离的内容和 isolatedEnv 一样。
  */
 export function interactivePiCommand(options: PiRuntimeOptions, extra: Record<string, string>): string[] {
-  const env = { PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", ...extra, ...PI_EXECUTOR_ENV };
+  const env = { PI_SKIP_VERSION_CHECK: "1", ...extra, ...PI_EXECUTOR_ENV };
   return [
     "/usr/bin/env",
     ...MAIN_SESSION_KEYS.flatMap((key) => ["-u", key]),

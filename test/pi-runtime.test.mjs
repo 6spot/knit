@@ -8,6 +8,7 @@ import path from "node:path";
 import { PiConnectionClosedError, PiRpcConnection, signalProcessGroup } from "../dist/adapters/pi/connection.js";
 import { checkNativeSessionFile, inspectNativeSessionFile, piResumeSystemPrompt, verifiedPiResumeId } from "../dist/adapters/pi/native-file.js";
 import { PiAgentRuntime, buildPiArgs, interactivePiCommand, isolatedEnv } from "../dist/adapters/pi/runtime.js";
+import { executorEnv } from "../dist/infrastructure/process.js";
 
 const PI = process.env.PI_EXECUTABLE ?? "pi";
 const PROVIDER = process.env.PI_PROVIDER ?? "magpie";
@@ -90,11 +91,18 @@ test("Pi 恢复入口共用一次原生文件读取，等长改写立即使检�
   assert.equal(reads(), 3);
 });
 
-test("isolatedEnv 移除主会话变量并设置离线标志", () => {
+test("isolatedEnv 移除主会话变量并设置离线标志", (t) => {
+  const previous = process.env;
+  process.env = { ...previous, OSC7577_TOKEN: "host-token" };
+  t.after(() => { process.env = previous; });
+  delete process.env.PI_TELEMETRY;
+  assert.equal(executorEnv().OSC7577_TOKEN, undefined);
   const env = isolatedEnv({ EXTRA: "1", KNIT_PI_EXECUTOR: "0" });
   assert.equal(env.KNIT_PI_EXECUTOR, "1");
   assert.equal(env.PI_SESSION_ID, undefined);
   assert.equal(env.PI_SESSION_FILE, undefined);
+  assert.equal(env.OSC7577_TOKEN, undefined);
+  assert.equal(env.PI_TELEMETRY, undefined);
   assert.equal(env.PI_OFFLINE, "1");
   assert.equal(env.EXTRA, "1");
 });
@@ -440,7 +448,8 @@ test("Rex 窗格在 external 或全部能力下标记 Pi 执行者并清理主�
     const command = interactivePiCommand({ ...BASE, capabilities, tools: null }, { KNIT_PI_EXECUTOR: "0" });
     const envArgs = command.slice(1, command.indexOf(BASE.executablePath));
     assert.ok(envArgs.includes("KNIT_PI_EXECUTOR=1"));
-    for (const key of ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL", "PI_OFFLINE"]) {
+    assert.equal(envArgs.some(arg => arg.startsWith("PI_TELEMETRY=")), false);
+    for (const key of ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL", "PI_OFFLINE", "OSC7577_TOKEN"]) {
       assert.deepEqual(envArgs.slice(envArgs.indexOf(key) - 1, envArgs.indexOf(key) + 1), ["-u", key]);
     }
     assert.equal(envArgs.includes("PI_OFFLINE=1"), capabilities !== null);
