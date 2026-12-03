@@ -56,7 +56,7 @@ interface TurnStart {
 }
 
 interface Context {
-  ui?: { setStatus?(key: string, text: string | undefined): void };
+  ui?: { setWidget?(key: string, lines: string[] | undefined, options?: { placement: "aboveEditor" }): void };
   model?: { provider: string; id: string };
   thinkingLevel?: string;
   /** 当前分支上的全部会话记录，从最早到最新；压缩之前的也在。 */
@@ -187,17 +187,19 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
   const pending = new Map<string, PendingNotice>();
   const shellCalls = new Map<string, { run: ShellRunAction; finish: (success: boolean, lines?: string[], ui?: Context["ui"]) => void }[]>();
   const session = { closed: false, checkAfterCompaction: false };
-  const footer: { observed?: ObservedTask; timer?: NodeJS.Timeout } = {};
+  const widget: { observed?: ObservedTask; timer?: NodeJS.Timeout } = {};
   const refreshStatus = (ui: Context["ui"]) => {
     const tasks: RunningTask[] = [...waiting.values()];
-    if (footer.observed) tasks.push(footer.observed);
-    ui?.setStatus?.("knit", runningStatus(tasks));
-    if (tasks.length && ui?.setStatus) {
-      footer.timer ??= setInterval(() => refreshStatus(ui), 15_000).unref();
+    if (widget.observed) tasks.push(widget.observed);
+    const status = runningStatus(tasks);
+    if (status && ui?.setWidget) {
+      ui.setWidget("knit", [status], { placement: "aboveEditor" });
+      widget.timer ??= setInterval(() => refreshStatus(ui), 15_000).unref();
       return;
     }
-    clearInterval(footer.timer);
-    delete footer.timer;
+    ui?.setWidget?.("knit", undefined);
+    clearInterval(widget.timer);
+    delete widget.timer;
   };
   const trackRun = (action: RunParams["action"], taskId: string) => {
     const batch = action === "cancel" ? waiting.get(taskId) : undefined;
@@ -206,13 +208,13 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
     return (success: boolean, lines: string[] = [], ui?: Context["ui"]) => {
       if (success && action === "cancel" && !session.closed && (!batch || waiting.get(taskId) === batch)) {
         stopWaiting(waiting, taskId);
-        if (footer.observed?.taskId === taskId) delete footer.observed;
+        if (widget.observed?.taskId === taskId) delete widget.observed;
         refreshStatus(ui);
       }
       cancel?.resolve();
       if (success && !session.closed && action === "start") {
         const receipt = lines.find((line) => line.startsWith("已派发 ") && line.includes(`（${taskId}）：`));
-        if (footer.observed?.taskId === taskId) delete footer.observed;
+        if (widget.observed?.taskId === taskId) delete widget.observed;
         notifyWhenEnded(root, pi, waiting, pending, taskId, receipt, () => refreshStatus(ui));
       }
     };
@@ -297,9 +299,9 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
     const taskId = selectedTask(ctx);
     const wasWaiting = taskId !== null && waiting.has(taskId);
     const blocks = await readBlocks(root, taskId, cache);
-    if (!session.closed && ctx.ui?.setStatus && taskId === selectedTask(ctx)) {
-      footer.observed = taskId && !wasWaiting && !waiting.has(taskId)
-        ? observedTask(taskId, blocks.status, footer.observed) : undefined;
+    if (!session.closed && ctx.ui?.setWidget && taskId === selectedTask(ctx)) {
+      widget.observed = taskId && !wasWaiting && !waiting.has(taskId)
+        ? observedTask(taskId, blocks.status, widget.observed) : undefined;
       refreshStatus(ctx.ui);
     }
     return blocks;
@@ -427,7 +429,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
     shellCalls.forEach((calls) => calls.forEach(({ finish }) => finish(false)));
     shellCalls.clear();
     [...waiting.keys()].forEach((taskId) => stopWaiting(waiting, taskId));
-    delete footer.observed;
+    delete widget.observed;
     refreshStatus(ctx.ui);
   });
 }
