@@ -222,7 +222,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
     name: "knit_task",
     label: "Knit task",
     description:
-      "管理 Knit 任务。new 建一份草稿（要有 title），返回任务标题、编号、task.md 的路径、draft 状态和当前会话是否选中了它；new 不改变当前的任务选择，创建失败时返回原因，选择不变。use 选中一个任务（之后每一轮都能看到它的状态、下一步及补充的环节规范；不带 taskId 是取消选中），ready 确认需求，close 把任务记为完成并写下结果（要有 result），对 done 任务仅传 paths 可补录改动文件，show 按 taskId 查看任务详情，cancel 按 taskId 取消并归档任务（要有非空 reason），list 列出任务，可用 archive 查看归档、grep 匹配 ID 或标题、limit 限制条数。task.md 的正文用普通的读写工具直接改。",
+      "管理 Knit 任务。new 建一份草稿（要有 title），返回任务标题、编号、task.md 的路径、draft 状态和当前会话是否选中了它；new 不改变当前的任务选择，创建失败时返回原因，选择不变。use 选中一个任务（之后每一轮都能看到它的状态、下一步及补充的环节规范；不带 taskId 是取消选中），ready 确认需求，close 把任务记为完成并写下结果（要有 result），对 done 任务仅传 paths 可补录改动文件，show 按 taskId 查看任务详情，cancel 按 taskId 取消并归档任务（要有非空 reason），list 列出任务（默认只列当前未归档的活跃任务；仅在需要回溯历史任务时传 archive 为 true 改列已归档任务，可配 grep 匹配 ID 或标题、limit 限制条数）。task.md 的正文用普通的读写工具直接改。",
     parameters: {
       type: "object",
       properties: {
@@ -237,7 +237,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
         result: { type: "string" },
         paths: { type: "array", items: { type: "string" } },
         reason: { type: "string" },
-        archive: { type: "boolean" },
+        archive: { type: "boolean", description: "仅在需要回溯历史任务时设为 true，改列已归档任务；默认只列当前活跃任务" },
         limit: { type: "integer", minimum: 1 },
         grep: { type: "string" },
       },
