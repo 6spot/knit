@@ -64,6 +64,16 @@ row({ type: "INIT", args, cwd, settings, pid: process.pid,
   configReads: checkFiles(script.configReads, (file) => readFileSync(file)),
   configWrites: checkFiles(script.configWrites, (file) => appendFileSync(file, "")),
 });
+if (requestedId && script.resumeFailure) {
+  if (script.confirmResume === "hook") hook("SessionStart");
+  if (script.confirmResume === "event") console.log(JSON.stringify({ event: "init", conversation_id: requestedId }));
+  // agy 1.5.22 的启动错误直接写到 stdout，未恢复时不会先发 SessionStart 或 init。
+  writeFileSync(1, `${JSON.stringify({ event: "result", result: {
+    conversation_id: requestedId, status: "ERROR", response: "", error: `conversation "${requestedId}" not found`,
+    duration_seconds: 0.00007, usage: {}, finished_reason: "error", ...script.resumeFailure,
+  } })}\n`);
+  process.exit(1);
+}
 hook("SessionStart", script.pathFromTool ? { transcriptPath: null } : {});
 if (script.pauseAfterStart) await sleep(60_000);
 

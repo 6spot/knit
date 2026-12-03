@@ -322,20 +322,27 @@ class AgySession implements AgentSession {
   private background(line: string): void {
     const event = object(line);
     if (!event || typeof event.event !== "string") return;
-    if (!this.observeConversation(event.conversation_id ?? object(event.result)?.conversation_id)) return;
+    const result = object(event.result) ?? {};
+    const failedResult = event.event === "result" && result.status !== "SUCCESS";
+    const ranBeforeFailure = failedResult && typeof result.num_turns === "number" && result.num_turns > 0;
+    const error = errorText(result.error);
+    if (this.input.resume && !this.conversationId && failedResult && !ranBeforeFailure) {
+      // agy 1.5.20+ 在恢复失败的回执里也会回显请求的对话 ID。
+      const unavailable = /\bconversation(?:\s+(?:"[^"\n]*"|'[^'\n]*'|[\w-]+))?\s+(?:not found|does not exist)\b|\b(?:failed to|unable to|cannot|could not) (?:open|load|resume) (?:the )?(?:requested )?conversation\b/i;
+      if (result.num_turns === 0 || unavailable.test(error)) return this.startupError(error || String(result.status ?? "缺少后台状态"));
+    }
+    if (!this.observeConversation(event.conversation_id ?? result.conversation_id)) return;
     const step = object(event?.step_update);
     if (event?.event === "step_update" && step?.state === "ERROR") {
       const error = errorText(object(step.tool_info)?.error);
       if (error) this.backgroundErrors.push(error);
     }
-    if (event?.event !== "result") return;
-    const result = object(event.result) ?? {};
-    if (this.input.resume && !this.conversationId) return this.startupError(errorText(result.error) || "Antigravity 未确认原生对话 ID");
+    if (event.event !== "result") return;
+    if (this.input.resume && !this.conversationId && !ranBeforeFailure) return this.startupError(error || "Antigravity 未确认原生对话 ID");
     const denied = Array.isArray(result.denied_actions) ? result.denied_actions : [];
     const currentDenied = denied.slice(this.denied.every((entry, index) => JSON.stringify(entry) === JSON.stringify(denied[index])) ? this.denied.length : 0);
     this.denied = denied;
     const errors = this.backgroundErrors.splice(0);
-    const error = errorText(result.error);
     if (result.status === "SUCCESS" && error) errors.push(error);
     const failure = result.status === "SUCCESS" ? "" : error || String(result.status ?? "缺少后台状态");
     const outcome = resultOf(result.response, errors, currentDenied, failure);

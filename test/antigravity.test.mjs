@@ -205,6 +205,37 @@ test("显式 agent、模型和 effort 配置报告各自的行号", () => {
 // 先启动独立仓库的长用例。依赖进程环境或替换 fs 方法的用例在这一组结束后串行执行。
 test("独立仓库中的 Antigravity 执行", { concurrency: Math.min(10, availableParallelism()) }, independentRuns);
 
+test("后台恢复按首条失败回执、此前的确认和已执行轮次结算", isolated, async (t) => {
+  const f = agyFixture(t, t);
+  const resumeId = "old-conversation";
+  const missing = `conversation "${resumeId}" not found`;
+  for (const [resumeFailure, confirmResume, startup] of [
+    [{ num_turns: 0 }, null, true],
+    [{ num_turns: 0, error: "startup failed" }, null, true],
+    [{ error: "unable to open conversation" }, null, true],
+    [{}, null, true],
+    [{ num_turns: 0 }, "event", false],
+    [{ num_turns: 0 }, "hook", false],
+    [{ num_turns: 1 }, null, false],
+    [{ error: "backend unavailable" }, null, false],
+  ]) {
+    const dir = mkdtempSync(join(f.dir, "run-"));
+    process.env.KNIT_FAKE_AGY = JSON.stringify({ resumeFailure, confirmResume });
+    const session = new AntigravityExecutionAdapter().createSession({ root: f.root, cwd: f.root, dir,
+      capabilities: [], model: null, thinking: null, resume: { resumeId } });
+    try {
+      assert.equal(await session.start(), null);
+      const error = resumeFailure.error ?? missing;
+      assert.deepEqual(await session.prompt("修复两处边界"), startup
+        ? { report: null, failure: error, startupFailure: true }
+        : { report: null, failure: `Antigravity 执行出错：${error}` });
+      assert.equal(session.resumeId, startup ? null : resumeId);
+    } finally {
+      await session.stop();
+    }
+  }
+});
+
 test("后台 stop 等待 agy 退出时的整批尾行追加到日志", isolated, async (t) => {
   const root = agyTempDir();
   const dir = join(root, "runs/current");
@@ -746,7 +777,7 @@ async function independentRuns(suite) {
     assert.deepEqual(checks.slice(0, 2).map((check) => check.files), [[`./${file}`], [`./${file}`]]);
   });
 
-  for (const mode of ["stream", "pane", "missing", "incompatible", "wrong-id"]) {
+  for (const mode of ["stream", "pane", "missing", "incompatible", "wrong-id", "not-found-result", "ran-turn", "unknown-model"]) {
     check(`Antigravity 沙箱内返工会话 ${mode}`, isolated, async (t) => {
       const pane = mode === "pane" || mode === "incompatible";
       const f = fixture(t, { stage: "implement", tools: "[]", options: "    resume: true\n    prompt: .knit/agents/implement.md\n",
@@ -761,7 +792,7 @@ async function independentRuns(suite) {
       if (mode === "stream" || mode === "pane") {
         await f.start({ responses: [`KNIT_AGY_SUBMIT\n${reviewReport}`] });
       } else {
-        // 三种回退从一次已结算的审查开始。原会话和返工仍跑真实沙箱客户端。
+        // 从一次已结算的审查开始。原会话和返工仍跑沙箱客户端。
         const workflow = parseWorkflow(readFileSync(join(f.root, ".knit/workflow.yaml"), "utf8")).workflow;
         const input = { root: f.root, taskId: f.task.id, workflow };
         const prepared = prepareRun({ ...input, config: loadConfig(f.root).config, model: null });
@@ -773,8 +804,26 @@ async function independentRuns(suite) {
       const review = await f.ended();
       assert.equal(review.verdict, "changes_requested", review.failure);
       if (mode === "missing") rmSync(join(f.state, "conversations", `${first.resumeId}.db`));
-      await f.start({ rejectResume: mode === "incompatible", ignoreResume: mode === "wrong-id" }, "--instruction", "修复两处边界");
+      const resumeFailure = {
+        "not-found-result": { num_turns: 0 }, "ran-turn": { num_turns: 1 },
+        "unknown-model": { num_turns: 0, error: "unknown model: missing-model" },
+      }[mode];
+      await f.start({ rejectResume: mode === "incompatible", ignoreResume: mode === "wrong-id", resumeFailure }, "--instruction", "修复两处边界");
       const repair = await f.ended();
+      const missing = `conversation "${first.resumeId}" not found`;
+      if (resumeFailure) {
+        const events = readRows(join(runDir(f.root, repair), "session/agy.jsonl"));
+        assert.equal(events[0].result.conversation_id, first.resumeId);
+        assert.equal(events[0].result.error, resumeFailure.error ?? missing);
+        if (mode !== "not-found-result") {
+          assert.equal(repair.failure, mode === "ran-turn" ? `Antigravity 执行出错：${missing}` : resumeFailure.error);
+          assert.deepEqual(events.map((entry) => entry.event), ["result"]);
+          assert.doesNotMatch(readFileSync(join(runDir(f.root, repair), "worker.log"), "utf8"), /已自动回退新会话/);
+          return;
+        }
+        assert.deepEqual(events.map((entry) => entry.event), ["result", "init", "result"]);
+        assert.equal(events[1].conversation_id, repair.resumeId);
+      }
       assert.equal(repair.failure, null);
       const rows = readRows(join(f.brain, `${repair.resumeId}.jsonl`));
       const args = rows.findLast((row) => row.type === "INIT").args;
@@ -799,7 +848,8 @@ async function independentRuns(suite) {
       assert.equal(args.includes("--conversation"), false);
       assert.match(message, /你是实现环节的执行者/);
       assert.match(message, /<task /);
-      const reason = { missing: /对话不存在/, incompatible: /会话退出/, "wrong-id": /与请求不一致/ }[mode];
+      assert.ok(message.endsWith(readFileSync(join(runDir(f.root, repair), "message.md"), "utf8")));
+      const reason = { missing: /对话不存在/, incompatible: /会话退出/, "wrong-id": /与请求不一致/, "not-found-result": /conversation ".+" not found/ }[mode];
       assert.match(status, reason);
       assert.match(readFileSync(join(runDir(f.root, repair), "worker.log"), "utf8"), reason);
     });
