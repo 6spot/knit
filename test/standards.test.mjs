@@ -31,15 +31,16 @@ test("挑出适用某个环节的规范", (t) => {
   assert.deepEqual(standardsForStage(standards, "discuss"), builtin.slice(1));
 });
 
-test("没有声明环节的规范不挑", () => {
+test("未声明环节和显式空列表都只在点名时选取", () => {
   const standards = [
     parseStandard(".knit/standards/plain.md", "# 没有声明\n\n正文\n"),
     parseStandard(".knit/standards/untitled.md", "---\n---\n\n正文\n"),
     parseStandard(".knit/standards/empty.md", "---\ntitle: 空的\nstages: []\n---\n\n正文\n"),
   ];
+  assert.deepEqual(standards.map((standard) => standard.stages), [null, null, []]);
   for (const standard of standards) {
-    assert.deepEqual(standard.stages, []);
     assert.deepEqual(standard.problems, []);
+    assert.deepEqual(standardsForStage(standards, "implement", new Set([standard.path])), [standard]);
   }
   for (const stage of ["discuss", "implement", "review", "deliver"]) {
     assert.deepEqual(standardsForStage(standards, stage), []);
@@ -68,18 +69,18 @@ test("清单保留手写内容、围栏和换行，空分区及未选分区不�
 
 test("声明写坏的规范不挑并说明问题", () => {
   const broken = parseStandard(".knit/standards/broken.md", "---\ntitle: [没有收尾\nstages: [implement]\n---\n\n正文\n");
-  assert.deepEqual(broken.stages, []);
+  assert.equal(broken.stages, null);
   assert.match(broken.problems.join("\n"), /不是合法的 YAML/);
   assert.equal(broken.title, "broken");
 
   const scalar = parseStandard(".knit/standards/scalar.md", "---\ntitle: 写成了一个词\nstages: implement\n---\n\n正文\n");
-  assert.deepEqual(scalar.stages, []);
+  assert.equal(scalar.stages, null);
   assert.deepEqual(scalar.problems, ["字段 stages 的值不对：要写环节 id 的列表，例如 [implement, review]"]);
   assert.equal(scalar.title, "写成了一个词");
   assert.equal(scalar.body, "---\ntitle: 写成了一个词\nstages: implement\n---\n\n正文");
 
   const open = parseStandard(".knit/standards/open.md", "---\ntitle: 没有结束\nstages: [implement]\n\n正文\n");
-  assert.deepEqual(open.stages, []);
+  assert.equal(open.stages, null);
   assert.match(open.problems.join("\n"), /没有结束/);
 
   assert.deepEqual(standardsForStage([broken, scalar, open], "implement", new Set([broken.path, scalar.path, open.path])), []);
@@ -149,16 +150,18 @@ test("standards list：列出规范和各自适用的环节", (t) => {
     code: 0,
     stdout: builtin + ".knit/standards/delivery.md  交付规范  deliver  6 B\n" +
       ".knit/standards/development.md  开发规范  implement, review  6 B\n" +
-      ".knit/standards/edge.md  edge  没有声明适用的环节，不会注入  1023 B\n" +
-      ".knit/standards/kilobyte.md  kilobyte  没有声明适用的环节，不会注入  1.0 KB\n" +
-      ".knit/standards/rounded.md  rounded  没有声明适用的环节，不会注入  1.5 KB\n",
+      ".knit/standards/edge.md  edge  没有声明适用的环节，仅在点名时注入  1023 B\n" +
+      ".knit/standards/kilobyte.md  kilobyte  没有声明适用的环节，仅在点名时注入  1.0 KB\n" +
+      ".knit/standards/rounded.md  rounded  没有声明适用的环节，仅在点名时注入  1.5 KB\n",
     stderr: "",
   });
   assert.deepEqual(knit(projectWith(t, {}), "standards", "list"), { code: 0, stdout: builtin, stderr: "" });
 });
 
-test("standards list：标出不会注入的规范", (t) => {
+test("standards list：区分按需引用、未声明环节和开头声明错误", (t) => {
   const dir = projectWith(t, {
+    "domain.md": "---\ntitle: 业务规范\nstages: []\n---\n正文\n",
+    "missing.md": "---\ntitle: 仅有标题\n---\n正文\n",
     "plain.md": "# 没有声明\n\n正文\n",
     "scalar.md": "---\ntitle: 写成了一个词\nstages: implement\n---\n\n正文\n",
     "yaml.md": "---\ntitle: [未闭合\n---\n",
@@ -168,7 +171,9 @@ test("standards list：标出不会注入的规范", (t) => {
   assert.equal(listed.stderr, "");
   const [known, invalidYaml] = listed.stdout.split(".knit/standards/yaml.md  yaml  ");
   assert.equal(known, builtin +
-    ".knit/standards/plain.md  plain  没有声明适用的环节，不会注入  22 B\n" +
+    ".knit/standards/domain.md  业务规范  按需引用  6 B\n" +
+    ".knit/standards/missing.md  仅有标题  没有声明适用的环节，仅在点名时注入  6 B\n" +
+    ".knit/standards/plain.md  plain  没有声明适用的环节，仅在点名时注入  22 B\n" +
     ".knit/standards/scalar.md  写成了一个词  开头声明有问题，不会注入：" +
     "字段 stages 的值不对：要写环节 id 的列表，例如 [implement, review]  59 B\n");
   assert.match(invalidYaml, /^开头声明有问题，不会注入：开头声明不是合法的 YAML：/);

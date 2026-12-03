@@ -11,16 +11,16 @@ export interface Standard {
   /** 包内规范标识，或用 `/` 分隔的项目相对路径。 */
   readonly path: string;
   readonly title: string;
-  /** 适用的环节；空数组表示不交给任何环节。 */
-  readonly stages: readonly string[];
+  /** 自动选取的环节。显式空列表表示按需引用，null 表示没有有效声明。 */
+  readonly stages: readonly string[] | null;
   readonly body: string;
-  /** 开头声明的格式问题；有问题时 stages 是空数组，body 是全文。 */
+  /** 开头声明的格式问题；有问题时 body 是全文。 */
   readonly problems: readonly string[];
 }
 
 export function parseStandard(path: string, markdown: string): Standard {
   const parts = splitFrontmatter(markdown);
-  const whole = { path, title: basename(path, ".md"), stages: [], body: trimBlankLines(markdown.replaceAll("\r\n", "\n")) };
+  const whole = { path, title: basename(path, ".md"), stages: null, body: trimBlankLines(markdown.replaceAll("\r\n", "\n")) };
   if (parts.header === null) {
     return { ...whole, problems: parts.opened ? ["开头声明没有结束：字段之后要再用一行 --- 结束"] : [] };
   }
@@ -43,7 +43,7 @@ export function parseStandard(path: string, markdown: string): Standard {
   return {
     path,
     title: titled ? title.trim() : whole.title,
-    stages: problems.length === 0 && isStageList(stages) ? stages : [],
+    stages: problems.length === 0 && isStageList(stages) ? stages : null,
     body: problems.length === 0 ? trimBlankLines(parts.body) : whole.body,
     problems,
   };
@@ -57,7 +57,7 @@ export function standardsForStage(standards: readonly Standard[], stage: string,
       const body = pitfallsForStage(standard.body, stage);
       return body ? [{ ...standard, body }] : [];
     }
-    return standard.stages.includes(stage) || named?.has(standard.path) ? [standard] : [];
+    return standard.stages?.includes(stage) || named?.has(standard.path) ? [standard] : [];
   }).sort((left, right) => {
     const builtinFirst = Number(right.path.startsWith("knit:")) - Number(left.path.startsWith("knit:"));
     if (builtinFirst) return builtinFirst;

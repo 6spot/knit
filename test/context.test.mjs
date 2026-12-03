@@ -72,15 +72,17 @@ function standardsPart(dir, id, taskDir) {
 }
 
 test("各个状态给对应环节的规范", (t) => {
-  const dir = projectWith(t, [A, B, C]);
+  const domain = standard("billing.md", "结算规范", []);
+  const dir = projectWith(t, [A, B, C, domain]);
   const { id, file } = createTask(dir, { title: "加问候语", slug: "task", verification: "independent", priority: "P2", parent: null, dependsOn: [] }).created;
   const taskDir = dirname(file);
 
   assert.equal(standardsPart(dir, id, taskDir), "");
 
   const { document } = parseTaskDocument(readFileSync(join(dir, file), "utf8"));
-  writeFileSync(join(dir, file), renderTaskDocument({ ...document, requirement: REQUIREMENT }));
+  writeFileSync(join(dir, file), renderTaskDocument({ ...document, requirement: `${REQUIREMENT}\n\n- \`${domain.path}\` — 核对结算约定` }));
   assert.equal(confirmTask(dir, id).kind, "ready");
+  assert.doesNotMatch(contextLines(buildSessionContext(dir, id)).join("\n"), /结算规范的第一条/);
   assert.equal(standardsPart(dir, id, taskDir), `规范（implement 环节）:\n${B.block}`);
 
   ranStage(dir, id, null);

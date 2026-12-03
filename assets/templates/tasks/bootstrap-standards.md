@@ -30,7 +30,7 @@ stages: [implement, review]
 ## 完成条件
 
 - `.knit/standards/development.md` 存在，开头声明了 `stages: [implement, review]`。
-- `knit standards list` 列出了这份规范，输出里没有「不会注入」和「流程里没有的环节」。
+- `knit standards list` 列出了这份规范，输出里没有「没有声明适用的环节」「不会注入」或「流程里没有的环节」。
 - 用户看过这份规范并同意。
 
 ## 待澄清

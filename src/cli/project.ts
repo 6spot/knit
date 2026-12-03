@@ -117,8 +117,9 @@ function stagesColumn(standard: Standard, known: readonly string[]): string {
   if (standard.problems.length) return `开头声明有问题，不会注入：${standard.problems[0]}`;
   const sections = standard.path === PITFALLS_PATH ? pitfallSections(standard.body) : null;
   const stages = sections?.flatMap((section) => section.stages) ?? standard.stages;
+  if (stages === null) return "没有声明适用的环节，仅在点名时注入";
   const unknown = [...new Set(stages.filter((stage) => !known.includes(stage)))];
-  const label = sections === null ? (stages.join(", ") || "没有声明适用的环节，不会注入")
+  const label = sections === null ? (stages.join(", ") || "按需引用")
     : `分区：${sections.map((section) => section.heading).join(" / ") || "暂无"}`;
   return label + (unknown.length ? `（流程里没有的环节：${unknown.join("、")}）` : "");
 }

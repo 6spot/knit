@@ -42,8 +42,9 @@ test("系统提示里是角色文件和规范", (t) => {
     ".knit/standards/a.md": "---\ntitle: 甲规范\nstages: [implement, review]\n---\n\n甲的正文\n",
     ".knit/standards/b.md": "---\ntitle: 乙规范\nstages: [deliver]\n---\n\n乙的正文\n",
     ".knit/standards/c.md": "丙的正文\n",
+    ".knit/standards/domain.md": "---\ntitle: 结算规范\nstages: []\n---\n结算约定\n",
   });
-  const task = taskWith(dir, () => "- `.knit/standards/c.md#丙` — 点名追加的规范\n- `.knit/standards/a.md` — 本来就适用的规范");
+  const task = taskWith(dir, () => "- `.knit/standards/c.md#丙` — 点名追加的规范\n- `.knit/standards/a.md` — 本来就适用的规范\n- `.knit/standards/domain.md` — 核对结算约定");
   const handoff = assembleHandoff({ root: dir, worktree: dir, task, stage: IMPLEMENT, previous: null });
 
   assert.equal(
@@ -52,6 +53,7 @@ test("系统提示里是角色文件和规范", (t) => {
       "你是实现环节的执行者。\n\n只做任务写明的事。",
       '<standard path=".knit/standards/a.md" title="甲规范">\n甲的正文\n</standard>',
       '<standard path=".knit/standards/c.md" title="c">\n丙的正文\n</standard>',
+      '<standard path=".knit/standards/domain.md" title="结算规范">\n结算约定\n</standard>',
     ].join("\n\n"),
   );
   assert.deepEqual(handoff.problems, []);
