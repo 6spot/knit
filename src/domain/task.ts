@@ -162,6 +162,7 @@ export function renderTaskRecord(record: TaskRecord): string {
       changedPaths: run.changedPaths,
       sessionFile: run.sessionFile,
       resumeId: run.resumeId,
+      usage: run.usage,
     })),
     authorization: record.authorization,
   };

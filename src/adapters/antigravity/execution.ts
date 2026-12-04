@@ -7,6 +7,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import type { AgentAdapter, AgentLaunch, AgentResult, AgentSession } from "../../contracts/agent.js";
 import { runPaneSession, SESSION_FILE_LOCATOR } from "../../application/run-execute.js";
+import { rememberUsageStart } from "../../application/run-usage.js";
 import { executorEnv, signalProcessGroup, withFileLock } from "../../infrastructure/process.js";
 import { atomicWrite } from "../../infrastructure/fs.js";
 import { AgyBroker } from "./broker.js";
@@ -361,6 +362,9 @@ class AgySession implements AgentSession {
         this.nativeFile = file;
         this.transcriptCursor = this.input.resume && event === "SessionStart" && existsSync(file)
           ? statSync(file).size : 0;
+        if (this.pane && (event === "SessionStart" || !this.input.resume)) {
+          rememberUsageStart(this.input.dir, file, this.transcriptCursor);
+        }
       }
     }
     if (!this.pane || event !== "Stop" || payload.fullyIdle !== true) return {};

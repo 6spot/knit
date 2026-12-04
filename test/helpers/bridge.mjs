@@ -13,7 +13,7 @@ const cli = fileURLToPath(new URL("../../dist/cli/knit.js", import.meta.url));
  * `PATH` 最前面放一个链接或包装脚本，指向本次构建的 CLI。执行者场景使用空目录。
  * 返回 `{ tool, fire, entries, messages, definitions }`：调用工具、触发事件、会话记录、桥接发出的消息及工具声明。
  */
-export async function loadBridge(t, dir, { onMessage = () => {}, executor = false, symlink = false, projection = "buildSessionContext", sessionManager, withWidget = false } = {}) {
+export async function loadBridge(t, dir, { onMessage = () => {}, executor = false, symlink = false, projection = "buildSessionContext", sessionManager, withWidget = false, withUsage = false } = {}) {
   const bin = mkdtempSync(join(tmpdir(), "knit-bin-"));
   const path = process.env.PATH;
   const inheritedExecutor = process.env.KNIT_PI_EXECUTOR;
@@ -33,10 +33,10 @@ export async function loadBridge(t, dir, { onMessage = () => {}, executor = fals
   assert.equal(initialized.code, 0, initialized.stderr);
 
   const bridge = await import(pathToFileURL(join(dir, ".pi", "extensions", "knit.ts")).href);
-  return bridgeSession(bridge, onMessage, projection, sessionManager, withWidget);
+  return bridgeSession(bridge, onMessage, projection, sessionManager, withWidget, withUsage);
 }
 
-async function bridgeSession(bridge, onMessage, projection, sessionManager, withWidget) {
+async function bridgeSession(bridge, onMessage, projection, sessionManager, withWidget, withUsage) {
   const sessionId = randomUUID();
   const tools = new Map();
   const handlers = new Map();
@@ -65,6 +65,7 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager, with
     } : undefined,
     sessionManager: {
       getBranch: () => sessionManager?.getBranch() ?? entries,
+      getEntries: () => sessionManager?.getEntries() ?? entries,
       getSessionId: () => sessionManager?.getSessionId() ?? sessionId,
       ...(projection ? { [projection]: projectContext } : {}),
     },
@@ -78,6 +79,7 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager, with
     if (entry.type === "message") return sessionManager.appendMessage(entry.message);
     if (entry.type === "compaction") return sessionManager.appendCompaction(entry.summary, entry.firstKeptEntryId, 1000);
     if (entry.type === "custom") return sessionManager.appendCustomEntry(entry.customType, entry.data);
+    if (entry.type === "usage") return sessionManager.appendUsage(entry.kind, entry.provider, entry.model, entry.usage, entry.note);
     assert.equal(entry.type, "custom_message");
     return sessionManager.appendCustomMessageEntry(entry.customType, entry.content, entry.display, entry.details);
   };
@@ -85,6 +87,7 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager, with
     registerTool: (tool) => tools.set(tool.name, tool),
     on: (event, handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
     appendEntry: (customType, data) => append({ type: "custom", customType, data }),
+    ...(withUsage && { appendUsage: (record) => append({ type: "usage", ...record }) }),
     sendMessage: (message, options) => {
       onMessage(message, options);
       messages.push({ message, options });
@@ -93,7 +96,7 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager, with
   await bridge.default(api);
 
   return {
-    openSession: () => bridgeSession(bridge, () => {}, projection, undefined, withWidget),
+    openSession: () => bridgeSession(bridge, () => {}, projection, undefined, withWidget, withUsage),
     reload: async (restoredManager = sessionManager) => {
       sessionManager = restoredManager;
       tools.clear();

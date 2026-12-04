@@ -6,6 +6,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { canSkipHostCommand } from "../../application/host-command.js";
+import { findTask } from "../../application/task-store.js";
+import type { RunUsage, TaskRun } from "../../contracts/task.js";
+import { batchOf } from "../../domain/progress.js";
 
 interface ToolResult {
   content: { type: "text"; text: string }[];
@@ -37,6 +40,7 @@ interface Pi {
   }): void;
   /** 写一条扩展自己的会话记录，不进模型的上下文。 */
   appendEntry(customType: string, data: unknown): void;
+  appendUsage?(record: RunUsage & { kind: "knit"; note: string }): void;
   on(event: "before_agent_start", handler: (event: TurnStart, ctx: Context) => Promise<{ message: ContextMessage } | undefined>): void;
   on(event: "turn_end", handler: (event: { toolResults: unknown[]; entries: unknown[]; context?: { contextMessages: VisibleMessage[] } }, ctx: Context) => Promise<{ entries: unknown[] } | undefined>): void;
   on(event: "context_with_system", handler: (event: { messages: VisibleMessage[] }, ctx: Context) => Promise<{ messages: VisibleMessage[] } | undefined>): void;
@@ -62,6 +66,7 @@ interface Context {
   /** 当前分支上的全部会话记录，从最早到最新；压缩之前的也在。 */
   sessionManager: {
     getBranch(): SessionEntry[];
+    getEntries?(): SessionEntry[];
     getSessionId(): string;
     buildSessionContext?(): { messages: VisibleMessage[] };
     buildSessionProjection?(): { messages: VisibleMessage[] };
@@ -71,6 +76,10 @@ interface Context {
 interface SessionEntry {
   type: string;
   id: string;
+  kind?: string;
+  note?: string;
+  provider?: string;
+  model?: string;
   customType?: string;
   data?: unknown;
   details?: unknown;
@@ -184,8 +193,12 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
   }
   // 正在等执行结束的 knit run wait，按任务 id 记。派发成功时才启动：这个函数可能在没有会话的调用里运行。
   const waiting = new Map<string, BatchWait>();
+  const usageByTask = new Map<string, () => boolean>();
+  const recordUsage = (taskId: string) => {
+    if (usageByTask.get(taskId)?.()) usageByTask.delete(taskId);
+  };
   const pending = new Map<string, PendingNotice>();
-  const shellCalls = new Map<string, { run: ShellRunAction; finish: (success: boolean, lines?: string[], ui?: Context["ui"]) => void }[]>();
+  const shellCalls = new Map<string, { run: ShellRunAction; finish: (success: boolean, lines?: string[], ctx?: Context) => void }[]>();
   const session = { closed: false, checkAfterCompaction: false };
   const widget: { observed?: ObservedTask; timer?: NodeJS.Timeout } = {};
   const refreshStatus = (ui: Context["ui"]) => {
@@ -205,17 +218,21 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
     const batch = action === "cancel" ? waiting.get(taskId) : undefined;
     const cancel = batch && Promise.withResolvers<void>();
     if (batch && cancel) batch.cancel = Promise.all([batch.cancel, cancel.promise]);
-    return (success: boolean, lines: string[] = [], ui?: Context["ui"]) => {
+    return (success: boolean, lines: string[] = [], ctx?: Context) => {
       if (success && action === "cancel" && !session.closed && (!batch || waiting.get(taskId) === batch)) {
+        recordUsage(taskId);
         stopWaiting(waiting, taskId);
         if (widget.observed?.taskId === taskId) delete widget.observed;
-        refreshStatus(ui);
+        refreshStatus(ctx?.ui);
       }
       cancel?.resolve();
       if (success && !session.closed && action === "start") {
         const receipt = lines.find((line) => line.startsWith("已派发 ") && line.includes(`（${taskId}）：`));
         if (widget.observed?.taskId === taskId) delete widget.observed;
-        notifyWhenEnded(root, pi, waiting, pending, taskId, receipt, () => refreshStatus(ui));
+        recordUsage(taskId);
+        const charge = pi.appendUsage && ctx && usageForDispatch(root, pi, ctx, taskId, receipt);
+        if (charge) usageByTask.set(taskId, charge);
+        notifyWhenEnded(root, pi, waiting, pending, taskId, receipt, () => refreshStatus(ctx?.ui), () => recordUsage(taskId));
       }
     };
   };
@@ -270,7 +287,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
       const finish = params.action === "cancel" && params.runId !== undefined ? undefined : trackRun(params.action, params.taskId);
       const result = await run(root, params, ctx);
-      finish?.(!result.isError, result.content[0]!.text.split("\n"), ctx.ui);
+      finish?.(!result.isError, result.content[0]!.text.split("\n"), ctx);
       if (!result.isError && params.action === "start") result.content[0]!.text += `\n${waitingHint}`;
       return result;
     },
@@ -379,7 +396,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
       const success = !event.isError && (!run.needsReceipt || lines.some((line) => run.action === "start"
         ? line.startsWith("已派发 ") && line.includes(`（${run.taskId}）：`)
         : line.includes(`（${run.taskId}）的执行 `)));
-      finish(success, lines, ctx.ui);
+      finish(success, lines, ctx);
       return success && run.action === "start";
     });
     if (started.includes(true)) {
@@ -425,6 +442,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
   // 会话重新加载或重开之后不接着等：结果在下一轮的上下文里能看到，也可以用 status 查。
   pi.on("session_shutdown", async (_event, ctx) => {
     session.closed = true;
+    usageByTask.clear();
     pending.clear();
     shellCalls.forEach((calls) => calls.forEach(({ finish }) => finish(false)));
     shellCalls.clear();
@@ -647,8 +665,8 @@ async function run(root: string, params: RunParams, ctx: Context): Promise<ToolR
 }
 
 /** run wait 等到整批成员入账，stdout 包含各自的报告路径和结果。每次派发只启动一个等待进程。 */
-function notifyWhenEnded(root: string, pi: Pi, waiting: Map<string, BatchWait>, pending: Map<string, PendingNotice>, taskId: string, receipt: string | undefined, refreshStatus: () => void): void {
-  // 上一次执行刚结束、它的等待还没退出时：换成等这一次的。
+function notifyWhenEnded(root: string, pi: Pi, waiting: Map<string, BatchWait>, pending: Map<string, PendingNotice>, taskId: string, receipt: string | undefined, refreshStatus: () => void, recordUsage: () => void): void {
+  // 上一批可能已结算而 wait 回调还未执行。
   stopWaiting(waiting, taskId);
   const wait = startKnit(root, ["run", "wait", taskId, "--pi-notice"]);
   const stage = receipt?.split(`（${taskId}）：`).at(-1)?.replace(/（r-[^（）]+）.*$/, "");
@@ -661,12 +679,54 @@ function notifyWhenEnded(root: string, pi: Pi, waiting: Map<string, BatchWait>, 
     if (waiting.get(taskId) !== batch) return;
     waiting.delete(taskId);
     refreshStatus();
+    recordUsage();
     const message: RunNotice = {
       customType: "knit.run-ended", details: { taskId, notificationId: randomUUID() }, display: true,
       content: ended.code === 0 ? ended.stdout.trimEnd() : waitErrorNotice(taskId, receipt, ended),
     };
     pending.set(message.details.notificationId, { message, retried: false });
     pi.sendMessage(message, steer);
+  });
+}
+
+/** 绑定派发时的批次。通知重发只重发正文，已入账的模型分组可从宿主原生条目辨认。 */
+function usageForDispatch(root: string, pi: Pi, ctx: Context, taskId: string, receipt?: string): (() => boolean) | undefined {
+  const record = () => {
+    try { return findTask(root, taskId, { includeWorktrees: false })?.record; }
+    catch { return null; }
+  };
+  const dispatch = receipt?.split(`（${taskId}）：`).at(-1);
+  const runId = dispatch?.match(/（(r-[0-9a-f]{12})）/)?.[1] ?? record()?.runs.at(-1)?.id;
+  if (!runId) return;
+  const manager = ctx.sessionManager;
+  const owner = manager.getSessionId();
+  return () => {
+    if (manager.getSessionId() !== owner) return true;
+    const task = record();
+    if (!task) return false;
+    const members = batchOf(task, task.runs.find((run) => run.id === runId));
+    appendBatchUsage(pi, manager, taskId, members);
+    // worker 消失时，wait 可以先于 run cancel 的最终结算返回。
+    return members.every((run) => run.endedAt !== null);
+  };
+}
+
+export function appendBatchUsage(pi: Pick<Pi, "appendUsage">, manager: Context["sessionManager"], taskId: string, members: readonly TaskRun[]): void {
+  if (!pi.appendUsage) return;
+  const entries = manager.getEntries?.() ?? manager.getBranch();
+  const known = new Set(entries.filter((entry) => entry.type === "usage" && entry.kind === "knit")
+    .map((entry) => JSON.stringify([entry.note, entry.provider, entry.model])));
+  members.forEach((run) => {
+    if (!run.endedAt) return;
+    const note = `${taskId} ${run.stage} ${run.id}`;
+    run.usage?.forEach((group) => {
+      const key = JSON.stringify([note, group.provider, group.model]);
+      if (known.has(key)) return;
+      try {
+        pi.appendUsage!({ ...group, kind: "knit", note });
+        known.add(key);
+      } catch { /* 单组记账失败仍须发送唤醒消息。 */ }
+    });
   });
 }
 

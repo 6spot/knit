@@ -538,13 +538,16 @@ test("Broker 回收未结束时仍能答复钩子，命令等待回收且可提�
 
 test("后台同一 stream 会话只补报一次，省略 agy 参数，run wait 通知原 Pi", isolated, async (t) => {
   const f = agyFixture(t, t, { tools: "all" });
-  const bridge = await loadBridge(t, f.root, { onMessage: (message, options) => {
+  const bridge = await loadBridge(t, f.root, { withUsage: true, onMessage: (message, options) => {
     assert.equal(lastRun(f.root, f.task).verdict, "pass");
     assert.match(message.content, /^review（antigravity，.+）：审查通过$/m);
     assert.deepEqual(options, { deliverAs: "steer", triggerTurn: true });
   } });
   f.configure();
-  process.env.KNIT_FAKE_AGY = JSON.stringify({ retry: true });
+  process.env.KNIT_FAKE_AGY = JSON.stringify({ retry: true, resultsUsage: [
+    { input_tokens: 30384, output_tokens: 4, cache_read_tokens: 0, thinking_tokens: 0, total_tokens: 30388 },
+    { input_tokens: 30662, output_tokens: 8, cache_read_tokens: 30214, thinking_tokens: 0, total_tokens: 30670 },
+  ] });
   const started = await bridge.tool("knit_run", { action: "start", taskId: f.task.id }, { model: { provider: "host", id: "model" }, thinkingLevel: "high" });
   assert.equal(started.isError, undefined, started.content[0].text);
   const run = await f.ended();
@@ -558,6 +561,9 @@ test("后台同一 stream 会话只补报一次，省略 agy 参数，run wait �
   assert.match(transcript.findLast((row) => row.type === "USER_INPUT").content, /不要重新做一遍/);
   await until(() => bridge.messages.length > 0);
   assert.equal(spawnSync("pgrep", ["-f", `run wait ${f.task.id}`]).status, 1);
+  const records = bridge.entries.filter((entry) => entry.type === "usage");
+  assert.deepEqual(records.map(({ provider, model, note, usage }) => [provider, model, note, usage.totalTokens, usage.cost.total]),
+    [["antigravity", "test-model", `${f.task.id} review ${run.id}`, 60884, 0]]);
   assert.deepEqual(bridge.messages.map(({ message }) => message.content.split("\n")), [[
     `任务：加问候语（${f.task.id}）`, `review（antigravity，${run.id}）：审查通过`,
     `主会话下一步：核对之后运行 knit_task action=close taskId=${f.task.id} result=<总结>`, `报告：.knit/.runtime/runs/${run.id}/report.md`,
@@ -783,8 +789,9 @@ async function independentRuns(suite) {
       const f = fixture(t, { stage: "implement", tools: "[]", options: "    resume: true\n    prompt: .knit/agents/implement.md\n",
         rex: pane, extraStages: "  - id: review\n    agent: antigravity\n    tools: []\n    report: {verdict: [changes_requested, pass]}\n    onVerdict: {changes_requested: implement}\n" });
       // 窗格要核对 run start 登记的 worker 身份，两个窗格场景都走完整派发。
-      if (pane) await f.start({});
-      const first = pane ? await f.ended() : await f.complete({});
+      const usage = mode === "stream" || mode === "pane" ? { input_tokens: 2194, output_tokens: 611, cache_read_tokens: 7015 } : undefined;
+      if (pane) await f.start({ usage });
+      const first = pane ? await f.ended() : await f.complete({ usage });
       assert.equal(first.failure, null);
       assert.match(first.resumeId, /^[a-f0-9-]{36}$/);
       assert.notEqual(first.resumeId, first.sessionFile);
@@ -808,7 +815,7 @@ async function independentRuns(suite) {
         "not-found-result": { num_turns: 0 }, "ran-turn": { num_turns: 1 },
         "unknown-model": { num_turns: 0, error: "unknown model: missing-model" },
       }[mode];
-      await f.start({ rejectResume: mode === "incompatible", ignoreResume: mode === "wrong-id", resumeFailure }, "--instruction", "修复两处边界");
+      await f.start({ usage, rejectResume: mode === "incompatible", ignoreResume: mode === "wrong-id", resumeFailure }, "--instruction", "修复两处边界");
       const repair = await f.ended();
       const missing = `conversation "${first.resumeId}" not found`;
       if (resumeFailure) {
@@ -836,6 +843,11 @@ async function independentRuns(suite) {
       assert.ok(existsSync(join(runDir(f.root, repair), "report.md")));
       assert.deepEqual(repair.changedPaths, []);
       if (mode === "stream" || mode === "pane") {
+        assert.deepEqual(first.usage, [{ provider: "antigravity", model: "test-model", usage: {
+          input: 2194, output: 611, cacheRead: 7015, cacheWrite: 0, totalTokens: 9820,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        } }]);
+        assert.deepEqual(repair.usage, first.usage);
         assert.equal(repair.resumeId, first.resumeId);
         assert.equal(args[args.indexOf("--conversation") + 1], first.resumeId);
         assert.ok(message.includes(join(runDir(f.root, review), "report.md")));

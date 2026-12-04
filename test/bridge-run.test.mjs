@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { appendBatchUsage } from "../dist/adapters/pi/bridge.js";
 import { RUNS_DIR } from "../dist/application/run-prepare.js";
 import { buildSessionContext, piNoticeLines, statusLines } from "../dist/application/session-context.js";
 import { createTask, scanTasks } from "../dist/application/task-store.js";
@@ -22,6 +23,33 @@ const hint = "执行者在后台运行。无其他工作时直接结束当前轮
 const steer = { deliverAs: "steer", triggerTurn: true };
 const text = (result) => result.content[0].text;
 const widget = (line) => ["knit", [line], { placement: "aboveEditor" }];
+const usage = { input: 17, output: 5, cacheRead: 8, cacheWrite: 0, totalTokens: 30,
+  cost: { input: 0.02, output: 0.03, cacheRead: 0.01, cacheWrite: 0, total: 0.06 } };
+
+test("Pi 与 Antigravity 的混合批次按运行与模型补记，恢复和取消可重复处理", () => {
+  const task = "k-000000000001";
+  const piGroup = { provider: "p", model: "m", usage };
+  const agyGroup = { provider: "antigravity", model: "m", usage: { ...usage, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+  const members = [
+    { id: "r-000000000001", stage: "review", endedAt: "now", usage: [piGroup, { ...piGroup, model: "m2" }] },
+    { id: "r-000000000002", stage: "review", endedAt: null, usage: [agyGroup] },
+    { id: "r-000000000003", stage: "review", endedAt: "now" },
+  ];
+  const entries = [{ type: "usage", kind: "knit", note: `${task} review ${members[0].id}`, ...piGroup }];
+  const manager = { getEntries: () => entries, getBranch: () => [] };
+  const pi = { appendUsage: (record) => entries.push({ type: "usage", ...record }) };
+  appendBatchUsage({}, manager, task, members);
+  assert.equal(entries.length, 1);
+  appendBatchUsage(pi, manager, task, members);
+  assert.equal(entries.length, 2);
+  members[1].endedAt = "cancelled";
+  appendBatchUsage(pi, manager, task, members);
+  appendBatchUsage(pi, manager, task, members);
+  assert.deepEqual(entries.map((entry) => [entry.note, entry.provider, entry.model, entry.usage.cost.total]), [
+    [`${task} review ${members[0].id}`, "p", "m", 0.06], [`${task} review ${members[0].id}`, "p", "m2", 0.06],
+    [`${task} review ${members[1].id}`, "antigravity", "m", 0],
+  ]);
+});
 
 /** 保留 Pi 的调用 ID、原始 Bash 输出及错误位，允许测试延迟结果钩子。 */
 async function shell(bridge, dir, command, toolCallId, parentToolCallId) {
@@ -153,6 +181,7 @@ async function notificationBridge(t, script) {
   const { dir, bridge, outside } = await bridged(t, script, {
     symlink: true,
     withWidget: true,
+    withUsage: true,
     onMessage: (message, options) => {
       const run = scanTasks(dir).flatMap((task) => task.record?.runs ?? []).find((run) => message.content.includes(run.id));
       assert.ok(run, "通知指向实际执行记录");
@@ -185,7 +214,7 @@ async function ended(dir, task) {
 
 test("桥接派发透传模型、思考等级、多行指令与 fresh，立即返回并在结束时通知一次", async (t) => {
   const evidence = "node --test → 共 3 项，2 项通过，0 项失败，1 项跳过";
-  const { dir, bridge, outside, task } = await notificationBridge(t, (outside) => ({ waitFor: join(outside, "go"),
+  const { dir, bridge, outside, task } = await notificationBridge(t, (outside) => ({ waitFor: join(outside, "go"), nativeSession: true, usage,
     writes: [{ path: "src/a.ts", content: "export const a = 1;\n" }], texts: ["| 验证命令 | 最终结果 |\n| --- | --- |\n| `node --test` | **共 3 项，2 项通过，0 项失败，1 项跳过** |"] }));
   const other = await bridge.openSession();
   const workflow = join(dir, ".knit/workflow.yaml");
@@ -247,6 +276,11 @@ test("桥接派发透传模型、思考等级、多行指令与 fresh，立即�
   await bridge.fire("agent_settled", { aborted: true });
   await bridge.fire("session_compact", { reason: "manual" });
   assert.deepEqual(bridge.messages, [original, original]);
+  const charged = bridge.entries.filter((entry) => entry.type === "usage");
+  assert.equal(charged.length, 1);
+  assert.deepEqual(charged[0].usage, usage);
+  assert.deepEqual([charged[0].kind, charged[0].provider, charged[0].model, charged[0].note], ["knit", "p", "m", `${task.id} implement ${run.id}`]);
+  assert.equal(other.entries.filter((entry) => entry.type === "usage").length, 0);
   await bridge.fire("message_end", { message: { role: "custom", ...original.message } });
   await bridge.fire("agent_settled", { aborted: true });
   assert.equal(bridge.messages.length, 2);
@@ -332,9 +366,9 @@ test("两个任务同时执行，直接和嵌套 Bash 只通知发起会话", as
 });
 
 test("并行审查结束后通知一次，裁决用 stage 指定实现环节", async (t) => {
-  const { dir, bridge, outside, task } = await notificationBridge(t, () => ({ texts: ['```json\n{"verdict":"pass"}\n```'] }));
+  const { dir, bridge, outside, task } = await notificationBridge(t, () => ({ nativeSession: true, usage, texts: ['```json\n{"verdict":"pass"}\n```'] }));
   const gate = join(outside, "release");
-  writeFileSync(join(outside, "slow.json"), JSON.stringify({ waitFor: gate, texts: ['```json\n{"verdict":"changes_requested"}\n```'] }));
+  writeFileSync(join(outside, "slow.json"), JSON.stringify({ waitFor: gate, nativeSession: true, usage, texts: ['```json\n{"verdict":"changes_requested"}\n```'] }));
   const launcher = join(outside, "pi");
   writeFileSync(launcher, `#!/bin/sh\nfor arg do\n  if [ "$arg" = slow ]; then export KNIT_FAKE_PI="$(dirname "$0")/slow.json"; fi\ndone\nexec "${FAKE_PI}" "$@"\n`, { mode: 0o755 });
   process.env.KNIT_PI_BIN = launcher;
@@ -357,6 +391,10 @@ test("并行审查结束后通知一次，裁决用 stage 指定实现环节", a
   assert.equal(notice.message.customType, "knit.run-ended");
   assert.deepEqual(runs().map((run) => run.verdict), ["pass", "changes_requested"]);
   const [first, second] = runs();
+  const charges = bridge.entries.filter((entry) => entry.type === "usage");
+  assert.deepEqual(charges.map((entry) => [entry.model, entry.note, entry.usage]), [
+    ["fast", `${task.id} review ${first.id}`, usage], ["slow", `${task.id} review ${second.id}`, usage],
+  ]);
   assert.deepEqual(notice.message.content.split("\n"), [
     `任务：加问候语（${task.id}）`, "review：整批已结束（2 位执行者）",
     `主会话下一步：核对各成员的结论和报告并裁决分歧，再用 knit_run action=start taskId=${task.id} 派发，在 instruction 中填写裁决，可用 stage 指定环节。`,
@@ -374,7 +412,7 @@ test("并行审查结束后通知一次，裁决用 stage 指定实现环节", a
 });
 
 test("并发时嵌套 bash 取消一批后仍显示另一批，knit_run 取消最后一批后清除", async (t) => {
-  const { dir, bridge, outside, task } = await notificationBridge(t, (outside) => ({ waitFor: join(outside, "release") }));
+  const { dir, bridge, outside, task } = await notificationBridge(t, (outside) => ({ waitFor: join(outside, "release"), nativeSession: true }));
   const other = readyTask(dir);
   t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
   try {
@@ -384,6 +422,10 @@ test("并发时嵌套 bash 取消一批后仍显示另一批，knit_run 取消�
       const runId = lastRun(dir, active).id;
       await waitUntil(() => waitersOf(active).length === 1 && processesOf(runId).length >= 2, "桥接与假 Pi 都已启动");
     }
+    const chargedRun = lastRun(dir, task);
+    const session = join(dir, RUNS_DIR, chargedRun.id, "session/fake.jsonl");
+    await waitUntil(() => existsSync(session), "执行者已创建原生会话");
+    appendFileSync(session, JSON.stringify({ type: "message", message: { role: "assistant", provider: "fake", model: "model", usage } }) + "\n");
     const beforeCancel = bridge.widgets.length;
     const cancel = await shell(bridge, dir, `env FLAG=yes knit run cancel ${task.id}`, "code/1", "code");
     assert.equal(cancel.result.status, 0, cancel.result.stderr);
@@ -404,6 +446,8 @@ test("并发时嵌套 bash 取消一批后仍显示另一批，knit_run 取消�
     await Promise.all([task, other].filter((active) => lastRun(dir, active)).map((active) => ended(dir, active)));
   }
   assert.deepEqual([task, other].map((active) => lastRun(dir, active).failure), ["已取消", "已取消"]);
+  const charges = bridge.entries.filter((entry) => entry.type === "usage");
+  assert.deepEqual(charges.map((entry) => [entry.note, entry.usage]), [[`${task.id} implement ${lastRun(dir, task).id}`, usage]]);
   await waitUntil(() => waitersOf(other).length === 0, "取消后 knit run wait 退出");
   assert.deepEqual(bridge.messages, []);
 });

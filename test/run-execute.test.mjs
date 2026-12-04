@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -8,6 +8,7 @@ import { loadConfig } from "../dist/application/project-config.js";
 import { executeRun } from "../dist/application/run-execute.js";
 import { finishRun } from "../dist/application/run-finish.js";
 import { prepareRun } from "../dist/application/run-prepare.js";
+import { collectRunUsage, rememberUsageStart } from "../dist/application/run-usage.js";
 import { lastPassedReview, stageEntries } from "../dist/domain/progress.js";
 import { parseTaskRecord } from "../dist/domain/task.js";
 import { parseWorkflow } from "../dist/domain/workflow.js";
@@ -16,6 +17,61 @@ import { agents, readyTask, runProject, worktreeOf } from "./helpers/run.mjs";
 
 // macOS 的 /usr/bin/git 会再启动工具链中的 Git。临时仓库可以直接用同一安装。
 if (process.platform === "darwin") process.env.PATH = `${git(process.cwd(), "--exec-path")}:${process.env.PATH}`;
+
+const usage = { input: 10, output: 5, cacheRead: 2, cacheWrite: 1, totalTokens: 18,
+  cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, total: 10 } };
+
+test("结算按 Pi 原生分组汇总有效条目，续聊从原文件的字节起点计数", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "knit-pi-usage-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "原生.jsonl");
+  const assistant = { type: "message", message: { role: "assistant", provider: "p", model: "alias", responseModel: "served", usage } };
+  const run = { agent: "pi", startedAt: new Date().toISOString() };
+  writeFileSync(file, JSON.stringify(assistant) + "\n");
+  writeFileSync(join(dir, "resume-id.txt"), file);
+  rememberUsageStart(dir, file);
+  appendFileSync(file, [JSON.stringify(assistant), "{truncated", ...[
+    { type: "usage", kind: "cache_warm", provider: "p", model: "served", usage },
+    { type: "compaction", tokensBefore: 50000, usage }, { type: "branch_summary", usage },
+    { type: "message", message: { role: "toolResult", usage } },
+    { type: "message", message: { role: "user", usage } }, { type: "usage", provider: "p", model: "broken", usage: { input: -1 } },
+    { type: "usage", provider: "q", model: "served", usage: { ...usage, reasoning: 3 } },
+  ].map((row) => JSON.stringify(row))].join("\n"));
+  const groups = collectRunUsage(dir, dir, run, file);
+  assert.deepEqual(groups.map(({ provider, model, usage }) => [provider, model, usage.totalTokens, usage.cost.total]), [
+    ["p", "served", 36, 20], ["Tools", "summaries", 54, 30], ["q", "served", 18, 10],
+  ]);
+  assert.equal(groups[2].usage.reasoning, 3);
+  assert.deepEqual(collectRunUsage(dir, dir, run, join(dir, "missing.jsonl")), []);
+});
+
+test("AGY 后台同一对话只累计步骤一次，只有累计 result 时取末次有效统计", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "knit-agy-usage-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "session"));
+  const file = join(dir, "session/agy.jsonl");
+  const steps = [
+    { input_tokens: 30384, output_tokens: 4, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 30388 },
+    { input_tokens: 278, output_tokens: 4, thinking_tokens: 2, cache_read_tokens: 30214, total_tokens: 282 },
+  ];
+  const cumulative = { input_tokens: 30662, output_tokens: 8, thinking_tokens: 2, cache_read_tokens: 30214, total_tokens: 30670 };
+  const result = (usage) => ({ event: "result", result: { conversation_id: "original", status: "SUCCESS", usage } });
+  const done = (step_index, usage) => ({ event: "step_update", step_update: { conversation_id: "original", state: "DONE", step_index, usage } });
+  const read = (entries) => {
+    writeFileSync(file, entries.map((row) => JSON.stringify(row)).join("\n") + '\n{"unclosed"');
+    return collectRunUsage(dir, dir, { agent: "antigravity" }, file);
+  };
+  const expected = [{ provider: "antigravity", model: "default", usage: { input: 30662, output: 8, cacheRead: 30214, cacheWrite: 0,
+    totalTokens: 60884, reasoning: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }];
+  assert.deepEqual(read([done(2, steps[0]), result(steps[0]), done(4, steps[1]), done(4, steps[1]), result(cumulative)]), expected);
+  assert.deepEqual(read([result(steps[0]), result(cumulative), result({ input_tokens: "bad" })]), expected);
+  assert.deepEqual(read([result(steps[0]), done(4, steps[1]), done(4, steps[1])]), expected);
+  writeFileSync(join(dir, "resume-id.txt"), "original");
+  const resumed = result(cumulative);
+  resumed.result.model = "served";
+  const [onlyNewStep] = read([done(4, steps[1]), resumed]);
+  assert.deepEqual([onlyNewStep.model, onlyNewStep.usage.input, onlyNewStep.usage.output, onlyNewStep.usage.cacheRead], ["served", 278, 4, 30214]);
+});
 
 const workflowOf = (dir) => parseWorkflow(readFileSync(join(dir, ".knit/workflow.yaml"), "utf8")).workflow;
 const lastRun = (dir, task) => JSON.parse(readFileSync(join(dir, task.dir, "record.json"), "utf8")).runs.at(-1);
@@ -366,7 +422,7 @@ test("审查 API 失败、报告失败后重派恢复原生会话，最后才计
   assert.match(resumeMessage(second), /<main-instruction>\n核对剩余测试/);
   assert.match(resumeMessage(second), /<worktree-changes base="HEAD">\n未跟踪文件：\npartial.txt/);
   assert.equal(readFileSync(join(second.worktree.path, "partial.txt"), "utf8"), "partial work\n");
-  pi.script({ nativeSession: true, previousModel: "model", texts: ["报告没有 JSON"] });
+  pi.script({ nativeSession: true, previousModel: "model", usage, texts: ["报告没有 JSON"] });
   assert.deepEqual(await execute(dir, task, second), []);
   assert.equal(valueOf(pi.args(), "--session"), failed.resumeId);
   assert.equal(valueOf(pi.args(), "--model"), "replacement");
@@ -379,7 +435,7 @@ test("审查 API 失败、报告失败后重派恢复原生会话，最后才计
   const third = prepare(dir, task);
   assert.match(resumeMessage(third), /报告读不出来.*检查当前 Worktree 状态/);
   assert.doesNotMatch(resumeMessage(third), /HTTP 429/);
-  pi.script({ nativeSession: true, texts: [PASS] });
+  pi.script({ nativeSession: true, usage, texts: [PASS] });
   assert.deepEqual(await execute(dir, task, third), []);
   assert.equal(valueOf(pi.args(), "--session"), failed.resumeId);
   assert.equal(pi.messages().at(-1), resumeMessage(third));
@@ -388,6 +444,7 @@ test("审查 API 失败、报告失败后重派恢复原生会话，最后才计
   assert.equal(lastRun(dir, task).verdict, "pass");
   assert.equal(stageEntries(record(), "review"), 1);
   assert.equal(lastPassedReview(record()).id, third.id);
+  assert.deepEqual(record().runs.map((item) => item.usage?.map((group) => group.usage.totalTokens)), [undefined, [36], [18]]);
 });
 
 for (const mode of ["deleted", "rejected"]) {

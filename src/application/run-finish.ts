@@ -13,6 +13,7 @@ import { atomicWrite } from "../infrastructure/fs.js";
 import { withTaskRunLock } from "./run-control.js";
 import { RUNS_DIR } from "./run-prepare.js";
 import { logWorkerError, readSessionFile } from "./run-execute.js";
+import { collectRunUsage } from "./run-usage.js";
 import { findTask, saveTask } from "./task-store.js";
 import { changesBetween, fingerprint, protectedChanges, takeSnapshot, type WorkspaceSnapshot } from "./workspace.js";
 import { taskCheckout } from "./worktree.js";
@@ -29,6 +30,7 @@ export interface FinishRunInput {
   readonly failure: string | null;
   readonly sessionFile: string | null;
   readonly resumeId?: string | null;
+  readonly model?: string | null;
 }
 
 /** 返回问题的列表；空的表示记好了。 */
@@ -83,6 +85,7 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
       return { file: null, error: `读取会话路径失败：${String(error)}` };
     }
   })();
+  const usage = collectRunUsage(root, dir, run, session.file, input.model);
   const failure = [input.failure, snapshotFailure, violation, cleanupFailure, session.error].filter(Boolean).join("；") || null;
   const declared = input.workflow.stages.find((stage) => stage.id === run.stage)?.report;
   const verdict = failure === null && input.verdict && declared && Object.hasOwn(declared, "verdict") ? input.verdict : null;
@@ -109,6 +112,7 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
             changedPaths: changes.changedPaths.filter((path) => !path.startsWith(`${stored.dir}/`) && (claimed === null || claimed.has(path))),
             resumeId: input.resumeId ?? null,
             sessionFile: recordedSessionPath(root, session.file),
+            ...(usage.length > 0 && { usage }),
           }
           : item,
       ),

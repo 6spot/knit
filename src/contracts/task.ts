@@ -2,7 +2,7 @@
  * 任务的两个文件：`task.md` 的开头字段和 `record.json` 的结构。
  * 解析和写回在 domain/task.ts。
  */
-import { arr, bool, nullable, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, int, nullable, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { AgentNameSchema, WORKFLOW_STAGE_ID_PATTERN } from "./workflow.js";
 
 export const RUNS_DIR = ".knit/.runtime/runs";
@@ -28,6 +28,17 @@ export const TaskFrontmatterSchema = obj({
 });
 export type TaskFrontmatter = Static<typeof TaskFrontmatterSchema>;
 
+const tokens = int({ minimum: 0 });
+const dollars = num({ minimum: 0 });
+export const ModelUsageSchema = obj({
+  input: tokens, output: tokens, cacheRead: tokens, cacheWrite: tokens, totalTokens: tokens,
+  reasoning: opt(tokens), cacheWrite1h: opt(tokens), imageOutput: opt(tokens),
+  cost: obj({ input: dollars, output: dollars, cacheRead: dollars, cacheWrite: dollars, total: dollars,
+    totalFromProvider: opt(bool()) }),
+});
+const RunUsageSchema = obj({ provider: str({ minLength: 1 }), model: str({ minLength: 1 }), usage: ModelUsageSchema });
+export type RunUsage = Static<typeof RunUsageSchema>;
+
 export const TaskRunSchema = obj({
   id: str({ minLength: 1 }),
   stage: str({ pattern: WORKFLOW_STAGE_ID_PATTERN }),
@@ -44,6 +55,7 @@ export const TaskRunSchema = obj({
   changedPaths: arr(str({ minLength: 1 })),
   sessionFile: nullable(str({ minLength: 1 })),
   resumeId: nullable(str({ minLength: 1 })),
+  usage: opt(arr(RunUsageSchema)),
 });
 export type TaskRun = Static<typeof TaskRunSchema>;
 

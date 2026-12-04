@@ -1,0 +1,49 @@
+{
+  "confirmedDigest": "b6d4c68243c9a06d84cbcf8dbab12e5081ae8520f5e8d63e9ffc0974397066fa",
+  "worktreeEnabled": true,
+  "changedPaths": [
+    "docs/design/DESIGN.md",
+    "src/adapters/antigravity/execution.ts",
+    "src/adapters/pi/bridge.ts",
+    "src/application/run-execute.ts",
+    "src/application/run-finish.ts",
+    "src/application/run-usage.ts",
+    "src/contracts/task.ts",
+    "src/domain/task.ts",
+    "test/antigravity.test.mjs",
+    "test/bridge-run.test.mjs",
+    "test/helpers/bridge.mjs",
+    "test/helpers/fake-agy.mjs",
+    "test/helpers/fake-pi.mjs",
+    "test/run-execute.test.mjs"
+  ],
+  "runs": [
+    {
+      "id": "r-4a21d31e0ceb",
+      "stage": "implement",
+      "agent": "pi",
+      "startedAt": "2026-12-03T23:34:35.692Z",
+      "endedAt": "2026-12-04T00:43:27.278Z",
+      "verdict": null,
+      "failure": null,
+      "requirementDigest": "b6d4c68243c9a06d84cbcf8dbab12e5081ae8520f5e8d63e9ffc0974397066fa",
+      "changedPaths": [],
+      "sessionFile": ".knit/.runtime/runs/r-4a21d31e0ceb/session/2026-12-03T23-34-36-253Z_6dcb4c2e-172e-464f-b226-a3995ce144d1.jsonl",
+      "resumeId": "/Users/me/IdeaProjects/knit/.knit/.runtime/runs/r-4a21d31e0ceb/session/2026-12-03T23-34-36-253Z_6dcb4c2e-172e-464f-b226-a3995ce144d1.jsonl"
+    },
+    {
+      "id": "r-156ce208dfc7",
+      "stage": "review",
+      "agent": "antigravity",
+      "startedAt": "2026-12-04T01:15:20.451Z",
+      "endedAt": "2026-12-04T01:28:23.539Z",
+      "verdict": "pass",
+      "failure": null,
+      "requirementDigest": "b6d4c68243c9a06d84cbcf8dbab12e5081ae8520f5e8d63e9ffc0974397066fa",
+      "changedPaths": [],
+      "sessionFile": "/Users/me/.gemini/antigravity-cli/brain/4a2e8d84-b0f2-43ac-8c57-da51a2afb0c7/.system_generated/logs/transcript_full.jsonl",
+      "resumeId": "4a2e8d84-b0f2-43ac-8c57-da51a2afb0c7"
+    }
+  ],
+  "authorization": "用户选择“交付，并临时收起这两份改动”，授权在任务分支提交并归档第 6 项、合入本地 main、清理任务工作树和分支，随后恢复并核对这两份等待提示改动。"
+}

@@ -53,6 +53,7 @@ const successfulMessage = () => ({
   role: "assistant",
   content: script.stringContent ? lastText : [{ type: "text", text: lastText }],
   stopReason: "stop",
+  ...(script.usage && { provider: arg("--provider"), model: activeModel, usage: script.usage }),
 });
 
 log({ args });

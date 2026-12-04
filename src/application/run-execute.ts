@@ -11,6 +11,7 @@ import { recordedProcess } from "../infrastructure/process.js";
 import { atomicWrite } from "../infrastructure/fs.js";
 import { PANE_FILE, registerPane, stopPaneProcesses } from "./run-control.js";
 import { finishRun } from "./run-finish.js";
+import { rememberUsageStart } from "./run-usage.js";
 import { RUNS_DIR } from "./run-prepare.js";
 import { findTask } from "./task-store.js";
 import { taskCheckout } from "./worktree.js";
@@ -74,6 +75,7 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
   const issue = agent.checkResume ? agent.checkResume(resume.resumeId, launch.cwd) : "客户端不支持恢复";
   if (issue !== null) return fresh(issue);
 
+  if (run.agent === "pi") rememberUsageStart(launch.dir, resume.resumeId);
   logSessionMode(launch.dir, "正在恢复原会话");
   const resumed = await execute({ ...launch, resume });
   const startupError = resumed.failure ?? "恢复启动失败";

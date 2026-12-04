@@ -124,7 +124,7 @@ const emit = (event) => console.log(JSON.stringify(event));
 const submit = 'KNIT_AGY_SUBMIT\n审查完成\n```json\n{"verdict":"pass"}\n```';
 const turn = (message) => row({ type: "USER_INPUT", content: message });
 const stop = (response, executionNum) => {
-  row({ source: "MODEL", type: "PLANNER_RESPONSE", content: response });
+  row({ source: "MODEL", type: "PLANNER_RESPONSE", content: response, ...(script.usage && { model: "test-model", ...script.usage }) });
   return hook("Stop", { fullyIdle: true, executionNum, terminationReason: "NO_TOOL_CALL" });
 };
 const interactive = args.includes("--prompt-interactive");
@@ -166,8 +166,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     conversation_id: conversationId, step_index: 2, state: "ERROR", step_type: "tool", tool_name: "write_file",
     tool_info: { name: "write_file", error: { type: "TOOL_ERROR", message: "Matches user-configured deny rule" } },
   } });
+  const usage = script.resultsUsage?.[messages.length - 1] ?? script.usage;
   emit({ event: "result", result: {
-    conversation_id: conversationId, status: "SUCCESS",
+    conversation_id: conversationId, status: "SUCCESS", ...(usage && { model: "test-model", usage }),
     response: script.responses?.[messages.length - 1] ?? (script.denied ? "必要的工具操作被拒绝" :
       script.retry && (messages.length === 1 || script.invalidAgain) ? "KNIT_AGY_SUBMIT\n缺少结论" : submit),
     ...(script.denied ? { error: "Tool permission denied", denied_actions: [{ action: "write_file", display_name: "Edit" }] } : {}),
