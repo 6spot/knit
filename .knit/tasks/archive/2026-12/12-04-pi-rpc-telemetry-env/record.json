@@ -1,0 +1,51 @@
+{
+  "confirmedDigest": "86eaa0af9ecbb6bc11ec636628b5c2f624b73189430820fb8914e8f81cf30c1f",
+  "worktreeEnabled": true,
+  "changedPaths": [
+    "docs/AGENT-INTEGRATION.md",
+    "docs/VALIDATION.md",
+    "src/infrastructure/process.ts",
+    "test/pi-runtime.test.mjs"
+  ],
+  "runs": [
+    {
+      "id": "r-2012b87edb54",
+      "stage": "implement",
+      "agent": "pi",
+      "startedAt": "2026-12-04T03:45:11.827Z",
+      "endedAt": "2026-12-04T03:52:21.744Z",
+      "verdict": null,
+      "failure": null,
+      "requirementDigest": "86eaa0af9ecbb6bc11ec636628b5c2f624b73189430820fb8914e8f81cf30c1f",
+      "changedPaths": [
+        "src/infrastructure/process.ts",
+        "test/pi-runtime.test.mjs"
+      ],
+      "sessionFile": ".knit/.runtime/runs/r-2012b87edb54/session/2026-12-04T03-45-13-266Z_89793bee-511b-432f-b2b4-03fe11767611.jsonl",
+      "resumeId": "/Users/me/IdeaProjects/knit/.knit/.runtime/runs/r-2012b87edb54/session/2026-12-04T03-45-13-266Z_89793bee-511b-432f-b2b4-03fe11767611.jsonl",
+      "usage": [
+        {
+          "provider": "magpie",
+          "model": "remote/group/astra",
+          "usage": {
+            "input": 116378,
+            "output": 6163,
+            "cacheRead": 744448,
+            "cacheWrite": 0,
+            "reasoning": 457,
+            "totalTokens": 866989,
+            "cost": {
+              "input": 0.931024,
+              "output": 0.24652,
+              "cacheRead": 0.2977792000000001,
+              "cacheWrite": 0,
+              "total": 1.4753232000000005,
+              "totalFromProvider": false
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "authorization": "用户明确选择“交付修复并归档主任务”，授权将本项修复提交、归档并合入本地 main，清理任务工作树和分支。"
+}

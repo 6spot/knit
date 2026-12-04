@@ -8,7 +8,6 @@ import path from "node:path";
 import { PiConnectionClosedError, PiRpcConnection, signalProcessGroup } from "../dist/adapters/pi/connection.js";
 import { checkNativeSessionFile, inspectNativeSessionFile, piResumeSystemPrompt, verifiedPiResumeId } from "../dist/adapters/pi/native-file.js";
 import { PiAgentRuntime, buildPiArgs, interactivePiCommand, isolatedEnv } from "../dist/adapters/pi/runtime.js";
-import { executorEnv } from "../dist/infrastructure/process.js";
 
 const PI = process.env.PI_EXECUTABLE ?? "pi";
 const PROVIDER = process.env.PI_PROVIDER ?? "magpie";
@@ -91,18 +90,11 @@ test("Pi 恢复入口共用一次原生文件读取，等长改写立即使检�
   assert.equal(reads(), 3);
 });
 
-test("isolatedEnv 移除主会话变量并设置离线标志", (t) => {
-  const previous = process.env;
-  process.env = { ...previous, OSC7577_TOKEN: "host-token" };
-  t.after(() => { process.env = previous; });
-  delete process.env.PI_TELEMETRY;
-  assert.equal(executorEnv().OSC7577_TOKEN, undefined);
+test("isolatedEnv 设置离线标志并保留执行者标记", () => {
   const env = isolatedEnv({ EXTRA: "1", KNIT_PI_EXECUTOR: "0" });
   assert.equal(env.KNIT_PI_EXECUTOR, "1");
   assert.equal(env.PI_SESSION_ID, undefined);
   assert.equal(env.PI_SESSION_FILE, undefined);
-  assert.equal(env.OSC7577_TOKEN, undefined);
-  assert.equal(env.PI_TELEMETRY, undefined);
   assert.equal(env.PI_OFFLINE, "1");
   assert.equal(env.EXTRA, "1");
 });
@@ -404,6 +396,35 @@ const BASE = {
   sessionDir: "/repo/.knit/.runtime/pi-sessions",
   sessionId: "native-1",
 };
+
+for (const preset of [true, false]) {
+  test(`父环境${preset ? "预置" : "缺少"} OSC7577_TOKEN 和 PI_TELEMETRY 时隔离 Pi 执行者`, (t) => {
+    const parent = { ...process.env, OSC7577_TOKEN: "host-sample", PI_TELEMETRY: "host-sample" };
+    if (!preset) {
+      delete parent.OSC7577_TOKEN;
+      delete parent.PI_TELEMETRY;
+    }
+    const previous = process.env;
+    process.env = parent;
+    t.after(() => { process.env = previous; });
+    const { root } = makeWorkspace(t, "env");
+    const probe = path.join(root, "probe.mjs");
+    writeFileSync(probe, `#!${process.execPath}
+const keys = ["OSC7577_TOKEN", "PI_TELEMETRY"];
+console.log(JSON.stringify(keys.map(key => Object.hasOwn(process.env, key))));
+`, { mode: 0o755 });
+    const [command, ...args] = interactivePiCommand({ ...BASE, executablePath: probe }, {});
+    const results = {
+      RPC: spawnSync(probe, [], { env: isolatedEnv(), encoding: "utf8" }),
+      Rex: spawnSync(command, args, { encoding: "utf8" }),
+    };
+    for (const [route, result] of Object.entries(results)) {
+      assert.equal(result.status, 0, `${route}: ${result.error ?? result.stderr}`);
+      t.diagnostic(`${route} ${result.stdout.trim()}`);
+      assert.deepEqual(JSON.parse(result.stdout), [false, false], route);
+    }
+  });
+}
 
 function argsOf(extra) {
   return buildPiArgs({ ...BASE, ...extra });

@@ -69,7 +69,7 @@ stages:
 
 ### 已有接入的验收记录
 
-- **Pi 1.8.0 与 Antigravity 1.5.22** 在 macOS 上实测了 Pi 后台和 Rex 窗格派发、运行提示、唤醒与用量，以及 Antigravity 的工具门禁、技能发现、后台续聊回退和原生子 Agent 钩子。Pi 后台执行者会继承宿主已有的 `PI_TELEMETRY`。[升级复验](VALIDATION.md#pi-180-与-antigravity-1522)
+- **Pi 1.8.0 与 Antigravity 1.5.22** 在 macOS 上实测了 Pi 后台和 Rex 窗格派发、运行提示、唤醒与用量，以及 Antigravity 的工具门禁、技能发现、后台续聊回退和原生子 Agent 钩子。用 `edde044` 安装版实测时，Pi 后台执行者继承了宿主的 `PI_TELEMETRY`。修复后，本地子进程验证了后台 RPC 与 Rex 窗格启动命令都会移除该变量。[升级复验与修复验证](VALIDATION.md#pi-180-与-antigravity-1522)
 
 - **Pi** 有真实 Pi 和模型从派发到交付、取消的记录，另有 Rex 窗格回退和 Pi 原生会话失效后重新交接的演练。[全流程演练](VALIDATION.md#slim-h1-2026-11) · [Rex 演练](VALIDATION.md#slim-rex-2026-11) · [原生续聊与回退](VALIDATION.md#adversarial-review-resume)
 - **Antigravity 1.5.13** 有真实主会话连续六轮从规范注入到交付的记录，也有真实执行者的 Worktree 隔离、Rex 同会话补报与 Pi 主会话续跑证据。[主会话与隔离](VALIDATION.md#multi-host-main-session) · [执行者 Rex 验收](../.knit/tasks/archive/2026-11/11-22-antigravity-cli-live-acceptance/evidence.md)
