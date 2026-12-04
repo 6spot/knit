@@ -1,0 +1,14 @@
+{
+  "confirmedDigest": "fd250b2deda7bbb683cc9a8303c117b92a8887e72eece3a901260609b87eca6e",
+  "changedPaths": [
+    ".knit/agents/implement.md",
+    ".knit/agents/review.md",
+    "assets/standards/delivery.md",
+    "assets/standards/discussion.md",
+    "assets/templates/agents/implement.md",
+    "assets/templates/agents/review.md",
+    "assets/templates/tasks/bootstrap-standards.md"
+  ],
+  "runs": [],
+  "authorization": "用户回复「交付安装」，同意交付任务 k-5eeca19f8b42"
+}
