@@ -2,6 +2,16 @@
 
 每节列出实测环境、观察结果和当次验收的边界。可用 `git ls-tree -r --name-only <提交号>` 查找含该节名称的原始记录目录，再用 `git show <提交号>:<文件路径>` 阅读原文。
 
+## Pi 1.8.0 与 Antigravity 1.5.22
+
+2026-12-04，macOS 27.2.1 arm64，Node 26.14.0，PATH 上的 Knit 0.1.0（安装来源 `edde044`），Rex 0.1.0-preview.25。在独立临时 Git 项目中，Pi 使用 `magpie/remote/group/astra`，Antigravity CLI 使用 `gemini-4-neon-high`。
+
+**Antigravity** 通过 `knit run start` 后台派发。受限执行者读取用户技能目录中的样本被拒，`update_steps` 返回 `OK`，带 `IsDaemon: true` 的 `run_command` 被拒。开放 `external` 和 `network` 后，客户端从启动时发现的技能描述读出随机样本，原生写入被拒，文件内容保持原值。后台续聊沿用同一原生会话并复述首轮回执。移除本次试验的会话数据库副本后，Knit 自动新开会话，原生记录包含完整需求和场景，新一轮判定为 `pass`。主会话插件首次注入讨论规范，后续调用去重。真实原生子 Agent 的两个钩子均未注入。
+
+**Pi** 分别从普通终端（GNU Screen）和 Rex 的交互式主会话调用 `knit_run start`，后台 RPC 和 Rex 窗格执行者均交报并正常结算。两端的输入框上方都出现运行提示，正常结束后清除，各出现一次 `[KNIT WAKE]`。主会话各有一条执行者用量记录，与运行记录及 `/session` 总数相符。
+
+**后台环境隔离未通过。** 在主会话预设两个键后，后台执行者实测 `OSC7577_TOKEN` 缺失、`PI_TELEMETRY` 存在。后台派发复制父进程环境，清理列表遗漏了后一个键。此次 Rex 窗格内两个键均缺失。发现后台问题后停止新增实测，取消路径上的提示清除尚待复验。数据库回退覆盖副本缺失，未单独制造数据库内容损坏或客户端拒识。脱敏运行摘要见验收任务 `k-e1930aa96532`，修复任务为 `k-0be4c27f5682`。
+
 ## slim-h1-2026-11
 
 2026-11-17，macOS 27.2.1 arm64，Node 26.3.0，Pi 1.5.2，模型 `magpie/group/deepseek`。原始记录提交 `e74bd6a`。
