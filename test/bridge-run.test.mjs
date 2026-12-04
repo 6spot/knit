@@ -19,7 +19,7 @@ import { readyTask, runProject, worktreeLine } from "./helpers/run.mjs";
 if (process.platform === "darwin") process.env.PATH = `${git(process.cwd(), "--exec-path")}:${process.env.PATH}`;
 
 const FAKE_PI = fileURLToPath(new URL("./helpers/fake-pi.mjs", import.meta.url));
-const hint = "执行者在后台运行。无其他工作时直接结束当前轮，等待自动通知，无需反复调用限时 wait 或 status。";
+const hint = "已派发的实现、验证等工作由执行者在后台完成。主会话只继续派发本批已确定的其余独立任务，派完立即结束当前轮，等待自动通知。等待期间不要轮询 wait 或 status。收到完成通知或用户新消息后再继续。";
 const steer = { deliverAs: "steer", triggerTurn: true };
 const text = (result) => result.content[0].text;
 const widget = (line) => ["knit", [line], { placement: "aboveEditor" }];
@@ -221,7 +221,8 @@ test("桥接派发透传模型、思考等级、多行指令与 fresh，立即�
   writeFileSync(workflow, readFileSync(workflow, "utf8").replace("model: fake/model\n", ""));
   process.env.PI_REASONING_LEVEL = "low";
   const instruction = "--修订第一项\n保留引号 ' 和空格";
-  const schema = bridge.definitions.find((tool) => tool.name === "knit_run").parameters;
+  const { description, parameters: schema } = bridge.definitions.find((tool) => tool.name === "knit_run");
+  assert.ok(description.includes(hint));
   assert.equal(schema.properties.instruction.type, "string");
   assert.equal(schema.properties.stage.type, "string");
   assert.ok(!schema.required.includes("stage"));

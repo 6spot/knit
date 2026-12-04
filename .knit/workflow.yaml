@@ -40,17 +40,17 @@ stages:
     agent: pi
     prompt: .knit/agents/implement.md
     resume: true
-    tools: [read, write, exec]
+    tools: [read, write, exec, external, network]
   - id: review
     name: 审查
     agent: antigravity
-    # model: gemini-3.8-flash-low
-    # thinking: high  # 普通审查建议 high，高风险改动可用 max
+    model: gemini-4-neon-high
+    thinking: high  # 普通审查建议 high，高风险改动可用 max
     prompt: .knit/agents/review.md
     resume: true
-    tools: [read, write, exec]
+    tools: [read, write, exec, external, network]
     # 多模型只读并行对抗审查示例（启用时删掉上面的单执行器 agent/model/thinking，并去掉 tools 里的 write）：
-    # tools: [read, exec]
+    # tools: [read, exec, external]
     # executors:
     #   - id: pi-review
     #     agent: pi

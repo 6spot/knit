@@ -127,7 +127,7 @@ interface ShellRunAction {
   needsReceipt?: true;
 }
 
-const waitingHint = "执行者在后台运行。无其他工作时直接结束当前轮，等待自动通知，无需反复调用限时 wait 或 status。";
+const waitingHint = "已派发的实现、验证等工作由执行者在后台完成。主会话只继续派发本批已确定的其余独立任务，派完立即结束当前轮，等待自动通知。等待期间不要轮询 wait 或 status。收到完成通知或用户新消息后再继续。";
 const steer = { deliverAs: "steer", triggerTurn: true } as const;
 
 interface CommandResult {

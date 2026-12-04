@@ -10,6 +10,7 @@
     "retainDays": 14
   },
   "worktree": {
+    "enabled": true,
     "setup": [
       "npm ci"
     ],

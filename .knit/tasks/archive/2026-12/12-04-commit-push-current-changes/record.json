@@ -1,0 +1,15 @@
+{
+  "confirmedDigest": "8a2b99c5d68777faac969845c301c0974344d36c39b010cd887f37472a6b7559",
+  "changedPaths": [
+    ".knit/config.json",
+    ".knit/standards/development.md",
+    ".knit/tasks/archive/2026-11/11-15-i1-builtin-standards-onboarding/record.json",
+    ".knit/workflow.yaml",
+    ".pi/agents/review-local.md",
+    "assets/templates/workflow.yaml",
+    "src/adapters/pi/bridge.ts",
+    "test/bridge-run.test.mjs"
+  ],
+  "runs": [],
+  "authorization": "用户明确要求“当前仓库全部提交推送”。"
+}
