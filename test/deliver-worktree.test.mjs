@@ -113,20 +113,18 @@ async function completed(t, tracked = false, ignored = false, device = null, bas
   return { root, task, worktree, archive: archiveDirOf(task), deliver, cli, message };
 }
 
-test("未合并的 Worktree 归档保留运行资料，合并后只在另一次交付成功时清理", async (t) => {
-  const { root, task, worktree, deliver, message } = await completed(t);
-  const file = join(root, task.dir, "record.json");
-  const record = JSON.parse(readFileSync(file, "utf8"));
-  record.runs[0].startedAt = "2000-01-01T00:00:00.000Z";
-  record.runs[0].endedAt = "2000-01-01T01:00:00.000Z";
-  writeFileSync(file, JSON.stringify(record));
+test("Worktree 交付保留本次运行目录，后续成功交付可在合并前回收超期资料", async (t) => {
+  const { root, task, deliver, message } = await completed(t);
+  const record = JSON.parse(readFileSync(join(root, task.dir, "record.json"), "utf8"));
   const run = join(root, ".knit/.runtime/runs", record.runs[0].id);
-  utimesSync(run, new Date(record.runs[0].endedAt), new Date(record.runs[0].endedAt));
+  const old = new Date("2000-01-01T00:00:00Z");
+  for (const entry of readdirSync(run, { recursive: true })) utimesSync(join(run, entry), old, old);
+  utimesSync(run, old, old);
   const options = { authorization: "user:delivery", messageFile: message };
-  assert.equal(deliver().kind, "delivered");
-  assert.equal(deliverTask(root, doneTask(root).id, options).cleanup.removed, 0);
+  const result = deliver();
+  assert.equal(result.kind, "delivered");
+  assert.equal(result.cleanup.removed, 0);
   assert.ok(existsSync(run));
-  git(root, "merge", "--no-edit", worktree.branch);
   const next = doneTask(root);
   const hook = join(root, ".git/hooks/pre-commit");
   mkdirSync(join(root, ".git/hooks"), { recursive: true });

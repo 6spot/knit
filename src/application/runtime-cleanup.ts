@@ -4,7 +4,7 @@ import { RUNS_DIR, type TaskRun } from "../contracts/task.js";
 import { parseTaskDocument, parseTaskRecord, unparsedTaskId } from "../domain/task.js";
 import { gitSync, pidAlive, withFileLock } from "../infrastructure/process.js";
 import { DEFAULT_RUNTIME_RETAIN_DAYS } from "./project-config.js";
-import { ARCHIVE_DIR, RECORD_FILE, TASK_FILE, taskDirectories } from "./task-store.js";
+import { RECORD_FILE, TASK_FILE, taskDirectories } from "./task-store.js";
 
 /** 交付已经成功。扫描出错时保留目录，删除过程中出错也要报告已清理的数量。 */
 export function cleanArchivedRuns(root: string, currentId: string, currentRuns: readonly TaskRun[], git: boolean,
@@ -17,15 +17,15 @@ export function cleanArchivedRuns(root: string, currentId: string, currentRuns: 
     const runtime = dirname(runs);
     const sessions = join(runtime, "host-sessions");
     const cutoff = Date.now() - retainDays * 86_400_000;
-    const currentIds = new Set(currentRuns.map((run) => run.id));
-    const present = new Set(directoryEntries(runs).filter((entry) => entry.isDirectory() && !currentIds.has(entry.name) &&
-      (lstatSync(join(runs, entry.name), { throwIfNoEntry: false })?.mtimeMs ?? Infinity) < cutoff).map((entry) => entry.name));
+    const protectedIds = new Set(currentRuns.map((run) => run.id));
+    const candidates = directoryEntries(runs).filter((entry) => entry.isDirectory() && !protectedIds.has(entry.name) &&
+      (lstatSync(join(runs, entry.name), { throwIfNoEntry: false })?.mtimeMs ?? Infinity) < cutoff);
     const sessionLocks = new Set(directoryEntries(sessions)
       .filter((entry) => entry.isFile() && /\.(json|lock)$/.test(entry.name) && expiredFile(join(sessions, entry.name), cutoff))
       .map((entry) => join(sessions, entry.name.endsWith(".lock") ? entry.name : `${entry.name}.lock`)));
     const taskLocks = directoryEntries(runtime).filter((entry) => entry.isFile() && /^k-.*\.lock$/.test(entry.name) &&
       entry.name !== `${currentId}.lock` && expiredFile(join(runtime, entry.name), cutoff));
-    if (!present.size && !sessionLocks.size && !taskLocks.length) return result;
+    if (!candidates.length && !sessionLocks.size && !taskLocks.length) return result;
     if (git || hasGitMarker(checkout)) {
       const paths = gitSync(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], checkout);
       if (paths.code !== 0) throw new Error(`无法确认 Git 主检出：${paths.stderr.trimEnd()}`);
@@ -38,14 +38,18 @@ export function cleanArchivedRuns(root: string, currentId: string, currentRuns: 
     try {
       if (taskLocks.length) cleanTaskLocks(checkout, runtime, taskLocks.map((entry) => entry.name), cutoff, result.warnings);
     } catch (error) { result.warnings.push(String(error)); }
-    if (!present.size) return result;
-    const archive = join(checkout, ARCHIVE_DIR);
-    if (!lstatSync(archive, { throwIfNoEntry: false })) return result;
-    if (realpathSync(archive) !== archive) throw new Error(`${ARCHIVE_DIR} 路径含符号链接`);
-    const eligible = expiredRunIds(checkout, currentId, cutoff, present);
-    for (const id of eligible) {
+    if (!candidates.length) return result;
+    for (const task of taskDirectories(checkout, "active")) {
+      const file = join(checkout, task.dir, RECORD_FILE);
+      const parsed = parseTaskRecord(readRegularFile(file));
+      if (!parsed.record) throw new Error(`${file}：${parsed.problems.join("，")}`);
+      parsed.record.runs.forEach((run) => protectedIds.add(run.id));
+    }
+    for (const { name: id } of candidates) {
+      if (protectedIds.has(id)) continue;
       const dir = join(runs, id);
       try {
+        if (!expiredTree(dir, cutoff)) continue;
         if (["worker.json", "pane.json"].some((name) => registeredPidAlive(join(dir, name)))) continue;
         rmSync(dir, { recursive: true });
         result.removed++;
@@ -108,34 +112,9 @@ function removeExpiredFiles(lock: string, session: string | null, cutoff: number
   }
 }
 
-function expiredRunIds(root: string, currentId: string, cutoff: number, present: ReadonlySet<string>) {
-  // 重复登记的 ID 无法唯一归属，也一律保留。
-  const seen = new Set<string>();
-  const eligible = new Set<string>();
-  for (const task of taskDirectories(root, "all")) {
-    const dir = join(root, task.dir);
-    const file = join(dir, RECORD_FILE);
-    const parsed = parseTaskRecord(readRegularFile(file));
-    if (!parsed.record) throw new Error(`${file}：${parsed.problems.join("，")}`);
-    const runs = parsed.record.runs.filter((run) => present.has(run.id));
-    if (!runs.length) continue;
-    const markdown = task.archived ? readRegularFile(join(dir, TASK_FILE)) : null;
-    const owner = markdown === null ? null : parseTaskDocument(markdown).document?.frontmatter;
-    const archived = owner && owner.id !== currentId && (owner.status === "cancelled" || owner.status === "delivered");
-    for (const run of runs) {
-      if (seen.has(run.id)) {
-        eligible.delete(run.id);
-        continue;
-      }
-      seen.add(run.id);
-      if (!archived || run.endedAt === null) continue;
-      const end = new Date(run.endedAt);
-      // 写入时使用 toISOString；Date.parse 也接受单个数字或不存在的日期。
-      const timestamp = run.endedAt.replace(/(T\d\d:\d\d:\d\d)Z$/, "$1.000Z");
-      if (end.getTime() < cutoff && end.toISOString() === timestamp) eligible.add(run.id);
-    }
-  }
-  return eligible;
+function expiredTree(path: string, cutoff: number): boolean {
+  const stat = lstatSync(path);
+  return stat.mtimeMs < cutoff && (!stat.isDirectory() || readdirSync(path).every((name) => expiredTree(join(path, name), cutoff)));
 }
 
 function readRegularFile(path: string) {

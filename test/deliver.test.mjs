@@ -3,6 +3,7 @@ import fs, { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirS
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { deliverTask, previewDelivery } from "../dist/application/delivery.js";
 import { cancelTask, closeTask } from "../dist/application/task-lifecycle.js";
@@ -53,7 +54,7 @@ function previousDelivery(root, ages) {
   return result.archiveDir;
 }
 
-test("交付只清理主检出归档中唯一归属且已超期的运行目录", (t) => {
+test("交付后回收超期归档与孤儿目录，保护本次交付、活跃任务和存活进程", (t) => {
   const root = project(t);
   const cancelled = readyTask(root);
   assert.equal(cancelTask(root, cancelled.id, { reason: "取消" }).kind, "cancelled");
@@ -63,8 +64,12 @@ test("交付只清理主检出归档中唯一归属且已超期的运行目录",
   const current = doneTask(root);
   recordRuns(root, current.dir, { current: 30 });
   mkdirSync(runPath(root, "orphan"));
+  ageFile(runPath(root, "orphan"));
   for (const name of ["worker", "pane"]) {
-    writeFileSync(join(runPath(root, name), `${name}.json`), JSON.stringify({ pid: process.pid, start: null }));
+    const registration = join(runPath(root, name), `${name}.json`);
+    writeFileSync(registration, JSON.stringify({ pid: process.pid, start: null }));
+    ageFile(registration);
+    ageFile(runPath(root, name));
   }
   const backup = join(root, ".knit/.runtime/backups");
   mkdirSync(backup);
@@ -79,49 +84,74 @@ test("交付只清理主检出归档中唯一归属且已超期的运行目录",
   const delivered = knit(root, "deliver", current.id, "--authorization", authorization);
   assert.equal(delivered.code, 0);
   assert.equal(delivered.stderr, "");
-  assert.match(delivered.stdout, /已清理超期运行目录：2 个（保留 14 天）\n$/);
-  assert.deepEqual(names(), before.filter((name) => !["expired", "cancelled"].includes(name)));
+  assert.match(delivered.stdout, /已清理超期运行目录：3 个（保留 14 天）\n$/);
+  assert.deepEqual(names(), before.filter((name) => !["expired", "cancelled", "orphan"].includes(name)));
   assert.ok(existsSync(join(root, archive, "record.json")) && existsSync(backup));
   assert.equal(deliverTask(root, doneTask(root).id, { authorization }).cleanup.removed, 1);
   assert.equal(existsSync(runPath(root, "current")), false);
 });
 
-test("扫描全部归档记录，只读引用现存运行目录的归档任务文档", (t) => {
+test("成功交付时不读取旧版或损坏的归档记录，也不遍历归档目录", (t) => {
   const root = realpathSync(project(t));
-  const archive = previousDelivery(root, { expired: 30 });
-  const record = JSON.parse(readFileSync(join(root, archive, "record.json"), "utf8"));
-  const history = writeArchiveHistory(root, parseTaskDocument(readFileSync(join(root, archive, "task.md"), "utf8")).document);
-  history.forEach((dir, i) => writeFileSync(join(dir, "record.json"), JSON.stringify({ ...record,
-    runs: [{ ...record.runs[0], id: `gone-${i}` }] })));
+  const archivedTask = previousDelivery(root, { expired: 30 });
+  const task = doneTask(root);
+  const archive = join(root, ".knit/tasks/archive");
+  writeFileSync(join(root, archivedTask, "record.json"), JSON.stringify({ runs: [{ id: "expired" }] }));
+  const broken = join(archive, "2000-01/broken");
+  mkdirSync(broken, { recursive: true });
+  writeFileSync(join(broken, "record.json"), "{");
   const reads = t.mock.method(fs, "readFileSync");
+  const scans = t.mock.method(fs, "readdirSync");
   syncBuiltinESMExports();
   try {
-    assert.deepEqual(cleanArchivedRuns(root, "current", [], false), { retainDays: 14, removed: 1, warnings: [] });
-    const paths = new Set(reads.mock.calls.map((call) => call.arguments[0]));
-    assert.ok(paths.has(join(root, archive, "task.md")));
-    assert.ok(history.every((dir) => paths.has(join(dir, "record.json")) && !paths.has(join(dir, "task.md"))));
+    const result = deliverTask(root, task.id, { authorization });
+    assert.equal(result.kind, "delivered");
+    assert.deepEqual(result.cleanup, { retainDays: 14, removed: 1, warnings: [] });
+    assert.ok(!existsSync(runPath(root, "expired")));
+    const paths = [...reads.mock.calls, ...scans.mock.calls].map(({ arguments: [path] }) =>
+      path instanceof URL ? fileURLToPath(path) : String(path));
+    assert.deepEqual(paths.filter((path) => path === archive || path.startsWith(archive + "/")), []);
   } finally {
     reads.mock.restore();
+    scans.mock.restore();
     syncBuiltinESMExports();
   }
 });
 
-test("新目录跳过归档扫描，损坏的活跃任务文档只阻止锁回收", (t) => {
-  const root = realpathSync(project(t));
-  const archive = previousDelivery(root, { expired: 30 });
-  const path = join(root, archive, "record.json");
-  const record = JSON.parse(readFileSync(path));
-  record.runs[0].endedAt = record.runs[0].endedAt.replace(/\.\d{3}Z$/, "Z");
-  writeFileSync(path, JSON.stringify(record));
-  const dir = runPath(root, "expired");
-  utimesSync(dir, new Date(), new Date());
-  const reads = t.mock.method(fs, "readFileSync");
-  syncBuiltinESMExports();
-  try {
-    assert.equal(cleanArchivedRuns(root, "current", [], false).removed, 0);
-    assert.ok(!reads.mock.calls.some((call) => call.arguments[0] === path));
-  } finally { reads.mock.restore(); syncBuiltinESMExports(); }
-  ageFile(dir);
+test("没有归档时仅删除整棵目录树都超期的孤儿目录", (t) => {
+  const root = project(t);
+  assert.ok(!existsSync(join(root, ".knit/tasks/archive")));
+  for (const id of ["expired", "recentReport", "recentSession", "recentLog"]) {
+    const dir = runPath(root, id);
+    const session = join(dir, "session");
+    mkdirSync(session, { recursive: true });
+    writeFileSync(join(dir, "report.md"), "report");
+    writeFileSync(join(session, "worker.log"), "log");
+    if (id !== "recentReport") ageFile(join(dir, "report.md"));
+    if (id !== "recentLog") ageFile(join(session, "worker.log"));
+    if (id !== "recentSession") ageFile(session);
+    ageFile(dir);
+  }
+  assert.deepEqual(cleanArchivedRuns(root, "current", [], false), { retainDays: 14, removed: 1, warnings: [] });
+  assert.deepEqual(readdirSync(runPath(root, "")).sort(), ["recentLog", "recentReport", "recentSession"]);
+});
+
+test("runs 本身是符号链接时保留目标里的超期目录", (t) => {
+  const root = project(t);
+  const target = join(root, "target");
+  mkdirSync(join(target, "expired"), { recursive: true });
+  ageFile(join(target, "expired"));
+  mkdirSync(join(root, ".knit/.runtime"));
+  symlinkSync(target, runPath(root, ""));
+  const result = cleanArchivedRuns(root, "current", [], false);
+  assert.equal(result.removed, 0);
+  assert.match(result.warnings.join("\n"), /runs 路径含符号链接/);
+  assert.ok(existsSync(join(target, "expired")));
+});
+
+test("损坏的活跃任务文档只阻止锁回收", (t) => {
+  const root = project(t);
+  previousDelivery(root, { expired: 30 });
   const broken = readyTask(root);
   writeFileSync(join(root, broken.dir, "task.md"), "?");
   const lock = join(root, ".knit/.runtime/k-stale.lock");
@@ -248,10 +278,15 @@ test("活跃任务记录损坏时保留所有运行目录并报告原因", (t) =
   previousDelivery(root, { shared: 20 });
   const broken = readyTask(root);
   writeFileSync(join(root, broken.dir, "record.json"), "{");
-  const result = deliverTask(root, doneTask(root).id, { authorization });
-  assert.equal(result.kind, "delivered");
-  assert.match(result.cleanup.warnings.join("\n"), /record\.json.*不是合法的 JSON/);
-  assert.ok(existsSync(runPath(root, "shared")));
+  mkdirSync(runPath(root, "orphan"));
+  ageFile(runPath(root, "orphan"));
+  const task = doneTask(root);
+  const result = knit(root, "deliver", task.id, "--authorization", authorization);
+  assert.equal(result.code, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /运行目录清理告警：.*record\.json.*不是合法的 JSON/);
+  assert.equal(findTask(root, task.id).document.frontmatter.status, "delivered");
+  assert.deepEqual(readdirSync(runPath(root, "")).sort(), ["orphan", "shared"]);
 });
 
 test("删除权限不足仍成功交付，告警写入标准输出", { skip: process.getuid?.() === 0 }, (t) => {
@@ -794,9 +829,13 @@ test("Git 拒绝提交时撤回", (t) => {
     git(dir, "status", "--porcelain"),
     ...["task.md", "record.json"].map((name) => readFileSync(join(dir, task.dir, name), "utf8")),
   ];
+  const expired = runPath(dir, "orphan");
+  mkdirSync(expired, { recursive: true });
+  ageFile(expired);
   const before = stateOf();
 
   const refused = deliver();
+  assert.ok(existsSync(expired));
 
   assert.equal(refused.code, 1);
   assert.equal(refused.stdout, "");
@@ -811,6 +850,8 @@ test("Git 拒绝提交时撤回", (t) => {
   rmSync(join(dir, ".git/hooks/pre-commit"));
   const delivered = deliverTask(dir, task.id, { authorization, messageFile: message });
   assert.equal(delivered.kind, "delivered");
+  assert.deepEqual(delivered.cleanup, { retainDays: 14, removed: 1, warnings: [] });
+  assert.ok(!existsSync(expired));
   assert.equal(delivered.worktree, null);
   assert.deepEqual(delivered.commit, { kind: "committed", summary: git(dir, "log", "-1", "--format=%h %s"), extra: [], missing: [] });
   const stored = findTask(dir, task.id);
