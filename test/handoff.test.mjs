@@ -33,6 +33,10 @@ function taskWith(dir, references, result = null) {
 }
 
 const IMPLEMENT = { id: "implement", prompt: ".knit/agents/implement.md", tools: ["read"] };
+const engineeringBody = readFileSync(new URL("../assets/standards/engineering.md", import.meta.url), "utf8")
+  .replace(/^---\n[\s\S]*?\n---\n/, "")
+  .trim();
+const engineeringBlock = `<standard path="knit:standards/engineering.md" title="工程规范">\n${engineeringBody}\n</standard>`;
 const location = (dir, task) => `你在项目当前检出里工作：${dir}。仓库资料的相对路径以这里为准。\n任务目录和以前的报告在主检出（${dir}），只读，不要改。任务目录：${join(dir, task.dir)}；这些资料和报告按给出的绝对路径读取。`;
 
 test("系统提示里是角色文件和规范", (t) => {
@@ -51,6 +55,7 @@ test("系统提示里是角色文件和规范", (t) => {
     handoff.systemPrompt,
     [
       "你是实现环节的执行者。\n\n只做任务写明的事。",
+      engineeringBlock,
       '<standard path=".knit/standards/a.md" title="甲规范">\n甲的正文\n</standard>',
       '<standard path=".knit/standards/c.md" title="c">\n丙的正文\n</standard>',
       '<standard path=".knit/standards/domain.md" title="结算规范">\n结算约定\n</standard>',
@@ -62,7 +67,8 @@ test("系统提示里是角色文件和规范", (t) => {
 
   // 没有角色文件的环节：系统提示里只有规范。
   const review = assembleHandoff({ root: dir, worktree: dir, task, stage: { id: "review", prompt: null }, previous: null });
-  assert.ok(review.systemPrompt.startsWith('<standard path=".knit/standards/a.md"'));
+  assert.ok(review.systemPrompt.startsWith('<standard path="knit:standards/engineering.md"'));
+  assert.ok(review.systemPrompt.includes('<standard path=".knit/standards/a.md"'));
   assert.deepEqual(review.problems, []);
 });
 
@@ -139,7 +145,7 @@ test("第一条消息里是需求、资料、计划和上一环节的报告", (t
         "改动的文件：\n- src/a.ts\n- src/b.ts\n\n做完了，测试通过。\n</previous-report>",
     ].join("\n\n"),
   );
-  assert.equal(handoff.systemPrompt, "");
+  assert.equal(handoff.systemPrompt, engineeringBlock);
   assert.deepEqual(handoff.problems, []);
   for (const hidden of ["这是结果", "only-in-record", "没有点名的一节", "没有点名的任务资料"]) {
     assert.ok(!handoff.firstMessage.includes(hidden), hidden);
@@ -160,7 +166,7 @@ test("缺少文件时说明问题", (t) => {
     "环节 implement 的角色文件不存在：.knit/agents/implement.md",
     "相关资料里点名的文件不存在：src/missing.ts",
   ]);
-  assert.equal(handoff.systemPrompt, "");
+  assert.equal(handoff.systemPrompt, engineeringBlock);
   assert.equal(
     handoff.firstMessage,
     `${location(dir, task)}\n\n<task path="${join(dir, task.dir, "task.md")}">\n# 拼出交接内容\n\n${task.document.requirement}\n</task>\n\n` +
@@ -261,14 +267,14 @@ test("合计超过上限时后面的只给路径", (t) => {
   write(dir, { [`${task.dir}/plan.md`]: "先做甲。\n" });
   const taskContent = `# 交接的上限\n\n${task.document.requirement}`;
   // 任何时候都全文给的三样：角色文件、规范、需求部分。
-  const always = bytes("角色") + bytes("规范正文") + bytes(taskContent);
+  const always = bytes("角色") + bytes(engineeringBody) + bytes("规范正文") + bytes(taskContent);
   const assemble = (totalBytes) =>
     assembleHandoff({ root: dir, worktree: dir, task, stage: STAGE, previous: null, limits: { fileBytes: 200, totalBytes } });
 
   const handoff = assemble(always + 299);
   assert.equal(
     handoff.systemPrompt,
-    '角色\n\n<standard path=".knit/standards/a.md" title="甲规范">\n规范正文\n</standard>',
+    `角色\n\n${engineeringBlock}\n\n<standard path=".knit/standards/a.md" title="甲规范">\n规范正文\n</standard>`,
   );
   assert.equal(
     handoff.firstMessage,
@@ -301,7 +307,7 @@ test("逐级收紧总预算时按报告、补丁、自身报告、点名计划�
     previous: { stage: "implement", path: "/previous.md", changedPaths: [], text: bodies[0] },
     own: { stage: "review", path: "/own.md", changedPaths: [], text: bodies[2] } };
   for (const keep of [1, 2, 3, 4, 5]) {
-    const limited = { ...input, limits: { fileBytes: 8192, totalBytes: keep * 4096 + 2400 } };
+    const limited = { ...input, limits: { fileBytes: 8192, totalBytes: bytes(engineeringBody) + keep * 4096 + 2400 } };
     const text = prepareHandoff(limited, loadHandoffSources(limited)).message({ summary: "tracked.txt", patch: bodies[1] }, "");
     assert.deepEqual(bodies.map((body) => text.includes(body)), bodies.map((_, i) => i < keep));
     assert.deepEqual([...text.matchAll(/^<(material|previous-report|own-last-report|worktree-changes) /gm)].map((m) => m[1]),

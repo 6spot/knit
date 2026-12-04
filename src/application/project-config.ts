@@ -1,10 +1,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { arr, bool, int, nullable, obj, oneOf, opt, str, type Schema, type Static } from "@earendil-works/pi-schema";
 import { checkSchema, schemaProblems } from "../contracts/primitives.js";
 import { WORKFLOW_CONFIG_PATH } from "../contracts/workflow.js";
 import { PITFALLS_PATH, recordPitfall } from "../domain/pitfalls.js";
-import { BUILTIN_STANDARDS, builtinPath, parseStandard, STANDARDS_DIR, type Standard } from "../domain/standards.js";
+import { builtinPath, parseStandard, STANDARDS_DIR, type Standard } from "../domain/standards.js";
 import { parseWorkflow, type WorkflowDefinition } from "../domain/workflow.js";
 import { atomicWrite, readWithVersion } from "../infrastructure/fs.js";
 import { safeJoin } from "../infrastructure/paths.js";
@@ -119,20 +120,23 @@ export function readWorkflow(root: string): {
 
 export { STANDARDS_DIR };
 
-const builtinDirectory = new URL("../../assets/standards/", import.meta.url);
+const builtinDirectory = fileURLToPath(new URL("../../assets/standards", import.meta.url));
 
-/** 内置规范来自运行中的安装包，两组各按路径排序。 */
-export function loadStandards(root: string): Standard[] {
-  const builtin = BUILTIN_STANDARDS.map((file) =>
-    parseStandard(builtinPath(file), readFileSync(new URL(file, builtinDirectory), "utf8")));
-  const dir = join(root, STANDARDS_DIR);
-  if (!existsSync(dir)) return builtin;
-  const project = readdirSync(dir, { recursive: true, withFileTypes: true })
+/** 内置规范来自运行中的安装包，与项目规范共用目录扫描并各按路径排序。 */
+export function loadStandards(root: string, builtinDir = builtinDirectory): Standard[] {
+  return [
+    ...readStandardsFrom(builtinDir, builtinPath),
+    ...readStandardsFrom(join(root, STANDARDS_DIR), (path) => `${STANDARDS_DIR}/${path}`),
+  ];
+}
+
+function readStandardsFrom(dir: string, formatPath: (relativePath: string) => string): Standard[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/"))
+    .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join("/"))
     .sort()
-    .map((path) => parseStandard(path, readFileSync(join(root, path), "utf8")));
-  return [...builtin, ...project];
+    .map((path) => parseStandard(formatPath(path), readFileSync(join(dir, path), "utf8")));
 }
 
 export function savePitfall(root: string, scope: string, title: string, detail: string): void {

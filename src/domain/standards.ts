@@ -3,7 +3,6 @@ import { basename } from "node:path";
 import { readHeaderYaml, splitFrontmatter, trimBlankLines } from "./markdown.js";
 import { PITFALLS_PATH, pitfallsForStage } from "./pitfalls.js";
 
-export const BUILTIN_STANDARDS = ["delivery.md", "discussion.md", "task-splitting.md", "task-writing.md"] as const;
 export const STANDARDS_DIR = ".knit/standards";
 export const builtinPath = (file: string) => `knit:standards/${file}`;
 

@@ -178,8 +178,8 @@ createdAt: 2026-11-14T13:36:56Z
 ## 4. 规范
 
 - 内置讨论规范按宿主指引委派。Pi 和 Antigravity 可派发外部执行者，WorkBuddy 和 Qoder 使用宿主自身工具与原生子 Agent。
-- Knit 从安装包 `assets/standards/` 加载讨论、任务编写、任务拆分和交付规范，标识分别为 `knit:standards/discussion.md`、`knit:standards/task-writing.md`、`knit:standards/task-splitting.md` 和 `knit:standards/delivery.md`。升级安装包后下次读取即生效。
-- 内置规范和角色模板随安装包进入每个项目，只写任务怎么讨论、拆分、编写和交付。代码怎么分层、测试怎么组织、哪些改动要独立审查或单独授权，由项目写在自己的 `.knit/standards/` 和 `AGENTS.md` 里，不写进内置规范和角色模板。项目规范按自己的项目路径加载，同名文件也各自独立。需要调整内置规范时直接改内置文本。
+- Knit 递归扫描安装包 `assets/standards/` 下的 `.md` 文件自动加载内置规范，按 POSIX 相对路径排序，标识为 `knit:standards/<相对路径>`（当前包括 `delivery.md`、`discussion.md`、`engineering.md`、`task-splitting.md` 和 `task-writing.md`）。增删内置规范文件无需修改源码注册，升级安装包后下次读取即生效。
+- 内置规范和角色模板随安装包进入每个项目，涵盖任务讨论、拆分、编写、交付以及跨语言通用的工程精简底线（`knit:standards/engineering.md`，声明 `stages: [implement, review]`；自定义了默认环节名的项目可在任务「相关资料」中点名引用）。具体语言习惯、代码怎么分层、测试怎么组织、哪些改动要独立审查或单独授权，由项目写在自己的 `.knit/standards/` 和 `AGENTS.md` 里。项目规范按自己的项目路径加载，同名文件也各自独立。需要调整内置规范时直接改内置文本。
 - 项目可在自己的规范中调整提问数量、提交文案语言等团队约定。任务状态、交付授权、受保护文件和报告字段仍由对应操作的代码核验。
 - 项目自己的开发规范由一个初始化任务带着写。`knit init` 运行时项目里一个任务都没有（归档的也算）就建这个任务：标题「完善项目的开发规范」，目录名里的名称 `bootstrap-standards`，状态 `draft`，验证方式 `self`，优先级 `P1`，正文是模板 `assets/templates/tasks/bootstrap-standards.md`。它只做一件事：照代码现在的做法写出 `.knit/standards/development.md`，用户看过、同意后保存。这个任务不自动选中，不自动确认，不派给执行者，由主会话和用户一起做；`knit init` 的输出在最后一行给出它的标题、id 和路径。项目里已经有任务时不建，所以重复运行 `knit init` 不会多建，已经在用 Knit 的项目也不会收到；没有关掉它的选项。
 - 项目规范保存在 `.knit/standards/` 下，支持嵌套目录。普通规范在 Markdown 开头声明适用的环节。
@@ -636,7 +636,7 @@ Pi 会话中的 Knit 通知使用下列英文标题，保留大写和方括号�
 
 1. 管理本仓库的是安装版（`npm run pack:install` 装到全局），桥接调用安装版。工作区的 `dist` 可以随意重建。
 2. 升级安装版是显式的一步，在一个任务交付之后做。
-3. 核心文件和宿主入口的模板在 `assets/templates/`。Pi 桥接正文在 `src/adapters/pi/bridge.ts`。只改桥接正文时，升级 Knit 安装包，重新启动 Pi 即加载新版。入口模板或项目配置有变更时，在主检出运行 `knit upgrade` 更新项目副本。可用 `--dir <目录>` 选择项目，首次启用宿主时加上 `--pi`、`--agy`、`--workbuddy` 或 `--qoder`。缺少 `.knit/` 的项目先运行 `knit init`。四份内置规范在 `assets/standards/`，安装版升级后，下次读取规范就使用新版本。
+3. 核心文件和宿主入口的模板在 `assets/templates/`。Pi 桥接正文在 `src/adapters/pi/bridge.ts`。只改桥接正文时，升级 Knit 安装包，重新启动 Pi 即加载新版。入口模板或项目配置有变更时，在主检出运行 `knit upgrade` 更新项目副本。可用 `--dir <目录>` 选择项目，首次启用宿主时加上 `--pi`、`--agy`、`--workbuddy` 或 `--qoder`。缺少 `.knit/` 的项目先运行 `knit init`。内置规范位于 `assets/standards/`，按目录自动发现，安装版升级后，下次读取规范就使用新版本。
 4. 测试只在临时目录里建夹具，不读本仓库的 `.knit/`、`.pi/` 和 `AGENTS.md`。测试夹具优先通过应用层入口和只读模板仓库复制构造，减少重复启动 CLI 与 `git init` 子进程。
 5. 交付不依赖 `AGENTS.md` 或任何规范文件的摘要。
 6. 普通 `knit init` 只补齐核心和本次显式指定的宿主模板。`knit upgrade` 和 `knit init --force` 还处理已有 Knit 桥接的宿主。Pi 的扩展文件或 Antigravity 的任一 Knit 插件模板存在即可识别。WorkBuddy 和 Qoder 依据各自的 `knit-hook.sh`，或共享 `settings.json` 中运行本宿主脚本的 `SessionStart`、`UserPromptSubmit`、`PreToolUse` 命令识别。显式普通安装保留已有设置，并提示用 `knit upgrade --<宿主>` 合入缺少的钩子。Antigravity 执行者可以读取这两个桌面宿主目录中的文件，两个目录都受写保护。

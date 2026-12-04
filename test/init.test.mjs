@@ -66,6 +66,7 @@ test("在空目录里初始化", (t) => {
   assert.deepEqual(loadStandards(dir).map(({ path, title, stages }) => [path, title, stages]), [
     ["knit:standards/delivery.md", "交付规范", ["deliver"]],
     ["knit:standards/discussion.md", "讨论规范", ["discuss"]],
+    ["knit:standards/engineering.md", "工程规范", ["implement", "review"]],
     ["knit:standards/task-splitting.md", "任务拆分规范", ["discuss"]],
     ["knit:standards/task-writing.md", "任务编写规范", ["discuss"]],
   ]);

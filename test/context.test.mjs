@@ -39,6 +39,7 @@ function builtinBlock(name, title) {
   return `<standard path="knit:standards/${name}.md" title="${title}">\n${body}\n</standard>\n`;
 }
 const builtinDiscussion = [builtinBlock("discussion", "讨论规范"), builtinBlock("task-splitting", "任务拆分规范"), builtinBlock("task-writing", "任务编写规范")].join("\n");
+const builtinEngineering = builtinBlock("engineering", "工程规范");
 const builtinDelivery = builtinBlock("delivery", "交付规范");
 
 /** 临时仓库，里面有这几份规范，已经提交。 */
@@ -83,10 +84,10 @@ test("各个状态给对应环节的规范", (t) => {
   writeFileSync(join(dir, file), renderTaskDocument({ ...document, requirement: `${REQUIREMENT}\n\n- \`${domain.path}\` — 核对结算约定` }));
   assert.equal(confirmTask(dir, id).kind, "ready");
   assert.doesNotMatch(contextLines(buildSessionContext(dir, id)).join("\n"), /结算规范的第一条/);
-  assert.equal(standardsPart(dir, id, taskDir), `规范（implement 环节）:\n${B.block}`);
+  assert.equal(standardsPart(dir, id, taskDir), `规范（implement 环节）:\n${builtinEngineering}\n${B.block}`);
 
   ranStage(dir, id, null);
-  assert.equal(standardsPart(dir, id, taskDir), `规范（review 环节）:\n${B.block}`);
+  assert.equal(standardsPart(dir, id, taskDir), `规范（review 环节）:\n${builtinEngineering}\n${B.block}`);
 
   ranStage(dir, id, "pass");
   const delivery = `规范（deliver 环节）:\n${builtinDelivery}\n${C.block}`;
@@ -121,7 +122,7 @@ test("没有规范和已经结束的任务", (t) => {
   const cancelled = readyTask(dir);
   assert.equal(cancelTask(dir, cancelled.id, { reason: "不做了" }).kind, "cancelled");
 
-  assert.equal(standardsPart(dir, confirmed.id, confirmed.dir), "");
+  assert.equal(standardsPart(dir, confirmed.id, confirmed.dir), `规范（implement 环节）:\n${builtinEngineering}`);
 
   const ended = contextLines(buildSessionContext(dir, cancelled.id)).join("\n");
   assert.match(ended, /^下一步: 任务已结束，可取消选中（knit context --unuse）$/m);

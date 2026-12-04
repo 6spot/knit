@@ -1,0 +1,19 @@
+{
+  "confirmedDigest": "4f9a1e91a05281b615ce7b99199014489d3149d1e6a4c0879a4bb971aafc2b6a",
+  "changedPaths": [
+    ".knit/agents/implement.md",
+    "assets/standards/discussion.md",
+    "assets/standards/engineering.md",
+    "assets/templates/agents/implement.md",
+    "docs/design/DESIGN.md",
+    "src/application/project-config.ts",
+    "src/domain/standards.ts",
+    "test/context.test.mjs",
+    "test/handoff.test.mjs",
+    "test/host-hook.test.mjs",
+    "test/init.test.mjs",
+    "test/standards.test.mjs"
+  ],
+  "runs": [],
+  "authorization": "用户回复「交付并全局安装」，同意交付任务 k-9dafe4398a29"
+}

@@ -257,7 +257,7 @@ test("AGY 从 stdin 注入、按会话去重，选择和状态变化后刷新", 
   assert.match(ready, /^状态: ready$/m);
   assert.ok(ready.split("\n").includes(`下一步: 派发实现环节（knit run start ${task.id}）`));
   assert.match(ready, /^规范（implement 环节）:/m);
-  assert.deepEqual(standardPaths(ready), [development]);
+  assert.deepEqual(standardPaths(ready), ["knit:standards/engineering.md", development]);
   assert.deepEqual(await agyHostHook("PreInvocation", payload), {});
   assert.equal((await select("knit context --use missing")).status, 1);
   assert.deepEqual(await agyHostHook("PreInvocation", payload), {});
@@ -298,14 +298,14 @@ test("环节、项目规范和避坑分区分别更新；同环节开始执行�
   assert.match(first, /核对需求/);
   assert.equal(selectHostTask(root, { host: "agy", sessionId: session }, task.id).kind, "selected");
   const selected = await injected();
-  assert.deepEqual(standardPaths(selected), [development, pitfalls]);
+  assert.deepEqual(standardPaths(selected), ["knit:standards/engineering.md", development, pitfalls]);
   assert.match(selected, /实现避坑初版/);
 
   setDevelopment("实现要求新版。");
   const edited = await injected();
   assert.match(edited, /^状态: ready$/m);
   assert.match(edited, /实现要求新版/);
-  assert.deepEqual(standardPaths(edited), [development]);
+  assert.deepEqual(standardPaths(edited), ["knit:standards/engineering.md", development]);
   setPitfalls("实现避坑初版。", "交付避坑新版。");
   assert.deepEqual(await agyHostHook("PreInvocation", payload), {});
   setPitfalls("实现避坑新版。", "交付避坑新版。");
@@ -340,14 +340,14 @@ test("选中任务后 CLI 完整输出，任务损坏只报告一次", async (t)
   const development = writeStandard(root, "development", "title: 开发规范\nstages: [implement]", "验证输出。");
   const full = contextLines(buildSessionContext(root, task.id)).join("\n");
   assert.deepEqual(knit(root, "context", task.id), { code: 0, stdout: `${full}\n`, stderr: "" });
-  assert.deepEqual(standardPaths(full), [...discussionPaths, development]);
+  assert.deepEqual(standardPaths(full), [...discussionPaths, "knit:standards/engineering.md", development]);
   assert.ok(full.includes(`目录: ${task.dir}`));
   const path = join(root, `.knit/.runtime/host-sessions/agy-${session}.json`);
   assert.equal(selectHostTask(root, { host: "agy", sessionId: session }, task.id).kind, "selected");
   const payload = { cwd: root, conversationId: session };
   const injected = async () => (await agyHostHook("PreInvocation", payload)).injectSteps[0].systemMessage.systemMessage;
   const initial = await injected();
-  assert.deepEqual(standardPaths(initial), [...discussionPaths, development]);
+  assert.deepEqual(standardPaths(initial), [...discussionPaths, "knit:standards/engineering.md", development]);
   assert.match(initial, /^状态: ready$/m);
   const state = JSON.parse(readFileSync(path, "utf8"));
   assert.equal(state.taskId, task.id);
@@ -578,7 +578,7 @@ test("实际事件从启动到每轮提交按会话注入，选择、状态变�
     return output.additionalContext;
   };
   await select(`knit context --use ${task.id}`);
-  const selected = await refreshed(/^状态: ready$/m, [development]);
+  const selected = await refreshed(/^状态: ready$/m, ["knit:standards/engineering.md", development]);
   assert.ok(selected.includes(`目录: ${task.dir}`));
   await select(`knit context --use ${task.id}`);
   assert.equal(await buddyHook(prompt), null);
@@ -586,7 +586,7 @@ test("实际事件从启动到每轮提交按会话注入，选择、状态变�
   await refreshed(/^状态: cancelled$/m, [], { ...prompt, is_internal_continuation: true });
   const other = readyTask(cwd, { verification: "self" });
   await select(`knit context --use ${other.id}`);
-  await refreshed(/^状态: ready$/m, [development]);
+  await refreshed(/^状态: ready$/m, ["knit:standards/engineering.md", development]);
   assert.equal(await buddyHook(prompt), null);
   assert.equal(closeTask(cwd, other.id, { result: "结束", paths: [] }).kind, "done");
   await refreshed(/^状态: done$/m, ["knit:standards/delivery.md"]);

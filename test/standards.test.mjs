@@ -18,17 +18,46 @@ test("挑出适用某个环节的规范", (t) => {
 
   const standards = loadStandards(root);
   const builtin = loadStandards(project(t));
-  assert.deepEqual(builtin.map(({ path }) => path), ["delivery", "discussion", "task-splitting", "task-writing"].map((name) => `knit:standards/${name}.md`));
+  assert.deepEqual(
+    builtin.map(({ path }) => path),
+    ["delivery", "discussion", "engineering", "task-splitting", "task-writing"].map((name) => `knit:standards/${name}.md`),
+  );
   assert.deepEqual(standards.slice(0, builtin.length), builtin);
   assert.deepEqual(
     standards.slice(builtin.length).map((standard) => standard.path),
     [".knit/standards/a.md", ".knit/standards/b.md", ".knit/standards/sub/c.md"],
   );
   assert.deepEqual(standardsForStage(standards, "implement"), [
+    builtin.find(({ path }) => path === "knit:standards/engineering.md"),
     { path: ".knit/standards/a.md", title: "甲", stages: ["implement", "review"], body: "## 范围\n\n- 甲的正文", problems: [] },
     { path: ".knit/standards/sub/c.md", title: "丙", stages: ["implement"], body: "丙的正文", problems: [] },
   ]);
-  assert.deepEqual(standardsForStage(standards, "discuss"), builtin.slice(1));
+  assert.deepEqual(
+    standardsForStage(standards, "discuss"),
+    builtin.filter(({ stages }) => stages?.includes("discuss")),
+  );
+});
+
+test("内置规范通过目录自动发现并按路径排序，忽略非 Markdown 文件", (t) => {
+  const root = project(t);
+  const builtinDir = join(project(t), "builtin-standards");
+  mkdirSync(join(builtinDir, "nested"), { recursive: true });
+  writeFileSync(join(builtinDir, "z.md"), "---\ntitle: 末项\nstages: [review]\n---\n末项正文\n");
+  writeFileSync(join(builtinDir, "a.md"), "---\ntitle: 首项\nstages: [implement]\n---\n首项正文\n");
+  writeFileSync(join(builtinDir, "nested/b.md"), "---\ntitle: 嵌套项\nstages: [implement, review]\n---\n嵌套正文\n");
+  writeFileSync(join(builtinDir, "ignore.txt"), "非规范文件\n");
+
+  const loaded = loadStandards(root, builtinDir);
+  assert.deepEqual(loaded.map(({ path, title, stages }) => [path, title, stages]), [
+    ["knit:standards/a.md", "首项", ["implement"]],
+    ["knit:standards/nested/b.md", "嵌套项", ["implement", "review"]],
+    ["knit:standards/z.md", "末项", ["review"]],
+  ]);
+  assert.deepEqual(standardsForStage(loaded, "implement").map(({ path }) => path), [
+    "knit:standards/a.md",
+    "knit:standards/nested/b.md",
+  ]);
+  assert.deepEqual(loadStandards(root, join(root, "missing-builtin")), []);
 });
 
 test("未声明环节和显式空列表都只在点名时选取", () => {
@@ -122,7 +151,13 @@ stages:
       blocked: review
 `;
 
-const builtin = ["delivery.md  交付规范  deliver", "discussion.md  讨论规范  discuss", "task-splitting.md  任务拆分规范  discuss", "task-writing.md  任务编写规范  discuss"].map((row) => {
+const builtin = [
+  "delivery.md  交付规范  deliver",
+  "discussion.md  讨论规范  discuss",
+  "engineering.md  工程规范  implement, review",
+  "task-splitting.md  任务拆分规范  discuss",
+  "task-writing.md  任务编写规范  discuss",
+].map((row) => {
   const name = row.split(" ")[0];
   const source = readFileSync(new URL(`../assets/standards/${name}`, import.meta.url), "utf8");
   const bytes = Buffer.byteLength(parseStandard(name, source).body);
