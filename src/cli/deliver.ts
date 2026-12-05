@@ -31,6 +31,7 @@ function hintLines(preview: DeliveryPreview): string[] {
   const risks = preview.commit?.mergeRisks;
   const changed = preview.commit?.files.filter((file) => file.changedAfterReview).length ?? 0;
   const hints = [
+    ...(preview.commit?.gateNotice ? [preview.commit.gateNotice.replaceAll("\n", "\n    ")] : []),
     ...(changed > 0 ? [`有 ${changed} 个文件在审查通过之后又改过（上面标出来的），这些改动审查没有看过`] : []),
     ...(unchanged.length > 0
       ? [`记录里有 ${unchanged.length} 个路径现在没有改动，不会被提交：${unchanged.join("、")}`]

@@ -8,6 +8,7 @@ import { executeRun } from "../dist/application/run-execute.js";
 import { finishRun } from "../dist/application/run-finish.js";
 import { prepareRun, RUNS_DIR } from "../dist/application/run-prepare.js";
 import { readyTask as confirmTask } from "../dist/application/task-lifecycle.js";
+import { scanUnifiedDiff } from "../dist/domain/gate-hits.js";
 import { parseWorkflow } from "../dist/domain/workflow.js";
 import { commitAll, git } from "./helpers/git.mjs";
 import { agents, readyTask, runProject, worktreeOf } from "./helpers/run.mjs";
@@ -82,6 +83,18 @@ test("下个环节的仓库资料取 Worktree 的内容，仍给相对路径", a
   assert.match(readFileSync(join(worktreeOf(root, task), task.dir, "plan.md"), "utf8"), /旧计划/);
 }));
 
+test("只扫描补丁新增行，按新文件行号报告测试和静态检查标记", () => {
+  const markers = [".skip(", "test.skip", "describe.skip", "it.skip", "xit(", "xdescribe(", "@Disabled", "@Ignore",
+    "pytest.mark.skip", "t.Skip(", "#[ignore]", "@ts-ignore", "@ts-expect-error", "@ts-nocheck", "eslint-disable",
+    "biome-ignore", "nolint", "# noqa", "# type: ignore"];
+  const diff = ["--- a/test.skip.md", "+++ b/test.skip.md", "@@ -0,0 +1 @@", "+test.skip(",
+    "--- a/old", "+++ b/new file.ts\t", "@@ -4,2 +9,1 @@", "-test.skip", " @ts-ignore",
+    `@@ -20,0 +30,${markers.length} @@`, ...markers.map((mark) => `+${mark}`),
+    "@@ -90,0 +101 @@", "+++ @ts-ignore"];
+  assert.deepEqual([...scanUnifiedDiff(diff.join("\r\n"))], [...markers.map((marker, index) => ({ path: "new file.ts", line: 30 + index, marker })),
+    { path: "new file.ts", line: 101, marker: "@ts-ignore" }]);
+});
+
 test("自定义审查环节的首次和续聊交接按本轮预算附上 Worktree 摘要", (t) => {
   const root = runProject(t);
   writeFileSync(join(root, "tracked.ts"), "original\n");
@@ -106,7 +119,7 @@ test("自定义审查环节的首次和续聊交接按本轮预算附上 Worktre
     verdict: "blocked", failure: null, sessionFile: null, resumeId: "test-native-session" }), []);
   end(clean);
   const tree = clean.worktree.path;
-  writeFileSync(join(tree, "new file.txt"), "untracked body\n");
+  writeFileSync(join(tree, "new file.txt"), "untracked body\n" + "@Disabled\n".repeat(11));
   const checkMessages = (run, check) => {
     for (const file of ["message.md", "resume-message.md"]) {
       const text = readFileSync(join(root, run.dir, file), "utf8");
@@ -114,13 +127,16 @@ test("自定义审查环节的首次和续聊交接按本轮预算附上 Worktre
       assert.ok(changes, file);
       assert.match(changes, /未跟踪文件：\nnew file\.txt/);
       assert.doesNotMatch(changes, /untracked body/);
+      assert.match(changes, /new file\.txt:2 @Disabled/);
+      assert.match(changes, /前 10 条，共 1[12] 条/);
+      assert.doesNotMatch(changes, /new file\.txt:12 @Disabled/);
       check(changes);
     }
   };
   const untracked = dispatch();
   checkMessages(untracked, (changes) => assert.doesNotMatch(changes, /diff --git|git diff HEAD/));
   end(untracked);
-  writeFileSync(join(tree, "tracked.ts"), "staged\n");
+  writeFileSync(join(tree, "tracked.ts"), "staged\n// @ts-ignore\n");
   git(tree, "add", "tracked.ts");
   const small = dispatch();
   checkMessages(small, (changes) => {
@@ -129,11 +145,12 @@ test("自定义审查环节的首次和续聊交接按本轮预算附上 Worktre
   });
   end(small);
   for (const limits of [{ totalBytes: 100, fileBytes: 16000 }, { totalBytes: 64000, fileBytes: 80 }, undefined]) {
-    if (!limits) writeFileSync(join(tree, "tracked.ts"), "x".repeat(9000));
+    if (!limits) writeFileSync(join(tree, "tracked.ts"), "x".repeat(9000) + "\n// @ts-ignore\n");
     const review = dispatch(limits);
     checkMessages(review, (changes) => {
       assert.match(changes, /tracked\.ts\s*\|/);
       assert.match(changes, /git diff HEAD/);
+      assert.match(changes, /tracked\.ts:2 @ts-ignore/);
       assert.doesNotMatch(changes, /diff --git|\+staged|xxx/);
     });
     end(review);

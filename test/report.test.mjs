@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readReport, reportedPaths, reportOutcome, verificationEvidence } from "../dist/domain/report.js";
+import { attentionSummary, readReport, reportedPaths, reportOutcome, verificationEvidence } from "../dist/domain/report.js";
 
 const FENCE = "`".repeat(3);
 const block = (value) => [`${FENCE}json`, typeof value === "string" ? value : JSON.stringify(value, null, 2), FENCE].join("\n");
+
+test("Attention 只摘正文的前两项非空风险，列表换行仍属于同一项", () => {
+  const report = [FENCE, "## Attention", "- 示例风险", FENCE, "## Attention", "1. 无。", "2. 仅在本机验证，",
+    "   线上环境待核对。", "3. 缺少跨平台数据。", "4. 其他", "## 附录", "- 其他说明", block({ verdict: "pass" })];
+  assert.equal(attentionSummary(report.join("\n")), "仅在本机验证， 线上环境待核对。 · 缺少跨平台数据。");
+  assert.equal(attentionSummary("## Attention\n无\n## 附录\n- 其他说明"), "");
+});
 
 test("通知依据保留命令、实测结果和跳过数，接受列表、表格和终端实录", () => {
   const cases = [

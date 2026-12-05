@@ -1,0 +1,80 @@
+{
+  "confirmedDigest": "0157a4c49e9674987bf6bfa1f2884f4fcd4c1559a00fed6413f8c8beb343d5b9",
+  "worktreeEnabled": true,
+  "changedPaths": [],
+  "runs": [
+    {
+      "id": "r-2a013543bbb9",
+      "stage": "implement",
+      "agent": "pi",
+      "startedAt": "2026-12-05T04:22:19.439Z",
+      "endedAt": "2026-12-05T04:41:58.585Z",
+      "verdict": null,
+      "failure": null,
+      "requirementDigest": "0157a4c49e9674987bf6bfa1f2884f4fcd4c1559a00fed6413f8c8beb343d5b9",
+      "changedPaths": [
+        "assets/templates/agents/review.md",
+        "docs/AGENT-INTEGRATION.md",
+        "docs/design/DESIGN.md",
+        "src/application/delivery.ts",
+        "src/application/handoff.ts",
+        "src/application/review-changes.ts",
+        "src/application/run-prepare.ts",
+        "src/application/session-context.ts",
+        "src/cli/deliver.ts",
+        "src/domain/gate-hits.ts",
+        "src/domain/report.ts",
+        "test/bridge-run.test.mjs",
+        "test/deliver.test.mjs",
+        "test/fixtures/pi-notice/report.md",
+        "test/handoff-worktree.test.mjs",
+        "test/report.test.mjs"
+      ],
+      "sessionFile": ".knit/.runtime/runs/r-2a013543bbb9/session/2026-12-05T04-22-19-873Z_ceef131d-e53f-4298-817e-04ebd4d1f300.jsonl",
+      "resumeId": "/Users/me/IdeaProjects/knit/.knit/.runtime/runs/r-2a013543bbb9/session/2026-12-05T04-22-19-873Z_ceef131d-e53f-4298-817e-04ebd4d1f300.jsonl",
+      "usage": [
+        {
+          "provider": "magpie",
+          "model": "remote/group/astra",
+          "usage": {
+            "input": 361643,
+            "output": 27390,
+            "cacheRead": 4651008,
+            "cacheWrite": 0,
+            "reasoning": 9249,
+            "totalTokens": 5040041,
+            "cost": {
+              "input": 2.893143999999998,
+              "output": 1.0956000000000004,
+              "cacheRead": 1.8604031999999997,
+              "cacheWrite": 0,
+              "total": 5.849147199999999,
+              "totalFromProvider": false
+            }
+          }
+        },
+        {
+          "provider": "Tools",
+          "model": "summaries",
+          "usage": {
+            "input": 15152,
+            "output": 3248,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 2108,
+            "totalTokens": 18400,
+            "cost": {
+              "input": 0.0022727999999999997,
+              "output": 0.0019487999999999999,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0.0042216,
+              "totalFromProvider": false
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "authorization": "用户回复「同意授权安装，继续推进.你直接全部都按你推进吧，不用再问我了.都授权给你，该交付的时候交付，该安装的就安装，然后继续推进就行了」"
+}

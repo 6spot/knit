@@ -1,6 +1,24 @@
 /** 从环节声明生成报告规则，并核对报告结尾 json 代码块里的字段。 */
 import { isReportEnum, type ReportFieldType } from "../contracts/workflow.js";
+import { linesOutsideFences } from "./markdown.js";
 import { workflowPrompts, type WorkflowRoute, type WorkflowStage } from "./workflow.js";
+
+/** 正文末尾的 Attention 小节位于机器结论代码块之前。 */
+export function attentionSummary(report: string) {
+  const body: string[] = [];
+  let active = false;
+  for (const [, line] of linesOutsideFences(report.split(/\r?\n/))) {
+    if (/^ {0,3}#{1,6}\s/.test(line)) {
+      active = /^ {0,3}#{1,6}\s+Attention\s*[:：]?\s*#*\s*$/i.test(line);
+      continue;
+    }
+    if (active) body.push(line);
+  }
+  return body.join("\n").split(/^[ \t]*(?:[-*+] |\d+[.)] )/m)
+    .map((item) => item.trim().replace(/\s*\n\s*/g, " "))
+    .filter((item) => item && !/^无[。.]?$/.test(item)).slice(0, 2)
+    .map((item) => item.length > 120 ? item.slice(0, 119) + "…" : item).join(" · ");
+}
 
 const unverified = /示例|举例|预期|期望|需求中的|如果|建议|计划|待验证|未验证|没有验证|待运行|(?:尚未|未|没有)(?:实际)?(?:运行|执行|测试)|沿用|上(?:次|轮|一轮)(?:的)?(?:结果|审查|报告|记录)|(?:验收要求|验收标准|完成条件)[：:]|(?:必须|须要|需要|应当|应该|应)通过/i;
 

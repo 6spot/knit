@@ -36,6 +36,12 @@ AGENTS-MARK: 7f3a
 
 无。
 
+## Attention
+
+- 仅验收了临时 Git 仓库。
+- 还需核对生产配置。
+- 另见报告里的平台范围。
+
 ```json
 {"verdict":"pass"}
 ```
