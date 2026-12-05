@@ -42,59 +42,60 @@ npm install /path/to/knit-0.1.0.tgz
 ## 开始用
 
 1. 在项目里运行 `knit init` 生成核心文件。首次启用主会话桥接时，按客户端运行 `knit init --pi`、`knit init --agy`、`knit init --workbuddy` 或 `knit init --qoder`。选项可以组合。
-2. 在 `.knit/workflow.yaml` 的环节用 `agent` 指定执行者。Pi 的 `model` 写成 `provider/模型`，`thinking` 可取 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。派发时分别取命令行覆盖、环节或执行器、流程顶层、主会话中首个有值的设置。Antigravity 使用自己的模型 ID，模型及思考等级取命令行覆盖或环节、执行器配置，缺省时由 `agy` 决定。
+2. 在 `.knit/workflow.yaml` 定义原子 `stages` 与各工种 `workflows`（模板内置 `feature`、`bugfix`、`refactor`、`investigate`，由 `defaultWorkflow` 指定默认工种，建任务时可用 `--workflow` 选择），并在环节用 `agent` 指定执行者。Pi 的 `model` 写成 `provider/模型`，`thinking` 可取 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`，派发时依次取命令行覆盖、环节或执行器、流程顶层、主会话中首个有值的设置。Antigravity 使用自己的模型 ID，模型及思考等级取命令行覆盖或环节、执行器配置，缺省时由 `agy` 决定。
 3. 运行 `knit workflow validate` 校验流程文件，有问题时逐条给出行号。首次接入、换机器或升级客户端后，可运行 `knit workflow validate --env` 一次查看 Node、项目配置、Git 初始提交和流程所用执行者的派发条件。
 4. 在选定的客户端打开项目。Pi 加载项目扩展后提供 `knit_task`、`knit_run`、`knit_deliver` 三个工具，Antigravity、WorkBuddy 和 Qoder 通过项目钩子与 CLI 接入。主会话从第一轮起即可按 `discuss` 规范讨论需求。什么时候建任务、怎么确认需求和开始实施，按内置讨论规范处理。新建的任务是草稿，不改变当前选择。
 
 在 Qoder 桌面端打开项目后，选择默认主 Agent（`agent:default`）。只有它会加载项目的 `.qoder/settings.json`。在聊天窗口用 Qoder 自身工具与原生子 Agent 完成实现和检查，通过 Bash 选择任务、预览交付并在用户授权后交付。钩子会拒绝 `knit run start`。需要外部执行者时，在普通终端、Pi 或 Antigravity 中运行该命令。[宿主协议与验证范围](docs/AGENT-INTEGRATION.md)
 
-讨论、任务编写、任务拆分和交付四份规范由当前 Knit 安装包提供，升级即可生效。`knit standards list` 列出 `knit:standards/` 标识的内置规范，以及 `.knit/standards/` 下的项目规范。
+Knit 自动扫描安装包 `assets/standards/` 下的 `.md` 文件提供内置规范（当前包括讨论、任务编写、任务拆分、工程规范和交付五份），升级安装包即可生效。`knit standards list` 列出 `knit:standards/` 标识的内置规范，以及 `.knit/standards/` 下的项目规范。
 
 项目避坑清单用一个文件 `.knit/standards/pitfalls.md`。二级标题 `## 通用` 对所有环节生效，`## implement, review` 对列出的环节生效。每条经验用三级标题。主会话和执行者只收到通用和当前环节的条目。
 
 派发 Pi 执行者时，主会话的模型从 `PI_PROVIDER`、`PI_MODEL` 读取，思考等级从 `PI_REASONING_LEVEL` 读取；桥接的 start 则从当前的 `ctx.model`、`ctx.thinkingLevel` 取值。不在 Pi 会话里时，要在流程里配置模型或加 `--model`，思考等级仍可不指定。Pi 会按模型能力收窄思考等级。
 
-默认情况下，Knit 为派发的任务创建独立 Git 工作树和任务分支。要在自己选好的分支上工作，在项目的 `.knit/config.json` 中设置 `"worktree": { "enabled": false }`。新任务的执行者可以读取当前检出中未提交的文件，实现、审查和交付都在这里进行。交付前用 `knit deliver <id> --preview` 核对分支和待提交文件。已有执行记录的任务沿用首次派发的位置。
+默认情况下，Knit 为派发的任务创建独立 Git 工作树和任务分支。要在自己选好的分支上工作，可在 `.knit/config.json` 中设置 `"worktree": { "enabled": false }`，或在具体工种上设置 `worktree: false`（例如模板中的 `investigate` 只读调研工种直接在当前检出执行）。新任务的执行者可以读取当前检出中未提交的文件，实现、审查和交付都在这里进行。交付前用 `knit deliver <id> --preview` 核对分支、待提交文件与只读风险提示。已有执行记录的任务沿用首次派发的位置。
 
 ## 命令
 
 ```text
 knit init                        生成项目的流程、角色文件和配置
 knit upgrade                     升级已有项目的桥接与配置，保留定制流程和角色文件
-knit workflow show               显示流程和每个环节的配置
+knit workflow show               显示流程、工种和每个环节的配置
 knit workflow validate           校验流程文件，有问题时逐条给出行号
 knit workflow validate --env     流程有效后只读检查本机派发环境，列出问题和修复建议
-knit task new                    创建一个任务
-knit task list                   列出任务（--archive 改列已归档的任务）
-knit task show <id>              显示一个任务的情况
+knit task new [--workflow <工种>] 创建一个任务草稿
+knit task list [--archive] [--json] 列出任务（--archive 改列已归档任务，--json 输出结构化结果）
+knit task show <id> [--json]     显示任务详情和执行历史
 knit task ready <id>             确认一个任务的需求
 knit task close <id>             把一个任务记为完成，并写下结果
-knit task cancel <id>            取消一个任务并归档
-knit standards list              列出内置规范、项目规范和避坑分区
-knit standards pitfalls <stage>   查看通用区和适用于该环节的避坑条目
+knit task cancel <id> [--preview] [--json]  预览清理范围，或取消任务并归档
+knit standards list [--json]     列出内置规范、项目规范和避坑分区
+knit standards pitfalls <stage>  查看通用区和适用于该环节的避坑条目
 knit standards record --section <分区> --title <标题> --body <正文>    新增或补充条目
-knit run start <id>              派发任务的下一个环节；执行者在后台跑，命令立即返回
-knit run status <id>             显示任务上一次或正在跑的执行，以及下一步
-knit run wait <id>               等任务正在跑的执行结束，然后显示和 status 一样的内容；没有执行在跑时立即返回
-knit run cancel <id>             停掉任务正在跑的执行，记为失败；后台进程已经不在的也用它记为失败
-knit context [id]                每轮的讨论规范；指定任务时追加状态、下一步和当前环节的补充规范
-knit deliver <id>                交付一个完成的任务：归档；项目在 Git 仓库里时再提交一次
+knit run start <id> [--step]     默认连续推进工种流程直到停机条件（--step 仅运行下一个环节）；后台执行，命令立即返回
+knit run status <id> [--json]    显示任务当前或上一次执行、协调状态及下一步
+knit run wait <id>               等待本轮连续推进停机（跨过环节切换间隙），输出经过的环节链、结论和下一步
+knit run cancel <id>             停止后续推进并取消正在跑的执行，记为失败；后台进程已退出的也用它结算
+knit context [id] [--json]       每轮的讨论规范；指定任务时追加状态、下一步和当前环节的补充规范
+knit deliver <id> [--preview]    预览（含疑似削弱门禁等只读提示）或交付已完成任务：归档；Git 仓库里再提交一次
 knit help                        显示帮助
 ```
 
-`knit run start <id> [--model <模型>] [--thinking <等级>]` 可以覆盖这一次派发的设置。Pi 桥接工具 `knit_run` 的 `start` 对应参数是 `model`、`thinking`。`knit workflow show` 按环节显示执行者、模型和思考等级。
+`knit run start <id>` 还支持 `--model`、`--thinking`、`--instruction`、`--stage` 和 `--fresh`（均仅覆盖首环节）。Pi 桥接工具 `knit_task` 的 `new` 支持 `workflow` 参数，`knit_run` 的 `start` 对应支持 `step`、`model`、`thinking`、`instruction`、`stage` 和 `fresh`。`knit workflow show` 按工种和环节显示执行者、模型与思考等级。
 
 ## 仓库里有什么
 
 ```text
 AGENTS.md          开发协作入口
 src/               CLI、契约、领域、用例、适配与基础设施
-assets/standards/  安装包内置的四份通用规范
+assets/standards/  安装包内置规范（自动扫描加载）
 assets/templates/  knit init 的流程、角色、配置和各宿主桥接模板
 test/              单元测试与隔离集成测试
-scripts/           构建、打包检查与本地安装
+scripts/           构建、打包检查、本地安装与内置规范盲测脚手架（eval/）
 .knit/             当前任务、流程配置、规范与运行资料
 .pi/extensions/    项目级 Pi 桥接
+.agents/plugins/   项目级 Antigravity 插件
 docs/
   README.md        文档索引
   design/          现行设计

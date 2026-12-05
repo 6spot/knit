@@ -74,7 +74,7 @@ Worktree 的项目目录名来自主检出的真实路径（解析符号链接�
 
 `runtime.retainDays` 指定交付成功后保留运行目录、宿主会话状态和闲置任务锁的天数。字段缺省时保留 14 天，正整数按连续的 24 小时计算，`0` 或 `null` 关闭自动清理。负数、小数和其他类型会导致配置校验报错。运行目录按整棵目录树的修改时间判断是否超期；本次交付、活跃任务引用的运行目录和仍有存活进程的目录受保护，清理无需扫描历史归档。清理范围见第 8.2 节。
 
-`worktree.enabled` 是布尔值，缺省 `true`。首次派发优先取工种的 `worktree`，省略时取项目设置。生效值为 `false` 时，新任务直接使用项目当前检出和当前分支，能读取其中未提交的文件。首次派发登记时将模式保存为 `record.json` 的 `worktreeEnabled`。返工、审查、交付和取消沿用该模式。旧记录已有执行而缺少此字段时按独立 Worktree 处理。
+`worktree.enabled` 是布尔值，缺省 `true`。首次派发优先取工种的 `worktree`，省略时取项目设置。生效值为 `false` 时，新任务直接使用项目当前检出和当前分支，能读取其中未提交的文件。首次派发登记时将模式保存为 `record.json` 的 `worktreeEnabled`。返工、审查、交付和取消沿用该模式。
 
 `worktree.autoMerge` 是布尔值，缺省 `false`。开着时，独立 Worktree 的任务交付成功后在主检出里合并进当前分支，并删除任务 Worktree 和分支；没有 Worktree 的任务和不在 Git 仓库里的项目不变。一次交付的授权同时覆盖合并和清理，规则见第 8 节。
 
@@ -164,7 +164,7 @@ createdAt: 2026-11-14T13:36:56Z
 | --- | --- |
 | `runs` | 每次执行的编号、环节、起止时间、结论、失败原因、当时需求部分的摘要、改动文件、会话文件位置、原生恢复标识 `resumeId` 和可选的续聊阻断标记 `resumeBlocked` |
 | `confirmedDigest` | 需求确认时需求部分的摘要；与当前不一致就视为回到 `draft` |
-| `worktreeEnabled` | 可选布尔值；首次派发时固定该任务使用独立 Worktree（`true`）或项目当前检出（`false`），旧记录缺省时按独立 Worktree 处理 |
+| `worktreeEnabled` | 可选布尔值；首次派发时固定该任务使用独立 Worktree（`true`）或项目当前检出（`false`） |
 | `changedPaths` | 主会话直接做或用 `--paths` 补录的改动文件 |
 | `authorization` | 交付时用户同意交付的依据或原话 |
 
@@ -172,7 +172,7 @@ createdAt: 2026-11-14T13:36:56Z
 - 结束时间为空的执行是正在跑的。任务有执行者在跑时，`task ready`、`task close` 和 `task cancel` 均拒绝操作，须等执行结束或先用 `run cancel` 取消执行。
 - 需求改过并重新确认之后，以前的执行不再算数：从第一个环节重新开始，进入次数从头数，审查通过的记录要重新取得。
 - 一次执行结束后，它的事实只记在 `runs` 里。`.runtime/runs/<run-id>/` 是本机的运行资料，不入库：里面留着交接内容、日志、报告原文、派发前后的工作区记录和会话记录，`runs` 中的 `sessionFile` 定位会话记录，`resumeId` 用于下次恢复。Pi 保存核验过的原生 JSONL 路径，Antigravity 保存原生 conversation ID。没有恢复标识时写入 `null`。
-- 结算时有有效用量的执行在 `runs[].usage` 中按 `provider`、`model` 保存本轮 token 及费用。旧记录和缺少有效用量的运行省略该字段。Pi 和 Antigravity 窗格续聊用本轮开始时的转录字节位置取增量。Antigravity 后台读取本次运行的 `session/agy.jsonl`，同一步的 `DONE` 只计一次，只有累计回执时采用该对话末次有效的 `result.usage`。
+- 结算时有有效用量的执行在 `runs[].usage` 中按 `provider`、`model` 保存本轮 token 及费用。缺少有效用量的运行省略该字段。Pi 和 Antigravity 窗格续聊用本轮开始时的转录字节位置取增量。Antigravity 后台读取本次运行的 `session/agy.jsonl`，同一步的 `DONE` 只计一次，只有累计回执时采用该对话末次有效的 `result.usage`。
 - 派发前快照无法读取、执行者提交了改动、修改了受保护文件或执行清理失败时，结算写入 `resumeBlocked: true`，阻断续聊。正常结束和普通失败均省略此字段。
 - 审查结论随仓库走，换机器不需要重建。
 
@@ -565,7 +565,8 @@ Antigravity 执行者要求 macOS 和 `agy ≥ 1.5.13`。预检在 `sandbox-exec
 ```
 knit init [--pi] [--agy] [--workbuddy] [--qoder] [--force] [--dir <目录>]
 knit upgrade [--pi] [--agy] [--workbuddy] [--qoder] [--dir <目录>]
-knit task new | ready | close | cancel | list | show
+knit task new --title <标题> [--workflow <工种>] [--verification <方式>] [--priority <级别>] [--parent <父ID>] [--depends-on <ID...>]
+knit task ready <id>
 knit task close <id> --result <总结> [--paths <path...>] [--reason <说明>]   完成 ready 或 active 任务
 knit task close <id> --paths <path...>        给 done 任务补录改动文件，保留状态和结果
 knit task list [--archive] [--grep <关键词>] [--limit <数量>] [--json]
@@ -634,7 +635,7 @@ Pi 桥接有 3 个工具：
 
 | 工具 | 动作 |
 | --- | --- |
-| `knit_task` | new、use、ready、close、show（传 `taskId` 查看详情）、cancel（传 `taskId` 与非空 `reason` 取消并归档）、list（可选 `archive`、`grep` 和 `limit`） |
+| `knit_task` | new（传 `title`，可选 `workflow`、`slug`、`verification`、`priority`、`parent`、`dependsOn`）、use、ready、close、show（传 `taskId` 查看详情）、cancel（传 `taskId` 与非空 `reason` 取消并归档）、list（可选 `archive`、`grep` 和 `limit`） |
 | `knit_run` | start（连续推进任务，`step: true` 仅派发下一个环节。首环节可选 `model`、`thinking`、`instruction`、`stage` 和 `fresh`。并行审查裁决时，`instruction` 给出修改清单，`stage` 对应 CLI 的 `--stage`，指定裁决目标环节）、status、cancel（可选 `runId`，对应 `--run=<执行 ID>`） |
 | `knit_deliver` | 预览、交付 |
 
@@ -650,7 +651,7 @@ Pi 桥接有 3 个工具：
 - 一次派发启动一次等待。跨越多个环节时，等待结果和唤醒通知展示经过的环节链、最终结论、可用报告路径及下一步。并行审查全员入账后列出各成员的结论或失败原因及已有报告路径。若剩余 worker 都已意外退出，`wait` 返回异常状态和 `run cancel` 提示。通过 Pi 工具或 Shell 成功取消整批时停止等待，单成员取消或取消失败时继续等待。会话关闭或重载时终止等待进程并清空待确认通知，之后可从任务上下文或 `status` 查看结果。
 - `task.md` 正文、`plan.md`、`design.md`、项目规范和 `workflow.yaml` 都是普通文本，主会话用普通的读写工具直接改；格式在 `task ready`、`standards list` 和 `workflow validate` 时校验。
 - 用户可以全程在会话里讨论。什么时候问用户要不要建任务、建了之后怎么确认和开始实施，只写在内置讨论规范里；工具说明和注入的结尾提示不重复这些规则。`knit_task` 的说明只写每个动作做什么、要什么参数、返回什么：`new` 建一份草稿，返回标题、编号、`task.md` 路径、`draft` 状态及当前会话是否选中，不改变当前任务选择，失败时返回原因。主会话随后用普通读写工具把已讨论清楚的需求写入 `task.md`。Knit 不解析用户消息来自动建任务。
-- `task new --workflow <名称>` 指定工种，省略时记录当前 `defaultWorkflow`，没有流程文件时记录 `feature`。已有任务和归档缺少 `workflow` 时按当前默认工种读取。每次成功调用 `task new` 都创建一份独立的草稿，包括同一轮中分别创建的多份草稿。Pi、Antigravity、WorkBuddy 和 Qoder 的建草稿入口向 CLI 传入宿主与会话标识，CLI 逐份返回标题、编号、`task.md` 链接、`draft` 状态及选择情况。
+- `task new --workflow <名称>` 指定工种，省略时记录当前 `defaultWorkflow`，没有流程文件时记录 `feature`。每次成功调用 `task new` 都创建一份独立的草稿，包括同一轮中分别创建的多份草稿。Pi、Antigravity、WorkBuddy 和 Qoder 的建草稿入口向 CLI 传入宿主与会话标识，CLI 逐份返回标题、编号、`task.md` 链接、`draft` 状态及选择情况。
 - 通过 Pi 的 `knit_run` 工具派发时，`start` 动作传递宿主与模型环境。通过 `knit_deliver` 或 `bash` 交付时，主会话按第 8 节记录用户授权。预览可直接执行。
 - 桥接用 `knit context [任务] --json` 更新第 5 节的系统段与动态消息。未选中任务时，状态块提示用 `knit_task` 查看和选中。任务读取失败时保留选择，通过状态块给出原因。若 CLI 自身运行失败或返回无效分块，桥接从当前可见的系统消息恢复上次讨论规范，并在动态消息中说明故障。成功返回的空讨论块会清除该系统段。`knit.context` 的 `details` 记录版本和该条消息提供的动态块摘要。同一分支内容仍可见且摘要相同时，桥接跳过追加。
 

@@ -10,9 +10,9 @@ CLI 与宿主桥接优先提供清晰的事实提示和审计留痕，避免增�
 
 ## 架构与源码入口
 
-以 `knit run start` 为例。`src/cli/` 接收命令，`src/application/` 读取任务目录里的 `task.md` 和 `record.json`，核对需求是否已确认、依赖是否满足、上一次执行是否结束。`src/domain/` 的 `nextStep` 根据工作流、任务的验证方式和执行记录，判断接下来该派哪个环节，或该由主会话裁决、收尾。[派发准备](src/application/run-prepare.ts) · [下一步判断](src/domain/progress.ts)
+以 `knit run start` 为例。`src/cli/` 接收命令，`src/application/` 读取任务目录里的 `task.md` 和 `record.json`，按任务工种选中 `workflow.yaml` 中的环节序列，核对需求是否已确认、依赖是否满足、上一次执行是否结束。`src/domain/` 的 `nextStep` 根据工种流程、任务的验证方式和执行记录，判断接下来该派哪个环节，或该由主会话裁决、收尾。[派发准备](src/application/run-prepare.ts) · [下一步判断](src/domain/progress.ts)
 
-派发时，应用层准备任务工作树和交接内容，调用执行者，结束后保存报告并把执行结果记回 `record.json`。`src/contracts/` 定义任务、工作流和执行者接口，`src/adapters/` 对接具体客户端和 Rex 窗格，`src/infrastructure/` 提供文件、路径和进程操作。[执行过程](src/application/run-execute.ts) · [结果记录](src/application/run-finish.ts)
+派发时，应用层准备任务工作树和交接内容，调用执行者，结束后保存报告并把执行结果记回 `record.json`；默认连续推进模式由协调子进程在每批结算后重读状态并续派下一环节，直至停机条件（`--step` 仅跑单环节）。`src/contracts/` 定义任务、工作流和执行者接口，`src/adapters/` 对接具体客户端和 Rex 窗格，`src/infrastructure/` 提供文件、路径和进程操作。[流程推进协调](src/application/run-coordinator.ts) · [执行过程](src/application/run-execute.ts) · [结果记录](src/application/run-finish.ts)
 
 改 Pi 主会话的工具、钩子或上下文注入，从 `src/adapters/pi/bridge.ts` 看起，项目扩展负责定位并加载安装包里的实现。其他宿主从各自的桥接模板看起。接入能跑工作流环节的客户端，从 `AgentAdapter` 接口和内置执行者注册表看起，Pi 和 Antigravity 都有现成实现。[Pi 桥接实现](src/adapters/pi/bridge.ts) · [宿主模板](assets/templates/) · [执行者接口](src/contracts/agent.ts) · [注册表](src/adapters/agents.ts)
 

@@ -2,6 +2,16 @@
 
 每节列出实测环境、观察结果和当次验收的边界。可用 `git ls-tree -r --name-only <提交号>` 查找含该节名称的原始记录目录，再用 `git show <提交号>:<文件路径>` 阅读原文。
 
+## 2026-12-05 多工种升级与内置规范盲测
+
+2026-12-05，macOS 27.2.1 arm64，Node 26.3.0，Git 2.54.0，PATH 上的安装版 Knit 0.1.0，Pi 1.8.0（提交 `334b175`）。
+
+**内置规范盲测脚手架（真实 Pi 执行器）。** 在隔离临时项目中运行 `node scripts/eval/run.mjs --runner pi --arms full,minimal --tasks bugfix,refactor,feature --replicates 1`，使用 `magpie/remote/group/astra`，仅开放 `read`、`write`、`exec` 并隔离外部扩展、技能与网络。6 次运行全部完成，无泄漏或异常退出：`full` 组与 `minimal` 组均取得 `3/3`（100.0%）通过率与 `9/9` 行为探针通过，重构夹具均满足净行下降（净行中位数均为 `-3`）及重复重量校验与透传包装减少（中位数 `1/1`）；中位耗时 `full` 为 `79782 ms`、`minimal` 为 `70744 ms`，中位 token 用量 `full` 为 `57652`、`minimal` 为 `40915`。在预注册 5 个百分点阈值下，`full` 相对 `minimal` 提升 `0.00` 个百分点，标记为未达标。
+
+**本机安装与环境预检。** `npm run pack:install` 更新全局 `knit 0.1.0` 后，`npm run pack:check` 核验发布包内容（86 个文件，`scripts/` 位于发布白名单之外），在本仓库运行 `knit workflow validate --env` 通过（4 个工种与 4 份角色模板均有效）。
+
+**待验证项。** 本次实测仅覆盖 3 个小型夹具各 1 次重复及真实 Pi 单环节执行，未覆盖多轮重复的统计学显著性，也未单独使用真实模型演练多工种（`bugfix` 含 `repro`）连续推进至停机及真实 Antigravity CLI 连续推进。
+
 ## Pi 1.8.0 与 Antigravity 1.5.22
 
 2026-12-04，macOS 27.2.1 arm64，Node 26.14.0，PATH 上的 Knit 0.1.0（安装来源 `edde044`），Rex 0.1.0-preview.25。在独立临时 Git 项目中，Pi 使用 `magpie/remote/group/astra`，Antigravity CLI 使用 `gemini-4-neon-high`。

@@ -28,7 +28,7 @@
    普通 `knit init` 生成核心文件，首次启用宿主用对应选项，可以一次指定多个宿主，例如 `knit init --pi --agy --workbuddy --qoder`。`--force` 还会识别已启用的桥接，将有差异的桥接、流程和角色文件按相对路径备份到 `.knit/.runtime/backups/<时间>/` 后再恢复模板。已有配置、规范和任务由项目保留。WorkBuddy 或 Qoder 项目若已有自定义 `settings.json`，普通安装保留原文件，需要把模板中的三个钩子合入其中。[初始化实现](../src/application/init.ts) · [CLI 选项](../src/cli/project.ts) · [模板](../assets/templates/)
 2. **把上下文送进正确的会话。** 首轮提供 `discuss` 规范，选任务后提供任务状态、下一步和对应环节的补充规范。Pi 在每轮构建系统提示时加入这些内容。钩子宿主复用 `hostContext`，按项目、宿主和原生会话标识保存任务选择及内容摘要，只在 Knit 项目的上下文首次出现或内容变化时注入。可在同一项目打开两个会话，分别选中不同任务，确认各自只收到自己的任务状态。[Pi 桥接实现](../src/adapters/pi/bridge.ts) · [共享宿主钩子](../src/application/host-hook.ts)
 3. **连接任务选择与交付。** Pi 通过 `knit_task`、`knit_run`、`knit_deliver` 调用 Knit。命令型宿主通过共享命令检查为 `knit context --use <id>`、`knit context --unuse` 和 `knit task new` 绑定当前会话。交付预览直接放行。实际交付前，主会话须取得用户明确授权，用 `--authorization` 记录同意交付的依据或原话，选项卡片的确认同样有效。CLI 检查说明非空，并写入归档任务的 `record.json`。[共享命令处理](../src/application/host-command.ts) · [主会话验收记录](VALIDATION.md#multi-host-main-session)
-4. **确定派发后如何继续。** 派发立即返回，结果由发起会话读取。Pi 将整批执行结果或等待错误作为 `[KNIT WAKE]` 卡片送回发起会话。会话空闲时自动开启一轮，忙时在当前工具批次返回后处理。只接入主会话的宿主按实测能力决定是否派发外部执行者：WorkBuddy 桌面沙箱会拦截外部执行者子进程（实测 `Brokered program policy check unavailable`），因此全程降级为使用自身工具与原生子 Agent 完成实现和检查，`PreToolUse` 直接拒绝 `knit run start` 并提示改用原生流程或外部终端。新宿主按实测能力写明采用哪种方式。[Pi 通知卡规范](design/DESIGN.md#91-pi-通知标题) · [WorkBuddy 宿主指引](../src/adapters/workbuddy/host-hook.ts)
+4. **确定派发后如何继续。** `knit run start` 默认连续推进工种流程直到停机条件（`--step` 仅运行下一个环节），首环节准备好后立即返回，最终结果由发起会话通过等待链路读取。Pi 将本轮推进结果（含经过的环节链、结论、报告路径或等待错误）作为 `[KNIT WAKE]` 卡片送回发起会话，会话空闲时自动开启一轮，忙时在当前工具批次返回后处理。Antigravity 主会话在派发成功后启动后台 `knit run wait <id>` 等待停机唤醒。只接入主会话的宿主按实测能力决定是否派发外部执行者：WorkBuddy 桌面沙箱会拦截外部执行者子进程（实测 `Brokered program policy check unavailable`），因此全程降级为使用自身工具与原生子 Agent 完成实现和检查，`PreToolUse` 直接拒绝 `knit run start` 并提示改用原生流程或外部终端。新宿主按实测能力写明采用哪种方式。[Pi 通知卡规范](design/DESIGN.md#91-pi-通知标题) · [WorkBuddy 宿主指引](../src/adapters/workbuddy/host-hook.ts)
 
 | 钩子宿主 | 配置与上下文事件 | 命令协议要点 |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ workflows:
 | 验收场景 | 操作与可观察结果 |
 | --- | --- |
 | 主会话从讨论到交付 | 在装好桥接的临时项目发一句普通需求，观察首轮规范。创建、选中测试任务，确认另一会话的选择独立。让选中任务的状态发生变化，确认下一轮可见。在已完成任务上免授权预览，确认任务文件保持原样。以空白授权说明尝试交付，确认 CLI 拒绝。通过选项卡片同意后，用授权说明交付，核对归档状态和 `record.json` 中的说明。 |
-| 执行者从派发到结算 | 用 `knit run start <id>` 从真实入口派发，核对实际 Agent、工作目录、能力及报告。让首次报告的末尾 JSON 代码块漏掉 `summary`，观察 Knit 在同一会话要求补报，核对 `report.md` 中的最终结果。另一次执行中用 `knit run cancel <id>` 取消，检查进程已退出、`knit run status <id>` 已记下结果。 |
+| 执行者从派发到结算 | 用 `knit run start <id>`（默认连续推进）或 `knit run start <id> --step`（单环节检查）从真实入口派发，核对实际 Agent、工作目录、能力及报告。让首次报告的末尾 JSON 代码块漏掉 `summary`，观察 Knit 在同一会话要求补报，核对 `report.md` 中的最终结果。另一次执行中用 `knit run cancel <id>` 取消，检查协调器、执行进程已退出且 `knit run status <id>` 已记下结果。 |
 | 声明支持的续聊、窗格或通知 | 分别触发支持的路径。续聊核对原生会话标识，恢复失败后核对完整交接。窗格中等待输入时检查任务仍在执行，窗格不可用时观察后台回退。声称能自动通知时，观察发起派发的主会话是否实际收到结果。 |
 
 在记录里给出版本、平台、实际入口、操作、观察结果及证据位置，逐项标明真实客户端、模拟输入或待实测。模板有变更时，用 `npm run pack:check` 检查发布包，在临时项目验证初始化生成物、重复初始化和 `--force` 的备份。改动适配器时运行 `npm run typecheck` 和 `npm test`，再用目标版本的真实客户端复核关键路径。[初始化回归](../test/init.test.mjs) · [宿主协议回归](../test/host-hook.test.mjs) · [原会话补报回归](../test/run-execute.test.mjs)
