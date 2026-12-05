@@ -1,4 +1,5 @@
 /** Knit 执行接口的 Pi CLI 实现；原生协议、启动参数和权限映射不出适配器。 */
+import { RUN_FILES } from "../../contracts/task.js";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,7 +55,7 @@ export class PiExecutionAdapter implements AgentAdapter {
   }
 
   private options(input: AgentLaunch): PiRuntimeOptions {
-    const systemFile = join(input.dir, "system.md");
+    const systemFile = join(input.dir, RUN_FILES.systemFile);
     return {
       executablePath: this.executablePath,
       ...splitPiModel(input.model!),

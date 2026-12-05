@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { aliveAmong } from "../dist/application/run-control.js";
-import { gitSync, parseProcessTablePs, procStartTicks, processIdentities, processTreePids, recordedProcess, sameProcessStart, signalProcessTree, withFileLock } from "../dist/infrastructure/process.js";
+import { gitSync, parseProcessTablePs, procStartTicks, processIdentities, processTreePids, recordedProcess, registeredPid, signalProcessTree, withFileLock } from "../dist/infrastructure/process.js";
 
 /** 本机存活检查：权限未知视作仍存活。 */
 function isProcessAlive(pid) {
@@ -169,12 +169,10 @@ test("进程身份：ps 回退带可执行名；同秒不同命令视为不同�
   const table = parseProcessTablePs("  200 1 200 S Tue Nov  3 10:20:30 2026 /usr/local/bin/node\n  201 1 201 R Tue Nov  3 10:20:30 2026 sleep\n");
   assert.equal(table.get(200).startTicks, "Tue Nov  3 10:20:30 2026|/usr/local/bin/node");
   assert.equal(table.get(201).startTicks, "Tue Nov  3 10:20:30 2026|sleep");
-  assert.equal(sameProcessStart(table.get(200).startTicks, table.get(201).startTicks), false, "同秒 PID 复用：命令不同即不同");
-  assert.equal(sameProcessStart(table.get(200).startTicks, table.get(200).startTicks), true);
-  assert.equal(sameProcessStart("Tue Nov  3 10:20:30 2026", table.get(200).startTicks), false, "缺少可执行名的记录不匹配");
-  assert.equal(sameProcessStart("Tue Nov  3 10:20:31 2026", table.get(200).startTicks), false);
-  assert.equal(sameProcessStart("123", "123"), true);
-  assert.equal(sameProcessStart("123", "124"), false, "Linux starttime 精确比较");
+  assert.equal(registeredPid({ pid: 200, start: table.get(201).startTicks }, table), null, "同秒 PID 复用：命令不同即不同");
+  assert.equal(registeredPid({ pid: 200, start: table.get(200).startTicks }, table), 200);
+  assert.equal(registeredPid({ pid: 200, start: "Tue Nov  3 10:20:30 2026" }, table), null, "缺少可执行名的记录不匹配");
+  assert.equal(registeredPid({ pid: 200, start: "Tue Nov  3 10:20:31 2026" }, table), null);
 });
 
 test("进程059：ps解析兼容24字符日期、单日空白和多位日，忽略残缺行", () => {

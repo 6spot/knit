@@ -1,20 +1,21 @@
 /** 派发后台执行进程、等待记录入账、取消并结算；CLI 和宿主桥接共用。 */
+import { currentRound, liveCoordinator, readRound, writeRound, type RunRound } from "./run-files.js";
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, statSync, appendFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AgentRegistry } from "../contracts/agent.js";
-import { RUNS_DIR, TASK_ID_PATTERN, type TaskRecord, type TaskRun } from "../contracts/task.js";
+import { RUN_FILES, RUNS_DIR, type TaskRecord, type TaskRun } from "../contracts/task.js";
 import { WORKFLOW_CONFIG_PATH } from "../contracts/workflow.js";
 import { parseTaskRecord, type TaskDocument } from "../domain/task.js";
 import type { WorkflowDefinition } from "../domain/workflow.js";
 import { atomicWrite } from "../infrastructure/fs.js";
-import { pidAlive, processIdentities, processTable, processTreePids, procStartTicks, readProcessRegistration, recordedProcess, registeredPid, sameProcessStart, signalProcessGroup, signalProcessTree, withFileLock, type WorkerProcess } from "../infrastructure/process.js";
+import { pidAlive, processIdentities, processTable, processTreePids, procStartTicks, readProcessRegistration, recordedProcess, registeredPid, signalProcessGroup, signalProcessTree, type WorkerProcess } from "../infrastructure/process.js";
+import { taskRunLockHeld, withTaskRunLock } from "./run-lock.js";
 import { readWorkflow } from "./project-config.js";
-import { currentRound, liveCoordinator, readRound, writeRound, type RunRound } from "./run-coordinator.js";
 import { finishRun } from "./run-finish.js";
 import { prepareRun, type PreparedRun, type PrepareRunInput, type PrepareRunResult } from "./run-prepare.js";
-import { findTask, readTask, RECORD_FILE, type TaskRefusal } from "./task-store.js";
+import { findTask, readTask, RECORD_FILE } from "./task-store.js";
 
 const EPHEMERAL_HOST_SANDBOX_ENV = [
   "CODEBUDDY_BROKERED_FS_HOOK_ENABLED",
@@ -48,7 +49,7 @@ export function startRun(input: PrepareRunInput & DispatchCommands & {
 }): PrepareRunResult {
   return prepareRun(input, (run) => {
     const command = input.workerCommand(run);
-    const path = join(input.root, run.dir, "worker.log");
+    const path = join(input.root, run.dir, RUN_FILES.workerLog);
     const log = openSync(path, "a");
     try {
       const worker = spawn(command[0]!, command.slice(1), { detached: true, stdio: ["ignore", log, log], env: workerEnv() });
@@ -59,7 +60,7 @@ export function startRun(input: PrepareRunInput & DispatchCommands & {
       const start = table?.get(worker.pid)?.startTicks ?? null;
       if (table !== null && start === null) return;
       try {
-        atomicWrite({ path: join(input.root, run.dir, "worker.json"), data: Buffer.from(JSON.stringify({ pid: worker.pid, start })) });
+        atomicWrite({ path: join(input.root, run.dir, RUN_FILES.workerFile), data: Buffer.from(JSON.stringify({ pid: worker.pid, start })) });
       } catch (error) {
         signalProcessGroup(worker.pid, "SIGKILL", { exited: false });
         throw error;
@@ -104,27 +105,38 @@ export async function waitRun(
   options?: { readonly pollMs?: number; readonly batchOnly?: boolean },
 ): Promise<WaitRunResult> {
   const workflowPath = join(root, WORKFLOW_CONFIG_PATH);
-  let loaded = readRunTask(root, taskId);
+  let loaded = readTask(root, taskId);
   let cachedWorkflow: { stamp: string; workflow: WorkflowDefinition } | null = null;
   let watchedBatch = batchId;
   let firstId: string | undefined;
+  let withoutRound: string | undefined;
   const started = Date.now();
   const workers = new Map<string, { stamp: string; registration: WorkerProcess; checkedAt: number }>();
   for (let attempt = 0; ; attempt++) {
-    if (loaded.task === null) return { task: null, problems: loaded.problems, workflow: null };
+    if (loaded.kind === "refused") return { task: null, problems: loaded.problems, workflow: null };
     const stamp = fileStamp(workflowPath);
     const workflow: ReturnType<typeof readWorkflow> = cachedWorkflow !== null && stamp !== null && stamp === cachedWorkflow.stamp
       ? { workflow: cachedWorkflow.workflow, problems: [] as readonly string[] }
       : readWorkflow(root);
     if (workflow.workflow === null) return { task: null, ...workflow };
     cachedWorkflow = stamp === null ? null : { stamp, workflow: workflow.workflow };
-    const round = options?.batchOnly || batchId !== undefined ? null : firstId ? readRound(root, firstId) : currentRound(root, loaded.task.record);
+    const latestId = loaded.task.record.runs.at(-1)?.id;
+    let round: RunRound | null = null;
+    if (!options?.batchOnly && batchId === undefined) {
+      if (firstId) round = readRound(root, firstId);
+      if (!firstId && latestId !== withoutRound) {
+        // 派发先写执行记录，再登记协调器，释放派发锁后才能缓存缺失结果。
+        const dispatching = taskRunLockHeld(root, taskId);
+        round = currentRound(root, loaded.task.record);
+        if (!round && !dispatching) withoutRound = latestId;
+      }
+    }
     firstId = round?.runIds[0];
     const running = loaded.task.record.runs.filter((run) => run.endedAt === null &&
       (!round || round.runIds.includes(run.id)) && (watchedBatch === undefined || run.batchId === watchedBatch));
     const watched = { workflow: workflow.workflow, batchId: watchedBatch ?? running[0]?.batchId };
     const finished = running.every((run) => {
-      const file = join(root, RUNS_DIR, run.id, "worker.json");
+      const file = join(root, RUNS_DIR, run.id, RUN_FILES.workerFile);
       const stamp = fileStamp(file);
       if (stamp === null) return !startingWorker(root, taskId, run);
       const cached = workers.get(run.id);
@@ -139,22 +151,22 @@ export async function waitRun(
     const advancing = finished && liveCoordinator(round) !== null;
     if ((finished && !advancing) || remaining <= 0) {
       const latest = round && readRound(root, round.runIds[0]!);
-      const refreshed = attempt === 0 && !running.length && !round ? loaded : readRunTask(root, taskId);
-      const { task, problems } = refreshed;
-      if (task === null) return { task, problems, workflow: null };
+      const refreshed = attempt === 0 && !running.length && !round ? loaded : readTask(root, taskId);
+      if (refreshed.kind === "refused") return { task: null, problems: refreshed.problems, workflow: null };
+      const { stored, document, record } = refreshed.task;
       if (finished && !advancing && remaining > 0 && latest &&
-        task.record.runs.some((run) => run.endedAt === null && latest.runIds.includes(run.id) && !running.some((seen) => seen.id === run.id))) {
+        record.runs.some((run) => run.endedAt === null && latest.runIds.includes(run.id) && !running.some((seen) => seen.id === run.id))) {
         loaded = refreshed;
         watchedBatch = undefined;
         continue;
       }
       const ended = latest?.stop === null && finished && !advancing ? { ...latest, stop: "协调进程意外退出" } : latest;
-      return { task, problems, ...watched, ...(ended && { batchId: ended.runIds.at(-1) }), round: ended, ...((!finished || advancing) && { timedOut: true }) };
+      return { task: { dir: stored.dir, document, record }, problems: [], ...watched, ...(ended && { batchId: ended.runIds.at(-1) }), round: ended, ...((!finished || advancing) && { timedOut: true }) };
     }
     const interval = options?.pollMs ?? WAIT_POLL_MS[Math.min(attempt, WAIT_POLL_MS.length - 1)]!;
     await sleep(Math.min(interval, remaining));
-    const record = readPollingRecord(loaded.recordPath);
-    loaded = record === null ? readRunTask(root, taskId) : { ...loaded, task: { ...loaded.task, record } };
+    const record = readPollingRecord(join(loaded.task.stored.storeRoot, loaded.task.stored.dir, RECORD_FILE));
+    loaded = record === null ? readTask(root, taskId) : { ...loaded, task: { ...loaded.task, record } };
     watchedBatch = round ? undefined : watched.batchId;
   }
 }
@@ -178,13 +190,14 @@ export async function cancelRun(input: {
   readonly runId?: string;
   readonly graceMs?: number;
 }) {
-  const before = readRunTask(input.root, input.taskId);
-  if (!before.task) return { cancelled: null, problems: before.problems };
+  const before = readTask(input.root, input.taskId, { includeWorktrees: false });
+  if (before.kind === "refused") return { cancelled: null, problems: before.problems };
   const deadline = Date.now() + 5000;
   const stopCoordinator = () => withTaskRunLock(input.root, input.taskId, 0, () => {
-    const loaded = readRunTask(input.root, input.taskId);
-    const round = loaded.task && currentRound(input.root, loaded.task.record);
-    if (!round || round.stop !== null || (input.runId && !loaded.task?.record.runs.some((r) => r.id === input.runId && !r.endedAt))) return { loaded, stopped: false };
+    const loaded = readTask(input.root, input.taskId, { includeWorktrees: false });
+    if (loaded.kind === "refused") return { loaded, stopped: false };
+    const round = currentRound(input.root, loaded.task.record);
+    if (!round || round.stop !== null || (input.runId && !loaded.task.record.runs.some((r) => r.id === input.runId && !r.endedAt))) return { loaded, stopped: false };
     const pid = liveCoordinator(round);
     writeRound(input.root, { ...round, stop: "已取消" });
     if (pid) signalProcessGroup(pid, "SIGTERM", { exited: false });
@@ -197,7 +210,7 @@ export async function cancelRun(input: {
   }
   if (!stoppedRound) return { cancelled: null, problems: ["等待派发或结算超时，请重试取消"] };
   const { loaded } = stoppedRound;
-  if (loaded.task === null) return { cancelled: null, problems: loaded.problems };
+  if (loaded.kind === "refused") return { cancelled: null, problems: loaded.problems };
   const running = loaded.task.record.runs.filter((run) => run.endedAt === null && (input.runId === undefined || run.id === input.runId));
   if (!running.length && stoppedRound.stopped) return { cancelled: true, runs: [], problems: [] };
   if (running.length === 0) return { cancelled: null, problems: [`任务 ${input.taskId} 没有正在跑的执行${input.runId ? ` ${input.runId}` : ""}`] };
@@ -209,15 +222,11 @@ export async function cancelRun(input: {
   const members = !input.runId && batch ? loaded.task.record.runs.filter((run) => run.batchId === batch) : running;
   const table = processTable();
   const stopped = await Promise.all(members.map(async (run) => {
-    const worker = run.endedAt === null ? liveWorker(input.root, run.id) : null;
-    if (run.endedAt === null) {
-      await stopProcesses([worker, livePane(input.root, run.id)], input.graceMs, table);
-      await stopProcesses([liveWorker(input.root, run.id), livePane(input.root, run.id)], input.graceMs);
-    }
+    const worker = run.endedAt === null ? await stopRunProcesses(input.root, run.id, input.graceMs, table) : null;
     return { run, workerMissing: worker === null };
   }));
   const results = stopped.map(({ run, workerMissing }) => {
-    const current = () => findTask(input.root, input.taskId)?.record?.runs.find((item) => item.id === run.id);
+    const current = () => findTask(input.root, input.taskId, { includeWorktrees: false })?.record?.runs.find((item) => item.id === run.id);
     const before = current();
     const issues = before?.endedAt ? [] : finishRun({ ...input, runId: run.id, verdict: null,
       failure: workerMissing ? "执行进程意外退出" : "已取消", sessionFile: null });
@@ -229,14 +238,6 @@ export async function cancelRun(input: {
   return { cancelled: problems.length ? null : results[0]!, runs: results, problems };
 }
 
-function readRunTask(root: string, taskId: string) {
-  const stored = findTask(root, taskId);
-  if (stored === null) return { task: null, problems: [`没有任务 ${taskId}；用 knit task list 查看现有任务`] } as const;
-  if (stored.document === null || stored.record === null) return { task: null, problems: stored.problems } as const;
-  return { task: { dir: stored.dir, document: stored.document, record: stored.record }, recordPath: join(stored.storeRoot, stored.dir, RECORD_FILE), problems: [] };
-}
-
-export const PANE_FILE = "pane.json";
 export const DEFAULT_STOP_GRACE_MS = 5000;
 
 function stopGraceMs(graceMs?: number): number {
@@ -252,18 +253,18 @@ export type { WorkerProcess };
 
 /** 执行已登记、worker.json 还没发布时，持锁的派发进程仍在启动执行者。 */
 export function startingWorker(root: string, taskId: string, run: TaskRun): boolean {
-  return run.endedAt === null && !existsSync(join(root, RUNS_DIR, run.id, "worker.json")) &&
+  return run.endedAt === null && !existsSync(join(root, RUNS_DIR, run.id, RUN_FILES.workerFile)) &&
     taskRunLockHeld(root, taskId);
 }
 
 /** 这次执行的后台进程还在时返回它的进程号，不在时是 null。 */
-export function liveWorker(root: string, runId: string): number | null {
-  return recordedProcess(join(root, RUNS_DIR, runId, "worker.json"));
+export function liveWorker(root: string, runId: string, table?: ReturnType<typeof processTable>): number | null {
+  return recordedProcess(join(root, RUNS_DIR, runId, RUN_FILES.workerFile), table);
 }
 
 /** 这次执行的执行者在 Rex 的窗格里跑着时返回窗格里 Pi 的进程号，否则是 null。 */
-export function livePane(root: string, runId: string): number | null {
-  return recordedProcess(join(root, RUNS_DIR, runId, PANE_FILE));
+export function livePane(root: string, runId: string, table?: ReturnType<typeof processTable>): number | null {
+  return recordedProcess(join(root, RUNS_DIR, runId, RUN_FILES.paneFile), table);
 }
 
 function processChains(roots: readonly (number | null)[], snapshot?: ReturnType<typeof processTable>) {
@@ -276,22 +277,24 @@ function processChains(roots: readonly (number | null)[], snapshot?: ReturnType<
 
 /** Rex 关闭窗格时，进程可能仍在退出。 */
 export async function stopPaneProcesses(dir: string, graceMs?: number): Promise<void> {
-  const pane = recordedProcess(join(dir, PANE_FILE));
+  const pane = recordedProcess(join(dir, RUN_FILES.paneFile));
   if (pane !== null) await stopProcesses([pane], graceMs);
 }
 
 /** 窗格客户端先登记再核对后台进程，取消期间晚启动的客户端不再发送消息。 */
 export function registerPane(dir: string): boolean {
-  atomicWrite({ path: join(dir, PANE_FILE), data: Buffer.from(`${JSON.stringify({ pid: process.pid, start: procStartTicks(process.pid) }, null, 2)}\n`) });
-  return recordedProcess(join(dir, "worker.json")) !== null;
+  atomicWrite({ path: join(dir, RUN_FILES.paneFile), data: Buffer.from(`${JSON.stringify({ pid: process.pid, start: procStartTicks(process.pid) }, null, 2)}\n`) });
+  return recordedProcess(join(dir, RUN_FILES.workerFile)) !== null;
 }
 
 /** 等执行者及其后代全部停止；之后才能拍结算快照。 */
-export async function stopRunProcesses(root: string, runId: string, graceMs?: number): Promise<void> {
-  const roots = () => [liveWorker(root, runId), livePane(root, runId)];
-  await stopProcesses(roots(), graceMs);
+export async function stopRunProcesses(root: string, runId: string, graceMs?: number, table = processTable()): Promise<number | null> {
+  const identities = table.size ? table : undefined;
+  const worker = liveWorker(root, runId, identities);
+  await stopProcesses([worker, livePane(root, runId, identities)], graceMs, table);
   // 窗格客户端可能在后台退出期间才登记，再找一次。
-  await stopProcesses(roots(), graceMs);
+  await stopProcesses([liveWorker(root, runId), livePane(root, runId)], graceMs);
+  return worker;
 }
 
 async function stopProcesses(roots: readonly (number | null)[], graceMs?: number, tableSnapshot?: ReturnType<typeof processTable>): Promise<void> {
@@ -321,48 +324,5 @@ export function aliveAmong(processes: readonly WorkerProcess[]): WorkerProcess[]
   const live = processes.filter((item) => pidAlive(item.pid));
   if (!live.length) return [];
   const table = processIdentities(live.map((item) => item.pid));
-  if (table === null) return live.filter((item) => pidAlive(item.pid));
-  return live.filter((item) => {
-    const current = table.get(item.pid)?.startTicks;
-    return table.has(item.pid) && (item.start === null || (current != null && sameProcessStart(item.start, current)));
-  });
-}
-
-function taskLockPath(root: string, taskId: string): string {
-  return join(root, dirname(RUNS_DIR), `${taskId}.lock`);
-}
-
-export function withTaskRunLock<T>(root: string, taskId: string, timeout: number, action: () => T, busy: () => T): T {
-  return withFileLock(taskLockPath(root, taskId), timeout, action, busy);
-}
-
-export function coordinatorWriteRefusal(root: string, id: string, record: TaskRecord): TaskRefusal | null {
-  return liveCoordinator(currentRound(root, record)) === null ? null : {
-    kind: "refused", problems: [`任务 ${id} 正在连续推进；等它结束，或运行 knit run cancel ${id}`],
-  };
-}
-
-export function withTaskWriteLock<T>(root: string, id: string, action: () => T): T | TaskRefusal {
-  const valid = new RegExp(TASK_ID_PATTERN).test(id);
-  if (!valid || !existsSync(taskLockPath(root, id))) {
-    const loaded = readTask(root, id);
-    if (loaded.kind === "refused") return loaded;
-  }
-  return withTaskRunLock<T | TaskRefusal>(root, id, 0, () => {
-    const record = findTask(root, id, { includeWorktrees: false })?.record;
-    return (record && coordinatorWriteRefusal(root, id, record)) ?? action();
-  },
-    () => ({ kind: "refused", problems: [`任务 ${id} 正在写入，请稍后重试`] }));
-}
-
-export function taskRunLockHeld(root: string, taskId: string): boolean {
-  const path = taskLockPath(root, taskId);
-  try { return withFileLock(path, 0, () => false, () => true, true); }
-  catch (error) {
-    if (error instanceof Error && "errcode" in error) {
-      if (error.errcode === 14) return false; // SQLITE_CANTOPEN
-      if (error.errcode === 26) throw new Error(`任务锁 ${path} 已损坏；确认没有派发和结算进程后移走该文件，再重试`, { cause: error });
-    }
-    throw error;
-  }
+  return live.filter((item) => registeredPid(item, table) !== null);
 }

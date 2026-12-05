@@ -1,3 +1,4 @@
+import { RUNS_DIR } from "../dist/contracts/task.js";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -13,7 +14,7 @@ import { loadConfig } from "../dist/application/project-config.js";
 import { waitRun } from "../dist/application/run-control.js";
 import { executeRun, runInPane } from "../dist/application/run-execute.js";
 import { finishRun } from "../dist/application/run-finish.js";
-import { prepareRun, RUNS_DIR } from "../dist/application/run-prepare.js";
+import { prepareRun } from "../dist/application/run-prepare.js";
 import { buildTaskStatus, statusLines } from "../dist/application/session-context.js";
 import { readyTask as confirmTask } from "../dist/application/task-lifecycle.js";
 import { readTask } from "../dist/application/task-store.js";

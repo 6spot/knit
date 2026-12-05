@@ -1,5 +1,5 @@
 /** 任务走到哪了：每次从流程定义和执行记录推出来，不单独保存。只做计算，不读写文件。 */
-import { RUNS_DIR } from "../contracts/task.js";
+import { RUN_FILES, RUNS_DIR } from "../contracts/task.js";
 import type { TaskFrontmatter, TaskRecord, TaskRun, TaskStatus } from "../contracts/task.js";
 import { WORKFLOW_VERDICT_ANCHOR, type AgentName } from "../contracts/workflow.js";
 import type { WorkflowRoute, WorkflowStage } from "./workflow.js";
@@ -15,21 +15,7 @@ export type NextStep =
   | { readonly kind: "limit"; readonly stage: WorkflowStage; readonly entries: number }
   | { readonly kind: "close" };
 
-/**
- * 算数的执行：已经结束、没有失败、按现在的需求做的。
- * 需求改过并重新确认之后摘要会变，以前的执行就都不算数了。
- */
-export function countedRuns(record: TaskRecord): TaskRun[] {
-  return record.runs.filter(
-    (run) => run.endedAt !== null && run.failure === null && run.requirementDigest === record.confirmedDigest,
-  );
-}
-
 /** 续聊候选独立于状态推进；违规后不能借更早的记录恢复同一原生会话。 */
-export function resumableRun(record: TaskRecord, target: { stage: string; executor?: string; agent: AgentName }): TaskRun | undefined {
-  return resumeDecision(record, target).run;
-}
-
 export function resumeDecision(record: TaskRecord, target: { stage: string; executor?: string; agent: AgentName }) {
   const matching = record.runs.filter((run) => run.endedAt !== null && run.stage === target.stage &&
     run.executor === target.executor && run.agent === target.agent);
@@ -91,7 +77,7 @@ export function nextStep(
         kind: "arbitrate",
         stage: workflow.stages.find((stage) => stage.id === current?.onVerdict.changes_requested) ??
           current ?? stageAfter(workflow, verification, undefined) ?? workflow.stages[0]!,
-        reports: batch.map((run) => ({ run, path: `${RUNS_DIR}/${run.id}/report.md` })),
+        reports: batch.map((run) => ({ run, path: `${RUNS_DIR}/${run.id}/${RUN_FILES.reportFile}` })),
       };
     }
   }
@@ -113,8 +99,6 @@ export function sessionStage(
   if (status === "draft") return "discuss";
   if (status === "done") return "deliver";
   if (status !== "ready" && status !== "active") return null;
-  const running = record.runs.find((run) => run.endedAt === null);
-  if (running !== undefined) return running.stage;
   const step = nextStep(workflow, verification, record);
   // 环节都做完了，等主会话核对和 task close：核对成果只需要需求和交付规范。
   return step.kind === "close" ? "deliver" : step.stage.id;

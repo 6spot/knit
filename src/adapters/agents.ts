@@ -2,7 +2,7 @@ import { findExecutable } from "../infrastructure/process.js";
 import { checkSchema } from "../contracts/primitives.js";
 import { AgentNameSchema, DEFAULT_AGENT } from "../contracts/workflow.js";
 import type { AgentRegistry } from "../contracts/agent.js";
-import { agyWorkspaceCopies, AntigravityExecutionAdapter, cleanAgyRuntime } from "./antigravity/execution.js";
+import { agyWorkspaceCopies, AntigravityExecutionAdapter, cleanAgyRuntime, CLEANUP_ERROR } from "./antigravity/execution.js";
 import { agyPreflight } from "./antigravity/isolation.js";
 import { PiExecutionAdapter, piSessionDefaults } from "./pi/execution.js";
 
@@ -25,6 +25,7 @@ export const builtinAgents = {
     createAdapter: () => new AntigravityExecutionAdapter(),
     sessionDefaults: () => ({ model: null, thinking: null }),
     checkDispatch: agyPreflight,
+    attemptFiles: [CLEANUP_ERROR],
     cleanRun: cleanAgyRuntime,
     workspaceCopies: agyWorkspaceCopies,
   },

@@ -1,18 +1,18 @@
 /** Knit 共用执行入口：Worktree 中启动客户端，优先窗格、回退后台，最后结算执行。 */
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { RUN_FILES, RUNS_DIR } from "../contracts/task.js";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import timers from "node:timers/promises";
-import { inspect } from "node:util";
+import { logSessionMode, logWorkerError, readSessionFile, SESSION_FILE_LOCATOR } from "./run-files.js";
 import type { AgentAdapter, AgentLaunch, AgentRegistry, AgentSession, PaneHost, PaneOptions } from "../contracts/agent.js";
 import type { ReportFieldType } from "../contracts/workflow.js";
 import { reportOutcome, reportRetryMessage, type ReportOutcome } from "../domain/report.js";
 import { selectWorkflow, workflowPrompts, type WorkflowDefinition } from "../domain/workflow.js";
 import { recordedProcess } from "../infrastructure/process.js";
 import { atomicWrite } from "../infrastructure/fs.js";
-import { PANE_FILE, registerPane, stopPaneProcesses } from "./run-control.js";
+import { registerPane, stopPaneProcesses } from "./run-control.js";
 import { finishRun } from "./run-finish.js";
 import { rememberUsageStart } from "./run-usage.js";
-import { RUNS_DIR } from "./run-prepare.js";
 import { findTask } from "./task-store.js";
 import { taskCheckout } from "./worktree.js";
 
@@ -39,7 +39,7 @@ export async function executeRun<Pane>(input: ExecuteRunInput<Pane>): Promise<st
 }
 
 async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): Promise<SessionOutcome> {
-  const stored = findTask(input.root, input.taskId);
+  const stored = findTask(input.root, input.taskId, { includeWorktrees: false });
   const run = stored?.record?.runs.find((item) => item.id === input.runId && item.endedAt === null);
   const route = selectWorkflow(input.workflow, stored?.document?.frontmatter.workflow);
   if (route instanceof Error) return { verdict: null, failure: route.message, sessionFile: null, resumeId: null };
@@ -60,7 +60,8 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
     report: stage.report,
     protectedPaths: workflowPrompts(route),
   };
-  const agent = input.agents[run.agent].createAdapter();
+  const registration = input.agents[run.agent];
+  const agent = registration.createAdapter();
   const execute = async (attempt: AgentLaunch) =>
     (input.paneHost ? await runInPane({ host: input.paneHost, runId: run.id, launch: attempt, agent }) : null) ??
     await runAgentSession({ session: agent.createSession(attempt), resume: attempt.resume, declared: stage.report, dir: attempt.dir });
@@ -68,7 +69,8 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
     if (reason) {
       logSessionMode(dir, `已自动回退新会话（${reason}）`);
       // 两次尝试共用执行目录，上一会话的回执和清理错误只属于那次尝试。
-      [PANE_FILE, PANE_OUTCOME_FILE, SESSION_FILE_LOCATOR, "agy-cleanup-error"].forEach((file) => rmSync(join(dir, file), { force: true }));
+      [RUN_FILES.paneFile, PANE_OUTCOME_FILE, SESSION_FILE_LOCATOR, ...(registration.attemptFiles ?? [])]
+        .forEach((file) => rmSync(join(dir, file), { force: true }));
     }
     return execute(launch);
   };
@@ -118,7 +120,7 @@ async function executeInPane<Pane>(input: RunInPaneInput<Pane>): Promise<Session
   const opened = openRunPane(host, { label: `knit ${input.runId}`, command, cwd: input.launch.cwd });
   if ("error" in opened) return fallBack(opened.error);
   const controller = new AbortController();
-  const started = join(dir, PANE_FILE);
+  const started = join(dir, RUN_FILES.paneFile);
   const closed = Promise.resolve().then(() => host.waitClosed(opened.pane, controller.signal));
   try {
     try {
@@ -170,16 +172,10 @@ function openRunPane<Pane>(host: PaneHost<Pane>, options: PaneOptions): { pane: 
 }
 
 const PANE_OUTCOME_FILE = "outcome.json";
-export const SESSION_FILE_LOCATOR = "session-file.txt";
 
 export function readResume(dir: string): AgentLaunch["resume"] {
-  const file = join(dir, "resume-id.txt");
-  return existsSync(file) ? { resumeId: readFileSync(file, "utf8"), messageFile: join(dir, "resume-message.md") } : undefined;
-}
-
-export function readSessionFile(dir: string): string | null {
-  const locator = join(dir, SESSION_FILE_LOCATOR);
-  return existsSync(locator) ? readFileSync(locator, "utf8") : null;
+  const file = join(dir, RUN_FILES.resumeIdFile);
+  return existsSync(file) ? { resumeId: readFileSync(file, "utf8"), messageFile: join(dir, RUN_FILES.resumeMessageFile) } : undefined;
 }
 
 function optionalSessionFile(dir: string): string | null {
@@ -187,24 +183,6 @@ function optionalSessionFile(dir: string): string | null {
     return readSessionFile(dir);
   } catch {
     return null;
-  }
-}
-
-export function logSessionMode(dir: string, message: string): void {
-  appendFileSync(join(dir, "worker.log"), `会话模式：${message.replace(/\s*\n\s*/g, " ")}\n`);
-}
-
-export function readSessionNotice(dir: string): string | undefined {
-  const log = join(dir, "worker.log");
-  return existsSync(log) ? readFileSync(log, "utf8").split("\n").findLast((line) => line.startsWith("会话模式：")) : undefined;
-}
-
-export function logWorkerError(dir: string, error: unknown): void {
-  const text = `${error instanceof Error ? inspect(error) : String(error)}\n`;
-  try {
-    appendFileSync(join(dir, "worker.log"), text);
-  } catch {
-    process.stderr.write(text);
   }
 }
 
@@ -260,7 +238,7 @@ async function runAgentSession(input: {
     if (input.resume && input.session.sessionFile) {
       atomicWrite({ path: join(input.dir, SESSION_FILE_LOCATOR), data: Buffer.from(input.session.sessionFile) });
     }
-    const first = await askForReport(input.session, input.dir, input.declared, readFileSync(input.resume?.messageFile ?? join(input.dir, "message.md"), "utf8"));
+    const first = await askForReport(input.session, input.dir, input.declared, readFileSync(input.resume?.messageFile ?? join(input.dir, RUN_FILES.messageFile), "utf8"));
     if (first.outcome !== null) return first.outcome;
     const second = await askForReport(input.session, input.dir, input.declared, reportRetryMessage(first.problems));
     return second.outcome ?? { verdict: null, failure: `报告读不出来：${second.problems.join("；")}` };
@@ -311,6 +289,6 @@ async function askForReport(
 ): Promise<{ readonly outcome: ReportOutcome | null; readonly problems: readonly string[] }> {
   const result = await session.prompt(message);
   if (result.failure !== null) return { outcome: { verdict: null, failure: result.failure, ...(result.startupFailure ? { startupFailure: true } : {}) }, problems: [] };
-  writeFileSync(join(dir, "report.md"), result.report);
+  writeFileSync(join(dir, RUN_FILES.reportFile), result.report);
   return reportOutcome(declared, result.report);
 }

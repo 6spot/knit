@@ -61,6 +61,7 @@ function checkFiles(files, operation) {
   });
 }
 row({ type: "INIT", args, cwd, settings, pid: process.pid,
+  ...(script.privateKeys && { inheritedKeys: script.privateKeys.filter((key) => key in process.env) }),
   configReads: checkFiles(script.configReads, (file) => readFileSync(file)),
   configWrites: checkFiles(script.configWrites, (file) => appendFileSync(file, "")),
 });

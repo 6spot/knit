@@ -8,6 +8,20 @@ import { AgentNameSchema, WORKFLOW_STAGE_ID_PATTERN } from "./workflow.js";
 export const CONFIG_PATH = ".knit/config.json";
 export const RUNTIME_DIR = ".knit/.runtime";
 export const RUNS_DIR = `${RUNTIME_DIR}/runs`;
+export const RUN_FILES = {
+  workerFile: "worker.json",
+  paneFile: "pane.json",
+  workerLog: "worker.log",
+  reportFile: "report.md",
+  beforeFile: "before.json",
+  afterFile: "after.json",
+  messageFile: "message.md",
+  systemFile: "system.md",
+  resumeIdFile: "resume-id.txt",
+  resumeMessageFile: "resume-message.md",
+  standardsDigestFile: "standards.sha256",
+  coordinatorFile: "coordinator.json",
+} as const;
 export const TASKS_DIR = ".knit/tasks";
 export const TASK_ID_REGEX = /^k-[0-9a-f]{12}$/;
 export const TASK_ID_PATTERN = TASK_ID_REGEX.source;

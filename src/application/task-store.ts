@@ -23,7 +23,7 @@ import { gitSync } from "../infrastructure/process.js";
 import { WORKFLOW_CONFIG_PATH } from "../contracts/workflow.js";
 import { unknownWorkflowMessage } from "../domain/workflow.js";
 import { readWorkflow } from "./project-config.js";
-import { projectWorktreeRoot, taskWorktree } from "./worktree.js";
+import { existingTaskWorktree, projectWorktreeRoot } from "./worktree.js";
 
 export const ARCHIVE_DIR = `${TASKS_DIR}/archive`;
 export const TASK_FILE = "task.md";
@@ -181,11 +181,13 @@ function* findTasks(root: string, ids: Iterable<string>, { includeWorktrees = tr
   }
   if (!includeWorktrees) return;
   const worktrees = projectWorktreeRoot(root);
-  for (const entry of directoryEntries(worktrees)) {
+  const entries = directoryEntries(worktrees);
+  const rootCommonDir = entries.some((entry) => entry.isSymbolicLink()) ? gitCommonDirectory(root) : null;
+  for (const entry of entries) {
     const checkout = join(worktrees, entry.name);
     if (!entry.isDirectory()) {
       const linkedRepo = entry.isSymbolicLink() ? gitCommonDirectory(checkout) : null;
-      if (linkedRepo === null || linkedRepo !== gitCommonDirectory(root)) continue;
+      if (linkedRepo === null || linkedRepo !== rootCommonDir) continue;
     }
     // 其它任务的归档可能随建分支时的 HEAD 一起检出，只读该分支自己的交付。
     for (const task of storedTasks(checkout, archiveDirectories(checkout, true, entry.name), remaining)) {
@@ -225,7 +227,8 @@ export function taskCommit(task: LoadedTask): string | null {
     }
     return null;
   };
-  return log("HEAD") ?? (task.record.worktreeEnabled === false ? null : log(`refs/heads/${taskWorktree(task.root, task.stored.dir).branch}`));
+  const tree = existingTaskWorktree(task.root, task.stored.dir, task.record);
+  return log("HEAD") ?? (tree && log(`refs/heads/${tree.branch}`));
 }
 
 export interface TaskRefusal {
@@ -233,8 +236,8 @@ export interface TaskRefusal {
   readonly problems: readonly string[];
 }
 
-export function readTask(root: string, id: string): { kind: "loaded"; task: LoadedTask } | TaskRefusal {
-  const stored = findTask(root, id);
+export function readTask(root: string, id: string, options?: { includeWorktrees?: boolean }): { kind: "loaded"; task: LoadedTask } | TaskRefusal {
+  const stored = findTask(root, id, options);
   if (stored === null) return { kind: "refused", problems: [`没有任务 ${id}；用 knit task list 查看现有任务`] };
   if (stored.document === null || stored.record === null) return { kind: "refused", problems: stored.problems };
   return { kind: "loaded", task: { root, stored, document: stored.document, record: stored.record } };

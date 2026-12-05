@@ -1,10 +1,10 @@
+import { writeRound } from "../dist/application/run-files.js";
+import { withTaskRunLock } from "../dist/application/run-lock.js";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { cancelTask, previewCancelTask } from "../dist/application/task-lifecycle.js";
-import { withTaskRunLock } from "../dist/application/run-control.js";
-import { writeRound } from "../dist/application/run-coordinator.js";
 import { loadConfig } from "../dist/application/project-config.js";
 import { finishRun } from "../dist/application/run-finish.js";
 import { prepareRun } from "../dist/application/run-prepare.js";

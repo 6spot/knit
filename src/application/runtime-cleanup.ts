@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { RUNS_DIR, type TaskRun } from "../contracts/task.js";
+import { RUN_FILES, RUNS_DIR, type TaskRun } from "../contracts/task.js";
 import { parseTaskDocument, parseTaskRecord, unparsedTaskId } from "../domain/task.js";
 import { gitSync, pidAlive, withFileLock } from "../infrastructure/process.js";
 import { DEFAULT_RUNTIME_RETAIN_DAYS } from "./project-config.js";
@@ -35,12 +35,13 @@ export function cleanArchivedRuns(root: string, currentId: string, currentRuns: 
     for (const lock of sessionLocks) {
       removeExpiredFiles(lock, lock.endsWith(".json.lock") ? lock.slice(0, -5) : null, cutoff, result.warnings);
     }
+    const activeDirs = candidates.length || taskLocks.length ? Array.from(taskDirectories(checkout, "active"), (task) => task.dir) : [];
     try {
-      if (taskLocks.length) cleanTaskLocks(checkout, runtime, taskLocks.map((entry) => entry.name), cutoff, result.warnings);
+      if (taskLocks.length) cleanTaskLocks(checkout, activeDirs, runtime, taskLocks.map((entry) => entry.name), cutoff, result.warnings);
     } catch (error) { result.warnings.push(String(error)); }
     if (!candidates.length) return result;
-    for (const task of taskDirectories(checkout, "active")) {
-      const file = join(checkout, task.dir, RECORD_FILE);
+    for (const dir of activeDirs) {
+      const file = join(checkout, dir, RECORD_FILE);
       const parsed = parseTaskRecord(readRegularFile(file));
       if (!parsed.record) throw new Error(`${file}：${parsed.problems.join("，")}`);
       parsed.record.runs.forEach((run) => protectedIds.add(run.id));
@@ -50,7 +51,7 @@ export function cleanArchivedRuns(root: string, currentId: string, currentRuns: 
       const dir = join(runs, id);
       try {
         if (!expiredTree(dir, cutoff)) continue;
-        if (["worker.json", "pane.json"].some((name) => registeredPidAlive(join(dir, name)))) continue;
+        if ([RUN_FILES.workerFile, RUN_FILES.paneFile].some((name) => registeredPidAlive(join(dir, name)))) continue;
         rmSync(dir, { recursive: true });
         result.removed++;
       } catch (error) {
@@ -76,9 +77,9 @@ function directoryEntries(path: string) {
   return readdirSync(path, { withFileTypes: true });
 }
 
-function cleanTaskLocks(root: string, runtime: string, names: string[], cutoff: number, warnings: string[]) {
-  const active = new Set(Array.from(taskDirectories(root, "active"), (task) => {
-    const file = join(root, task.dir, TASK_FILE);
+function cleanTaskLocks(root: string, activeDirs: string[], runtime: string, names: string[], cutoff: number, warnings: string[]) {
+  const active = new Set(activeDirs.map((dir) => {
+    const file = join(root, dir, TASK_FILE);
     const markdown = readRegularFile(file) ?? "";
     const id = parseTaskDocument(markdown).document?.frontmatter.id ?? unparsedTaskId(markdown);
     if (!id) throw new Error(`${file} 无法确认活跃任务 ID`);

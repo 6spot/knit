@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { countedRuns, dispatchLimit, lastPassedReview, nextStep, resumableRun, stageEntries } from "../dist/domain/progress.js";
+import { dispatchLimit, lastPassedReview, nextStep, resumeDecision, stageEntries } from "../dist/domain/progress.js";
 import { parseWorkflow } from "../dist/domain/workflow.js";
 
 const DIGEST = "sha256:now";
@@ -152,13 +152,11 @@ test("未结束的单执行器优先于推进，需求变更后仍在运行", ()
     runOf("review", { endedAt: null }),
     runOf("review", { verdict: "pass", requirementDigest: "sha256:before" }),
   );
-  assert.deepEqual(countedRuns(record), [record.runs[0]]);
   const running = { kind: "running", stage: PLAIN.stages[1] };
   assert.deepEqual(nextStep(PLAIN, "independent", record), running);
   assert.deepEqual(nextStep(PLAIN, "independent", recordOf(runOf("review", { endedAt: null }))), running);
 
   const changed = { ...record, confirmedDigest: "sha256:later" };
-  assert.deepEqual(countedRuns(changed), []);
   assert.deepEqual(nextStep(PLAIN, "independent", changed), running);
 });
 
@@ -227,13 +225,13 @@ test("续聊按需求、环节、执行器和 Agent 匹配，不依赖成功计�
     runOf("implement", { resumeId: null }),
     runOf("implement", { resumeId: "" }),
   ];
-  assert.equal(resumableRun(recordOf(success, failure, ...unrelated), target), failure);
-  assert.equal(resumableRun(recordOf(...unrelated), target), undefined);
-  assert.equal(resumableRun(recordOf(...unrelated), { ...target, executor: "a" }), unrelated[1]);
-  assert.equal(resumableRun(recordOf(...unrelated), { ...target, agent: "antigravity" }), unrelated[2]);
+  assert.equal(resumeDecision(recordOf(success, failure, ...unrelated), target).run, failure);
+  assert.equal(resumeDecision(recordOf(...unrelated), target).run, undefined);
+  assert.equal(resumeDecision(recordOf(...unrelated), { ...target, executor: "a" }).run, unrelated[1]);
+  assert.equal(resumeDecision(recordOf(...unrelated), { ...target, agent: "antigravity" }).run, unrelated[2]);
   for (const reason of ["报告读不出来：格式错误", "执行者中途退出", "执行者被中止", "已取消", null]) {
     const latest = { ...failure, failure: reason };
-    assert.equal(resumableRun(recordOf(success, latest), target), latest);
+    assert.equal(resumeDecision(recordOf(success, latest), target).run, latest);
   }
 });
 
@@ -242,10 +240,10 @@ test("续聊阻断标记优先于失败文案，缺少恢复标识也会阻断�
   const prior = runOf("implement", { resumeId: "same" });
   for (const resumeId of [null, prior.resumeId]) {
     const blocked = { ...prior, id: "r-blocked", resumeId, resumeBlocked: true, failure: "结算文案已更新" };
-    assert.equal(resumableRun(recordOf(prior, blocked), target), undefined);
+    assert.equal(resumeDecision(recordOf(prior, blocked), target).run, undefined);
   }
   const allowed = { ...prior, resumeBlocked: false, failure: "执行清理失败：历史文案" };
-  assert.equal(resumableRun(recordOf(allowed), target), allowed);
+  assert.equal(resumeDecision(recordOf(allowed), target).run, allowed);
 });
 
 test("连续失败的审查续聊不消耗返工次数，也不提前通过", () => {
@@ -255,8 +253,7 @@ test("连续失败的审查续聊不消耗返工次数，也不提前通过", ()
   const failed = ["执行者出错：HTTP 429", "报告读不出来：缺少 json"].map((failure) => runOf("review", { failure, resumeId: "same" }));
   for (const count of [1, 2]) {
     const record = recordOf(implement, ...failed.slice(0, count));
-    assert.equal(resumableRun(record, target), failed[count - 1]);
-    assert.deepEqual(countedRuns(record), [implement]);
+    assert.equal(resumeDecision(record, target).run, failed[count - 1]);
     assert.equal(stageEntries(record, "review"), 0);
     assert.equal(dispatchLimit(record, workflow.stages[1], "implement"), null);
     assert.equal(stepOf(workflow, "independent", record), "review");
@@ -264,7 +261,6 @@ test("连续失败的审查续聊不消耗返工次数，也不提前通过", ()
   }
   const pass = runOf("review", { verdict: "pass", resumeId: "same" });
   const record = recordOf(implement, ...failed, pass);
-  assert.deepEqual(countedRuns(record), [implement, pass]);
   assert.equal(stageEntries(record, "review"), 1);
   assert.equal(stepOf(workflow, "independent", record), "close");
   assert.equal(lastPassedReview(record), pass);

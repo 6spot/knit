@@ -1,7 +1,7 @@
+import { readRound } from "../../application/run-files.js";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { canSkipHostCommand, type RunAction } from "../../application/host-command.js";
-import { readRound } from "../../application/run-coordinator.js";
 import { findTask } from "../../application/task-store.js";
 import { RUN_ID_PATTERN, type TaskRun } from "../../contracts/task.js";
 import { batchOf } from "../../domain/progress.js";

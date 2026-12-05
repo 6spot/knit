@@ -581,9 +581,10 @@ test("续聊启动失败只对恢复故障重开，重开前清理上次回执",
     const run = prepare(root, task);
     const dir = join(root, run.dir);
     writeFileSync(join(dir, "resume-id.txt"), "previous");
-    const marker = join(dir, "agy-cleanup-error");
+    const marker = join(dir, "fixture-cleanup-error");
     const attempts = [];
     const registry = { ...agents, pi: { ...agents.pi,
+      attemptFiles: ["fixture-cleanup-error"],
       cleanRun() { if (existsSync(marker)) throw new Error("上一会话的清理错误"); },
       createAdapter: () => ({ checkResume: () => null, createSession(launch) {
         attempts.push(Boolean(launch.resume));

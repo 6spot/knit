@@ -2,6 +2,9 @@
  * 结束一次执行：不管是正常做完、启动失败、被取消还是进程意外退出，都在任务的执行记录里
  * 记下结束时间、结论或失败原因、改动的文件。执行者提交了改动或改了受保护的文件，记为失败。
  */
+import { logWorkerError, readSessionFile } from "./run-files.js";
+import { RUNS_DIR, RUN_FILES } from "../contracts/task.js";
+import { withTaskRunLock } from "./run-lock.js";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { AgentRegistry } from "../contracts/agent.js";
@@ -10,9 +13,6 @@ import { reportedPaths } from "../domain/report.js";
 import { batchOf } from "../domain/progress.js";
 import { selectWorkflow, workflowPrompts, type WorkflowDefinition } from "../domain/workflow.js";
 import { atomicWrite } from "../infrastructure/fs.js";
-import { withTaskRunLock } from "./run-control.js";
-import { RUNS_DIR } from "./run-prepare.js";
-import { logWorkerError, readSessionFile } from "./run-execute.js";
 import { collectRunUsage } from "./run-usage.js";
 import { findTask, saveTask } from "./task-store.js";
 import { changesBetween, fingerprint, protectedChanges, takeSnapshot, type WorkspaceSnapshot } from "./workspace.js";
@@ -40,19 +40,19 @@ export function finishRun(input: FinishRunInput): string[] {
 
 function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousCleanupFailure?: string | null): string[] {
   const { root, taskId, runId } = input;
-  const stored = findTask(root, taskId);
+  const stored = findTask(root, taskId, { includeWorktrees: false });
   const run = stored?.record?.runs.find((item) => item.id === runId && item.endedAt === null);
   if (stored == null || stored.document === null || stored.record === null || run === undefined) {
     return [`执行 ${runId} 不在任务 ${taskId} 的记录里，或者已经结束`];
   }
   const route = selectWorkflow(input.workflow, stored.document.frontmatter.workflow);
   const stages = route instanceof Error ? [] : route.stages;
-  const cwd = taskCheckout(root, stored.dir, stored.record?.worktreeEnabled).path;
+  const cwd = taskCheckout(root, stored.dir, stored.record.worktreeEnabled).path;
   const dir = join(root, RUNS_DIR, runId);
   const cleanupFailure = previousCleanupFailure === undefined
     ? cleanRun(input.agents[run.agent], cwd, dir)
     : previousCleanupFailure;
-  const before = readBeforeSnapshot(join(dir, "before.json"));
+  const before = readBeforeSnapshot(join(dir, RUN_FILES.beforeFile));
   const snapshotFailure = before instanceof Error ? before.message : null;
   const after = before instanceof Error ? null : takeSnapshot(cwd, workflowPrompts({ stages }), before);
   if (after && run.batchId) {
@@ -69,8 +69,8 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
     before instanceof Error || after === null
       ? { changedPaths: [], head: null }
       : changesBetween(before, after);
-  const reportFile = join(dir, "report.md");
-  const claimed = stored.record.worktreeEnabled === false
+  const reportFile = join(dir, RUN_FILES.reportFile);
+  const claimed = stored.record.worktreeEnabled !== true
     ? new Set(existsSync(reportFile) ? reportedPaths(readFileSync(reportFile, "utf8")).map(projectRelative) : [])
     : null;
   const guarded = protectedChanges(changes.changedPaths, { stages });
@@ -92,13 +92,13 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
   const declared = stages.find((stage) => stage.id === run.stage)?.report;
   const verdict = failure === null && input.verdict && declared && Object.hasOwn(declared, "verdict") ? input.verdict : null;
   const persist = () => {
-    const latest = findTask(root, taskId);
+    const latest = findTask(root, taskId, { includeWorktrees: false });
     if (!latest?.document || !latest.record?.runs.some((item) => item.id === runId && item.endedAt === null)) {
       return [`执行 ${runId} 不在任务 ${taskId} 的记录里，或者已经结束`];
     }
     // 等待者一旦读到 pass 就能开始交付预览，先发布它会读取的快照。
     if (after !== null && verdict === "pass") {
-      atomicWrite({ path: join(dir, "after.json"), data: Buffer.from(`${JSON.stringify(after)}\n`) });
+      atomicWrite({ path: join(dir, RUN_FILES.afterFile), data: Buffer.from(`${JSON.stringify(after)}\n`) });
     }
     return saveTask(root, latest, null, {
       ...latest.record,

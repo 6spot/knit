@@ -40,6 +40,8 @@ export interface AgentRegistration {
   createAdapter(): AgentAdapter;
   sessionDefaults(): { readonly model: string | null; readonly thinking: string | null };
   checkDispatch?(root: string, cwd: string, branch: string, capabilities: readonly ToolCapability[] | null): string | null;
+  /** 同一执行回退新会话前移除的适配器回执。 */
+  readonly attemptFiles?: readonly string[];
   cleanRun?(cwd: string, dir: string): void;
   /** Worktree 临时文件及其在本次执行目录中的原件，供同批成员核对快照。 */
   readonly workspaceCopies?: Readonly<Record<string, string>>;

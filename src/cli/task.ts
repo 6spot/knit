@@ -5,9 +5,9 @@ import { readWorkflow } from "../application/project-config.js";
 import { startingWorker } from "../application/run-control.js";
 import { draftNextAction, shownStatus } from "../application/session-context.js";
 import { archivedTaskHeaders, createTask, findArchivedTasks, scanTasks, shownTaskDirectory, taskCommit } from "../application/task-store.js";
-import { taskBranch, taskCheckout } from "../application/worktree.js";
+import { existingTaskWorktree, projectCheckout, taskBranch } from "../application/worktree.js";
 import type { RequirementProblems } from "../application/task-lifecycle.js";
-import { RUNS_DIR, TASK_PRIORITIES, TASK_VERIFICATIONS, type TaskFrontmatter, type TaskRecord } from "../contracts/task.js";
+import { RUN_FILES, RUNS_DIR, TASK_PRIORITIES, TASK_VERIFICATIONS, type TaskFrontmatter, type TaskRecord } from "../contracts/task.js";
 import { nextStep } from "../domain/progress.js";
 import { selectWorkflow, type WorkflowDefinition } from "../domain/workflow.js";
 import { gitSync, processIdentities, readProcessRegistration, registeredPid, shellQuote } from "../infrastructure/process.js";
@@ -72,7 +72,7 @@ function taskList(root: string, archive: boolean, grep?: string, limit?: number)
   rows.sort((a, b) => a.frontmatter.priority.localeCompare(b.frontmatter.priority) ||
     Date.parse(a.frontmatter.createdAt) - Date.parse(b.frontmatter.createdAt));
   const registrations = rows.flatMap((row) => row.record.runs.filter((run) => run.endedAt === null).map((run) => ({
-    id: run.id, worker: readProcessRegistration(join(root, RUNS_DIR, run.id, "worker.json")),
+    id: run.id, worker: readProcessRegistration(join(root, RUNS_DIR, run.id, RUN_FILES.workerFile)),
   })));
   const identities = processIdentities(registrations.flatMap(({ worker }) => worker === null ? [] : [worker.pid]));
   const liveRuns = new Set(registrations.filter(({ worker }) => registeredPid(worker, identities) !== null).map((run) => run.id));
@@ -82,7 +82,7 @@ function taskList(root: string, archive: boolean, grep?: string, limit?: number)
   const activeIds = new Set(tasks.map((task) => task.id));
   const dependencies = rows.flatMap((row) => row.frontmatter.dependsOn).filter((id) => !activeIds.has(id));
   const satisfied = new Set([...findArchivedTasks(root, dependencies)]
-    .filter((task) => task.document?.frontmatter.status === "delivered" && (task.record?.worktreeEnabled === false || !unmerged.has(taskBranch(task.dir))))
+    .filter((task) => task.document?.frontmatter.status === "delivered" && (task.record?.worktreeEnabled !== true || !unmerged.has(taskBranch(task.dir))))
     .map((task) => task.id));
 
   const workflow = readWorkflow(root).workflow;
@@ -108,7 +108,7 @@ function taskList(root: string, archive: boolean, grep?: string, limit?: number)
   children.get(null)?.forEach((row) => visit(row, 0));
   // 手写 parent 形成环时，这组任务也要可见。
   rows.forEach((row) => visit(row, 0));
-  const activeBranches = new Set(tasks.filter((task) => task.record?.worktreeEnabled !== false).map((task) => taskBranch(task.dir)));
+  const activeBranches = new Set(tasks.filter((task) => task.record?.worktreeEnabled === true).map((task) => taskBranch(task.dir)));
   return { ...result, tasks: items, broken, total: rows.length, unmergedBranches: [...unmerged].filter((branch) => !activeBranches.has(branch)) };
 }
 
@@ -220,11 +220,12 @@ export function registerTaskCommands(program: Command): void {
       const clarify = status.draft?.clarify ?? clarifyStateOf(loaded.document.requirement);
       const { recordedPaths } = await import("../domain/task.js");
       const changed = recordedPaths(loaded.record);
-      const worktree = taskCheckout(loaded.root, loaded.stored.dir, loaded.record.worktreeEnabled);
+      const tree = existingTaskWorktree(loaded.root, loaded.stored.dir, loaded.record);
+      const worktree = loaded.record.worktreeEnabled === false ? projectCheckout(loaded.root) : tree && existsSync(join(tree.path, ".git")) ? tree : null;
       const commit = taskCommit(loaded);
       if (options.json) return void process.stdout.write(`${JSON.stringify({ ...frontmatter, status: status.status,
         statusText: status.text, nextAction: status.draft && draftNextAction(status.draft, id), workflow: workflowId,
-        dir: shownTaskDirectory(loaded), worktree: loaded.record.worktreeEnabled === false || existsSync(join(worktree.path, ".git")) ? worktree : null,
+        dir: shownTaskDirectory(loaded), worktree,
         commit, clarifications: clarify, scenarios, changedPaths: changed, runs: loaded.record.runs,
       })}\n`);
       const lines = [
@@ -238,7 +239,7 @@ export function registerTaskCommands(program: Command): void {
         `父任务: ${frontmatter.parent ?? "无"}`,
         `依赖: ${frontmatter.dependsOn.join(", ") || "无"}`,
         `目录: ${shownTaskDirectory(loaded)}`,
-        ...(loaded.record.worktreeEnabled === false ? [`项目当前检出: ${worktree.path}（${worktree.branch}）`] : existsSync(join(worktree.path, ".git")) ? [`Worktree: ${worktree.path}（${worktree.branch}）`] : []),
+        ...(worktree ? [`${loaded.record.worktreeEnabled === false ? "项目当前检出" : "Worktree"}: ${worktree.path}（${worktree.branch}）`] : []),
         ...(commit === null ? [] : [`提交: ${commit}`]),
         `完成条件: ${scenarios.scenarios.length} 个场景` +
           (scenarios.issues.length > 0 ? `，${scenarios.issues.length} 处写法问题` : ""),

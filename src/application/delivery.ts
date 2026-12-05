@@ -2,21 +2,21 @@
  * 交付：把完成的任务归档；项目在 Git 仓库里时再把它的改动提交成一次提交。
  * Git 不是必须的，不在 Git 仓库里时只归档。
  */
+import { withTaskWriteLock } from "./run-lock.js";
+import { RUNS_DIR, RUN_FILES } from "../contracts/task.js";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { lastPassedReview } from "../domain/progress.js";
 import { sha256Text } from "../contracts/primitives.js";
 import { currentStatus, recordedPaths, renderTaskDocument, renderTaskRecord, type TaskDocument } from "../domain/task.js";
 import { moveDirectory, removeCopy } from "../infrastructure/fs.js";
-import { gitSync } from "../infrastructure/process.js";
+import { gitSync, insideGit } from "../infrastructure/process.js";
 import { loadConfig } from "./project-config.js";
 import { inspectChangePatch } from "./review-changes.js";
 import { cleanArchivedRuns } from "./runtime-cleanup.js";
-import { RUNS_DIR } from "./run-prepare.js";
-import { withTaskWriteLock } from "./run-control.js";
-import { archiveDirOf, parentWithoutActiveChildren, readTask, saveTask, scanTasks, type StoredTask, type TaskRefusal, type TaskSummary } from "./task-store.js";
+import { archiveDirOf, parentWithoutActiveChildren, readTask, saveTask, scanTasks, type LoadedTask, type StoredTask, type TaskRefusal, type TaskSummary } from "./task-store.js";
 import { matchingFingerprints, RUNTIME_PREFIX, type WorkspaceSnapshot } from "./workspace.js";
-import { mergeAndCleanWorktree, projectCheckout, taskWorktree, worktreeBranchProblem, type TaskWorktree, type WorktreeIntegration } from "./worktree.js";
+import { mergeAndCleanWorktree, existingTaskWorktree, projectCheckout, worktreeBranchProblem, type TaskWorktree, type WorktreeIntegration } from "./worktree.js";
 
 export interface DeliveryPreview {
   /** 归档之后的任务目录。 */
@@ -62,22 +62,22 @@ export type DeliveryResult = TaskRefusal
       cleanup: ReturnType<typeof cleanArchivedRuns>; parent: TaskSummary | null };
 
 export function deliverTask(root: string, id: string, options: DeliveryOptions): DeliveryResult {
-  const action = () => performDelivery(root, id, options);
+  if (options.message !== undefined && options.messageFile !== undefined) {
+    return { kind: "refused", problems: ["--message 与 --message-file 只能选一个"] };
+  }
   try {
-    return options.preview ? action() : withTaskWriteLock(root, id, action);
+    if (!options.preview) return withTaskWriteLock(root, id, (task) => performDelivery(task, options));
+    const loaded = readTask(root, id);
+    return loaded.kind === "refused" ? loaded : performDelivery(loaded.task, options);
   } catch (error) {
     if (error instanceof DeliveryGitError) return { kind: "refused", problems: [error.message] };
     throw error;
   }
 }
 
-function performDelivery(root: string, id: string, options: DeliveryOptions): DeliveryResult {
-  if (options.message !== undefined && options.messageFile !== undefined) {
-    return { kind: "refused", problems: ["--message 与 --message-file 只能选一个"] };
-  }
-  const loaded = readTask(root, id);
-  if (loaded.kind === "refused") return loaded;
-  const { stored, document, record } = loaded.task;
+function performDelivery(task: LoadedTask, options: DeliveryOptions): DeliveryResult {
+  const { root, stored, document, record } = task;
+  const id = document.frontmatter.id;
   const status = currentStatus(document, record);
   if (status === "delivered" || status === "cancelled") return { kind: "refused", problems: [`任务 ${id} 已经结束（${status}），不能交付`] };
   if (status !== "done") return { kind: "refused", problems: [`任务 ${id} 还没有完成（${status}）；完成之后再交付：knit task close ${id}`] };
@@ -89,7 +89,7 @@ function performDelivery(root: string, id: string, options: DeliveryOptions): De
   const config = loadConfig(root);
   if (config.config === null) return { kind: "refused", problems: config.problems };
   const mergeBranch = worktree !== null && config.config.worktree?.autoMerge === true
-    ? gitSync(["branch", "--show-current"], root).stdout.trim() || "HEAD"
+    ? projectCheckout(root).branch
     : null;
   const authorization = options.authorization?.trim() ?? "";
   if (!options.preview && authorization === "") {
@@ -111,12 +111,13 @@ function performDelivery(root: string, id: string, options: DeliveryOptions): De
 
   const workspace = worktree?.path ?? root;
   const archiveDir = archiveDirOf(stored);
-  const archiveRoot = deliveryArchiveRoot(root, stored.dir, worktree, archiveDir);
+  const ignored = worktree && ignoredPaths(workspace, [`${stored.dir}/task.md`, `${archiveDir}/task.md`]);
+  const archiveRoot = worktree && ignored?.size === 0 ? workspace : root;
   const source = join(root, stored.dir);
   const destination = join(archiveRoot, archiveDir);
   const branchTask = join(workspace, stored.dir);
   const moveBranchTask = worktree !== null && existsSync(branchTask) &&
-    (archiveRoot === workspace || !ignored(workspace, `${stored.dir}/task.md`));
+    !ignored?.has(`${stored.dir}/task.md`);
   const newArchiveParents = [dirname(destination), join(archiveRoot, ".knit/tasks/archive"),
     join(archiveRoot, ".knit/tasks"), join(archiveRoot, ".knit")].filter((path) => !existsSync(path));
   const originalTask = readFileSync(join(source, "task.md"));
@@ -196,14 +197,9 @@ function performDelivery(root: string, id: string, options: DeliveryOptions): De
     worktree, projectBranch, commit, integration, cleanup, parent: parentWithoutActiveChildren(root, document.frontmatter.parent) };
 }
 
-export function insideGit(root: string): boolean {
-  return gitSync(["rev-parse", "--is-inside-work-tree"], root).code === 0;
-}
-
 function deliveryCheckout(root: string, stored: StoredTask) {
   const git = insideGit(root);
-  const record = stored.record;
-  return { git, worktree: git && record?.runs.length && record.worktreeEnabled !== false ? taskWorktree(root, stored.dir) : null };
+  return { git, worktree: git ? existingTaskWorktree(root, stored.dir, stored.record) : null };
 }
 
 function errorText(error: unknown): string {
@@ -216,16 +212,13 @@ function gitError(command: string, result: ReturnType<typeof gitSync>): string {
   return (result.stderr + result.stdout).trimEnd() || `git ${command} 退出码 ${result.code}`;
 }
 
-function ignored(root: string, ...paths: string[]): boolean {
-  const result = gitSync(["check-ignore", "--", ...paths], root);
-  if (result.code === 0 || result.code === 1) return result.code === 0;
+function ignoredPaths(root: string, paths: readonly string[]): Set<string> {
+  if (!paths.length) return new Set();
+  const result = gitSync(["check-ignore", "--stdin", "-z"], root, undefined, paths.join("\0") + "\0");
+  if (result.code === 0 || result.code === 1) return new Set(result.stdout.split("\0").filter(Boolean));
   throw new DeliveryGitError(gitError("check-ignore", result));
 }
 
-export function deliveryArchiveRoot(root: string, taskDir: string, worktree: TaskWorktree | null, archiveDir = archiveDirOf({ dir: taskDir })): string {
-  if (worktree === null) return root;
-  return ignored(worktree.path, `${taskDir}/task.md`, `${archiveDir}/task.md`) ? root : worktree.path;
-}
 
 /** 这些路径里现在有改动的文件：含新增、删除和没有跟踪的，不含被 Git 忽略的；目录列出里面的文件。 */
 export function changedAmong(root: string, paths: readonly string[]): string[] {
@@ -315,14 +308,14 @@ export function previewDelivery(root: string, stored: StoredTask, autoMerge?: bo
   const included = new Set(files);
   // 和完成任务时一样：失败的执行、需求改之前的执行都不算数。
   const lastReview = stored.record === null ? undefined : lastPassedReview(stored.record);
-  const passedFile = lastReview ? join(root, RUNS_DIR, lastReview.id, "after.json") : null;
+  const passedFile = lastReview ? join(root, RUNS_DIR, lastReview.id, RUN_FILES.afterFile) : null;
   // 运行时资料可以清掉：那一份不在了就不标。
   const passed =
     passedFile !== null && existsSync(passedFile)
       ? (JSON.parse(readFileSync(passedFile, "utf8")) as WorkspaceSnapshot).files
       : null;
   const matching = passed === null ? null : matchingFingerprints(workspace, files, passed);
-  const taskDir = !ignored(workspace, `${stored.dir}/task.md`, `${archiveDir}/task.md`);
+  const taskDir = ignoredPaths(workspace, [`${stored.dir}/task.md`, `${archiveDir}/task.md`]).size === 0;
   const candidates = dirty.filter((path) => included.has(path) || (taskDir && path.startsWith(`${stored.dir}/`)));
   const outsideTask = (path: string) => !path.startsWith(`${stored.dir}/`) && !path.startsWith(RUNTIME_PREFIX);
   return {
@@ -356,10 +349,9 @@ function mergeOverlap(root: string, worktree: TaskWorktree, files: readonly stri
   const main = changedSinceBase("HEAD");
   if (!main.length) return [];
   const task = new Set([...files, ...changedSinceBase(worktree.branch)]);
-  return main.filter((path) => task.has(path) || (
-    taskDirs.some((dir) => path === dir || path.startsWith(`${dir}/`)) &&
-    !ignored(worktree.path, path)
-  )).sort();
+  const candidates = main.filter((path) => !task.has(path) && taskDirs.some((dir) => path === dir || path.startsWith(`${dir}/`)));
+  const ignored = ignoredPaths(worktree.path, candidates);
+  return [...main.filter((path) => task.has(path)), ...candidates.filter((path) => !ignored.has(path))].sort();
 }
 
 export interface CommitDeliveryInput {

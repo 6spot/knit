@@ -17,6 +17,7 @@ import { transcriptTurn } from "../dist/adapters/antigravity/protocol.js";
 import { WORKSPACE_CONTROL, agyPreflight, commandSandboxProfile, sandboxProfile } from "../dist/adapters/antigravity/isolation.js";
 import { initProject } from "../dist/application/init.js";
 import { loadConfig } from "../dist/application/project-config.js";
+import { MAIN_SESSION_KEYS } from "../dist/infrastructure/process.js";
 import { finishRun } from "../dist/application/run-finish.js";
 import { prepareRun } from "../dist/application/run-prepare.js";
 import { buildTaskStatus, statusLines } from "../dist/application/session-context.js";
@@ -790,9 +791,12 @@ async function independentRuns(suite) {
         rex: pane, extraStages: "  review:\n    agent: antigravity\n    tools: []\n    report: {verdict: [changes_requested, pass]}\n    onVerdict: {changes_requested: implement}\n" });
       // 窗格要核对 run start 登记的 worker 身份，两个窗格场景都走完整派发。
       const usage = mode === "stream" || mode === "pane" ? { input_tokens: 2194, output_tokens: 611, cache_read_tokens: 7015 } : undefined;
-      if (pane) await f.start({ usage });
-      const first = pane ? await f.ended() : await f.complete({ usage });
+      Object.assign(f.env, Object.fromEntries(MAIN_SESSION_KEYS.map((key) => [key, "private"])));
+      const script = { usage, privateKeys: MAIN_SESSION_KEYS };
+      if (pane) await f.start(script);
+      const first = pane ? await f.ended() : await f.complete(script);
       assert.equal(first.failure, null);
+      assert.deepEqual(readRows(f.transcripts()[0])[0].inheritedKeys, []);
       assert.match(first.resumeId, /^[a-f0-9-]{36}$/);
       assert.notEqual(first.resumeId, first.sessionFile);
       const reviewReport = '审查意见\n```json\n{"verdict":"changes_requested"}\n```';

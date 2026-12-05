@@ -1,3 +1,4 @@
+import { RUNS_DIR } from "../dist/contracts/task.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -7,7 +8,6 @@ import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { appendBatchUsage } from "../dist/adapters/pi/bridge.js";
-import { RUNS_DIR } from "../dist/application/run-prepare.js";
 import { buildSessionContext, piNoticeLines, statusLines } from "../dist/application/session-context.js";
 import { createTask, scanTasks } from "../dist/application/task-store.js";
 import { loadBridge } from "./helpers/bridge.mjs";

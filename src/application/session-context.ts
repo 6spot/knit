@@ -1,8 +1,9 @@
+import { liveCoordinator, type RunRound, readSessionFile, readSessionNotice } from "./run-files.js";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { HOST_SPECS, type DispatchMode } from "../contracts/host.js";
-import { RUNTIME_DIR, type TaskRecord } from "../contracts/task.js";
+import { RUN_FILES, RUNS_DIR, RUNTIME_DIR, type TaskRecord } from "../contracts/task.js";
 import { PITFALLS_PATH } from "../domain/pitfalls.js";
 import { batchOf, lastPassedReview, nextStep, sessionStage } from "../domain/progress.js";
 import { attentionSummary, verificationEvidence } from "../domain/report.js";
@@ -14,12 +15,10 @@ import { renderStandard } from "./handoff.js";
 import { loadStandards, readWorkflow } from "./project-config.js";
 import { atomicWrite, readWithVersion } from "../infrastructure/fs.js";
 import { gitSync, processIdentities, readProcessRegistration, registeredPid } from "../infrastructure/process.js";
-import { PANE_FILE, startingWorker } from "./run-control.js";
-import { liveCoordinator, type RunRound } from "./run-coordinator.js";
-import { readSessionFile, readSessionNotice } from "./run-execute.js";
-import { arbitrationNotice, limitNotice, RUNS_DIR } from "./run-prepare.js";
+import { startingWorker } from "./run-control.js";
+import { arbitrationNotice, limitNotice } from "./run-prepare.js";
 import { readTask, shownTaskDirectory, taskCommit, type LoadedTask, type TaskRefusal } from "./task-store.js";
-import { taskCheckout, taskWorktree } from "./worktree.js";
+import { existingTaskWorktree, projectCheckout } from "./worktree.js";
 
 export function shownStatus(document: TaskDocument, record: TaskRecord) {
   const status = currentStatus(document, record);
@@ -48,13 +47,13 @@ export function buildTaskStatus(root: string, dir: string | null, definition: Wo
   const batch = batchOf(record, member).map((run) => {
     const runDir = join(root, RUNS_DIR, run.id);
     return { run, runDir,
-      worker: run.endedAt === null ? readProcessRegistration(join(runDir, "worker.json")) : null,
-      pane: run.endedAt === null ? readProcessRegistration(join(runDir, PANE_FILE)) : null };
+      worker: run.endedAt === null ? readProcessRegistration(join(runDir, RUN_FILES.workerFile)) : null,
+      pane: run.endedAt === null ? readProcessRegistration(join(runDir, RUN_FILES.paneFile)) : null };
   });
   const identities = processIdentities(batch.flatMap(({ worker, pane }) => [worker, pane].flatMap((p) => p ? [p.pid] : [])));
   const members = batch.map(({ run, runDir, worker, pane }) => {
-    const path = `${RUNS_DIR}/${run.id}/report.md`;
-    const workerLog = `${RUNS_DIR}/${run.id}/worker.log`;
+    const path = `${RUNS_DIR}/${run.id}/${RUN_FILES.reportFile}`;
+    const workerLog = `${RUNS_DIR}/${run.id}/${RUN_FILES.workerLog}`;
     return { run, path, workerLog: existsSync(join(root, workerLog)) ? workerLog : null,
       sessionNotice: readSessionNotice(runDir), sessionFile: run.endedAt === null ? readSessionFile(runDir) : run.sessionFile,
       report: run.endedAt !== null && existsSync(join(root, path)) ? path : null,
@@ -62,10 +61,11 @@ export function buildTaskStatus(root: string, dir: string | null, definition: Wo
       pane: registeredPid(pane, identities) !== null,
       worker: registeredPid(worker, identities) !== null };
   });
-  const worktree = dir === null ? null : taskCheckout(root, dir, record.worktreeEnabled);
+  const worktree = dir === null ? null : existingTaskWorktree(root, dir, record);
   return {
     frontmatter: document.frontmatter, status, statusText: display.text, draft: display.draft, members,
-    worktree: worktree !== null && (record.worktreeEnabled === false || existsSync(join(worktree.path, ".git"))) ? worktree : null,
+    worktree: dir !== null && record.worktreeEnabled === false ? projectCheckout(root)
+      : worktree && existsSync(join(worktree.path, ".git")) ? worktree : null,
     stageName: workflow.stages.find((stage) => stage.id === members[0]?.run.stage)?.name ?? members[0]?.run.stage,
     next: active === undefined && (status === "ready" || status === "active") ? nextStep(workflow, document.frontmatter.verification, record) : null,
     workflow, record,
@@ -109,8 +109,9 @@ export function readSelectedContext(root: string, id?: string, cacheCommit = fal
 
 function cachedTaskCommit(task: LoadedTask): string | null {
   const file = join(task.root, RUNTIME_DIR, "task-commits", task.document.frontmatter.id);
+  const worktree = existingTaskWorktree(task.root, task.stored.dir, task.record);
   const refs = gitSync(["cat-file", "--batch-check"], task.root, undefined,
-    task.record.worktreeEnabled === false ? "HEAD\n" : `HEAD\nrefs/heads/${taskWorktree(task.root, task.stored.dir).branch}\n`);
+    worktree ? `HEAD\nrefs/heads/${worktree.branch}\n` : "HEAD\n");
   const version = JSON.stringify([
     shownTaskDirectory(task), task.stored.versions.task, task.stored.versions.record,
     refs.code === 0 ? refs.stdout : null,

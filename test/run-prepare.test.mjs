@@ -1,3 +1,4 @@
+import { RUNS_DIR } from "../dist/contracts/task.js";
 import assert from "node:assert/strict";
 import fs, { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -7,7 +8,7 @@ import { deliverTask } from "../dist/application/delivery.js";
 import { assembleHandoff } from "../dist/application/handoff.js";
 import { loadConfig } from "../dist/application/project-config.js";
 import { finishRun } from "../dist/application/run-finish.js";
-import { RUNS_DIR, prepareRun } from "../dist/application/run-prepare.js";
+import { prepareRun } from "../dist/application/run-prepare.js";
 import { buildTaskStatus, statusLines } from "../dist/application/session-context.js";
 import { cancelTask, closeTask, readyTask as confirmTask } from "../dist/application/task-lifecycle.js";
 import { archiveDirOf, createTask, findTask } from "../dist/application/task-store.js";

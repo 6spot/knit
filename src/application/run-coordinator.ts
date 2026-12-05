@@ -1,48 +1,9 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { RUNS_DIR, type TaskRecord } from "../contracts/task.js";
+import { withTaskRunLock } from "./run-lock.js";
 import { batchOf, nextStep } from "../domain/progress.js";
 import { selectWorkflow } from "../domain/workflow.js";
-import { atomicWrite } from "../infrastructure/fs.js";
-import { registeredPid, type WorkerProcess } from "../infrastructure/process.js";
 import { loadConfig } from "./project-config.js";
-import { startRun, waitRun, withTaskRunLock, type DispatchCommands } from "./run-control.js";
-import type { PrepareRunInput } from "./run-prepare.js";
-
-export interface RunRound extends WorkerProcess {
-  readonly sessionDefaults: PrepareRunInput["sessionDefaults"];
-  readonly runIds: readonly string[];
-  readonly stop: string | null;
-}
-
-function roundFile(root: string, id: string) {
-  return join(root, RUNS_DIR, id, "coordinator.json");
-}
-
-export function readRound(root: string, id: string): RunRound | null {
-  try { return JSON.parse(readFileSync(roundFile(root, id), "utf8")); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-}
-
-export function writeRound(root: string, round: RunRound) {
-  atomicWrite({ path: roundFile(root, round.runIds[0]!), data: Buffer.from(JSON.stringify(round)) });
-}
-
-export function currentRound(root: string, record: TaskRecord) {
-  const last = record.runs.at(-1);
-  for (const run of record.runs.toReversed()) {
-    const round = readRound(root, run.id);
-    if (round) return last && round.runIds.includes(last.id) ? round : null;
-  }
-  return null;
-}
-
-export function liveCoordinator(round: RunRound | null) {
-  return round?.stop === null ? registeredPid(round) : null;
-}
+import { startRun, waitRun, type DispatchCommands } from "./run-control.js";
+import { readRound, writeRound } from "./run-files.js";
 
 export async function coordinate(root: string, taskId: string, firstId: string, commands: DispatchCommands) {
   const stopReason = async () => {

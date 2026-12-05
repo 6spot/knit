@@ -1,7 +1,8 @@
+import { currentRound, liveCoordinator } from "../application/run-files.js";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { Option, type Command } from "commander";
-import { coordinate, currentRound, liveCoordinator } from "../application/run-coordinator.js";
+import { coordinate } from "../application/run-coordinator.js";
 import { shownTaskDirectory } from "../application/task-store.js";
 import type { DispatchCommands } from "../application/run-control.js";
 import { cancelRun, startRun, waitRun } from "../application/run-control.js";

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import type { TaskRecord } from "../contracts/task.js";
 import { gitSync, shellQuote } from "../infrastructure/process.js";
 
 export interface TaskWorktree {
@@ -30,11 +31,15 @@ export function taskWorktree(root: string, taskDir: string): TaskWorktree {
   };
 }
 
+export function existingTaskWorktree(root: string, taskDir: string, record: TaskRecord | null) {
+  return record?.worktreeEnabled === true ? taskWorktree(root, taskDir) : null;
+}
+
 export function projectCheckout(root: string): TaskWorktree {
   return { path: root, branch: gitSync(["branch", "--show-current"], root).stdout.trim() || "HEAD" };
 }
 
-export function taskCheckout(root: string, taskDir: string, worktreeEnabled = true): TaskWorktree {
+export function taskCheckout(root: string, taskDir: string, worktreeEnabled: boolean | undefined): TaskWorktree {
   return worktreeEnabled ? taskWorktree(root, taskDir) : projectCheckout(root);
 }
 

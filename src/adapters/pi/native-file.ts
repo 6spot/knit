@@ -3,6 +3,7 @@
  * Pi 将原生记录保存为 JSONL，首行 {type:"session", id, cwd, ...}；
  * 恢复前先核对文件存在与身份，不能只信 CLI 对不存在路径返回成功。
  */
+import { RUN_FILES } from "../../contracts/task.js";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -115,7 +116,7 @@ function readNativeSessionFile(filePath: string): NativeFileCheck {
 export function piResumeSystemPrompt(file: string, systemFile: string): string {
   const original = inspectNativeSessionFile(file).systemPrompt;
   if (original === undefined || readFileSync(systemFile, "utf8").trim() === original) return systemFile;
-  const initialFile = join(dirname(file), "..", "system.md");
+  const initialFile = join(dirname(file), "..", RUN_FILES.systemFile);
   try {
     if (readFileSync(initialFile, "utf8").trim() === original) return initialFile;
   } catch {

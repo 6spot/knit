@@ -1,12 +1,12 @@
+import { coordinatorWriteRefusal, unfinishedRunRefusal, withTaskWriteLock } from "./run-lock.js";
 import { errorText, sha256Text } from "../contracts/primitives.js";
-import type { TaskRecord, TaskStatus } from "../contracts/task.js";
+import type { TaskStatus } from "../contracts/task.js";
 import { lastPassedReview } from "../domain/progress.js";
 import { currentStatus, renderTaskDocument, requirementDigest, type TaskDocument } from "../domain/task.js";
 import { clarifyStateOf, scenarioStateOf } from "../domain/task-requirements.js";
 import { projectRelative } from "../infrastructure/paths.js";
-import { coordinatorWriteRefusal, withTaskWriteLock } from "./run-control.js";
 import { archiveDirOf, archiveTask, parentWithoutActiveChildren, readTask, saveTask, type LoadedTask, type TaskRefusal, type TaskSummary } from "./task-store.js";
-import { cleanCancelledWorktree, inspectCancelledWorktree, projectCheckout, taskWorktree, type WorktreeCleanup } from "./worktree.js";
+import { cleanCancelledWorktree, inspectCancelledWorktree, existingTaskWorktree, projectCheckout, type WorktreeCleanup } from "./worktree.js";
 
 export interface RequirementProblems {
   readonly kind: "invalidRequirement";
@@ -17,14 +17,13 @@ export interface RequirementProblems {
 }
 
 export function readyTask(root: string, id: string) {
-  return withTaskWriteLock(root, id, () => confirmRequirement(root, id));
+  return withTaskWriteLock(root, id, confirmRequirement);
 }
 
-function confirmRequirement(root: string, id: string): TaskRefusal | RequirementProblems | { kind: "alreadyReady"; title: string } |
+function confirmRequirement(task: LoadedTask): TaskRefusal | RequirementProblems | { kind: "alreadyReady"; title: string } |
   { kind: "ready"; title: string; scenarios: number; assumed: number } {
-  const loaded = readTask(root, id);
-  if (loaded.kind === "refused") return loaded;
-  const { stored, document, record } = loaded.task;
+  const { root, stored, document, record } = task;
+  const id = document.frontmatter.id;
   const running = unfinishedRunRefusal(record, id);
   if (running !== null) return running;
   const status = currentStatus(document, record);
@@ -55,14 +54,13 @@ interface CloseOptions {
 }
 
 export function closeTask(root: string, id: string, options: CloseOptions) {
-  return withTaskWriteLock(root, id, () => completeTask(root, id, options));
+  return withTaskWriteLock(root, id, (task) => completeTask(task, options));
 }
 
-function completeTask(root: string, id: string, options: CloseOptions): TaskRefusal | { kind: "done"; title: string } |
+function completeTask(task: LoadedTask, options: CloseOptions): TaskRefusal | { kind: "done"; title: string } |
   { kind: "pathsRegistered"; title: string; paths: readonly string[] } {
-  const loaded = readTask(root, id);
-  if (loaded.kind === "refused") return loaded;
-  const { stored, document, record } = loaded.task;
+  const { root, stored, document, record } = task;
+  const id = document.frontmatter.id;
   const status = currentStatus(document, record);
   const refusal = closeRefusal(status, id, options);
   if (refusal !== null) return { kind: "refused", problems: [refusal] };
@@ -101,22 +99,11 @@ function closeRefusal(status: TaskStatus, id: string, options: CloseOptions): st
   return `任务已经结束（${status}），不能再记为完成`;
 }
 
-function unfinishedRunRefusal(record: TaskRecord, id: string): TaskRefusal | null {
-  const running = record.runs.find((run) => run.endedAt === null);
-  return running === undefined ? null : {
-    kind: "refused", problems: [`任务 ${id} 的执行 ${running.id} 还没有结束；等它结束，或运行 knit run cancel ${id}`],
-  };
-}
-
 function cancellationRefusal(task: LoadedTask, reason?: string): TaskRefusal | null {
   if (reason?.trim() === "") return { kind: "refused", problems: ["--reason 不能为空：写为什么不做了"] };
   const { status, id } = task.document.frontmatter;
   if (status === "delivered" || status === "cancelled") return { kind: "refused", problems: [`任务已经结束（${status}），不能取消`] };
   return unfinishedRunRefusal(task.record, id);
-}
-
-function cancellationWorktree(task: LoadedTask) {
-  return task.record.runs.length && task.record.worktreeEnabled !== false ? taskWorktree(task.root, task.stored.dir) : null;
 }
 
 export function previewCancelTask(root: string, id: string, reason?: string) {
@@ -125,7 +112,7 @@ export function previewCancelTask(root: string, id: string, reason?: string) {
   const task = loaded.task;
   const refusal = coordinatorWriteRefusal(root, id, task.record) ?? cancellationRefusal(task, reason);
   if (refusal) return refusal;
-  const worktree = cancellationWorktree(task);
+  const worktree = existingTaskWorktree(root, task.stored.dir, task.record);
   const inspection = inspectCancelledWorktree(root, worktree);
   if (inspection.kind === "error") return { kind: "refused", problems: [inspection.error] } satisfies TaskRefusal;
   return { kind: "preview", id, title: task.document.frontmatter.title, archiveDir: archiveDirOf(task.stored),
@@ -135,16 +122,15 @@ export function previewCancelTask(root: string, id: string, reason?: string) {
 }
 
 export function cancelTask(root: string, id: string, options: { readonly reason: string }) {
-  return withTaskWriteLock(root, id, () => archiveCancelledTask(root, id, options));
+  return withTaskWriteLock(root, id, (task) => archiveCancelledTask(task, options));
 }
 
-function archiveCancelledTask(root: string, id: string, options: { readonly reason: string }): TaskRefusal |
+function archiveCancelledTask(task: LoadedTask, options: { readonly reason: string }): TaskRefusal |
   { kind: "cancelled"; title: string; archiveDir: string; cleanup: WorktreeCleanup | null; parent: TaskSummary | null } {
-  const loaded = readTask(root, id);
-  if (loaded.kind === "refused") return loaded;
-  const { stored, document, record } = loaded.task;
+  const { root, stored, document, record } = task;
+  const id = document.frontmatter.id;
   const reason = options.reason.trim();
-  const refusal = cancellationRefusal(loaded.task, reason);
+  const refusal = cancellationRefusal(task, reason);
   if (refusal) return refusal;
   const cancelled: TaskDocument = {
     ...document,
@@ -161,7 +147,7 @@ function archiveCancelledTask(root: string, id: string, options: { readonly reas
     const rollback = saveTask(root, { ...stored, versions }, document, record);
     return { kind: "refused", problems: [`取消归档失败：${errorText(error)}`, ...rollback] };
   }
-  const worktree = cancellationWorktree(loaded.task);
+  const worktree = existingTaskWorktree(root, task.stored.dir, task.record);
   return { kind: "cancelled", title: document.frontmatter.title, archiveDir,
     cleanup: worktree && cleanCancelledWorktree(root, worktree),
     parent: parentWithoutActiveChildren(root, document.frontmatter.parent) };

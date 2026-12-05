@@ -1,3 +1,4 @@
+import { taskRunLockHeld, withTaskRunLock } from "../dist/application/run-lock.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -9,7 +10,7 @@ import { test } from "node:test";
 import { RUNS_DIR } from "../dist/contracts/task.js";
 import { procStartTicks } from "../dist/infrastructure/process.js";
 import { loadConfig } from "../dist/application/project-config.js";
-import { startRun, taskRunLockHeld, waitRun, withTaskRunLock } from "../dist/application/run-control.js";
+import { startRun, waitRun } from "../dist/application/run-control.js";
 import { finishRun } from "../dist/application/run-finish.js";
 import { prepareRun } from "../dist/application/run-prepare.js";
 import { cancelTask, closeTask, previewCancelTask, readyTask } from "../dist/application/task-lifecycle.js";
@@ -884,7 +885,8 @@ test("task list：子任务逐层排序，只标出未满足的依赖和未合�
   const grandchild = draft(dir, { title: "孙任务", parent: child.id, dependsOn: [later.id, dropped.id, old.id] });
   const orphan = draft(dir, { title: "父任务已归档", parent: old.id, priority: "P1" });
   assert.equal(cancel(dir, dropped).kind, "cancelled");
-  rewrite(dir, old, withFrontmatter({ status: "delivered" }));
+  rewrite(dir, old, withFrontmatter({ status: "delivered" }), () => ({ ...EMPTY_RECORD, worktreeEnabled: true }));
+  writeFileSync(join(dir, child.dir, "record.json"), renderTaskRecord({ ...EMPTY_RECORD, worktreeEnabled: true }));
   renameSync(join(dir, old.dir), join(dir, ".knit/tasks/archive", MONTH, basename(old.dir)));
 
   const branch = `knit/${basename(old.dir)}`;

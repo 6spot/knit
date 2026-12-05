@@ -33,11 +33,6 @@ export function procStartTicks(pid: number): string | null {
 /** ps 回退身份中 lstart 与可执行名的分隔符；Linux starttime 纯数字，不含此字符。 */
 const PS_IDENTITY_SEPARATOR = "|";
 
-/** 记录与进程表的启动标识须完整匹配。 */
-export function sameProcessStart(recorded: string, current: string): boolean {
-  return recorded === current;
-}
-
 /** POSIX kill(pid, 0) 判活：ESRCH 表示不存在；存活或无权限（EPERM）视为仍存活。 */
 export function pidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -71,8 +66,8 @@ export function readProcessRegistration(file: string): WorkerProcess | null {
   }
 }
 
-export function recordedProcess(file: string): number | null {
-  return registeredPid(readProcessRegistration(file));
+export function recordedProcess(file: string, identities?: ProcessTable): number | null {
+  return registeredPid(readProcessRegistration(file), identities);
 }
 
 export function registeredPid(recorded: WorkerProcess | null, identities?: ProcessTable | null): number | null {
@@ -80,7 +75,7 @@ export function registeredPid(recorded: WorkerProcess | null, identities?: Proce
   const table = identities === undefined ? processIdentities([recorded.pid]) : identities;
   if (table === null) return pidAlive(recorded.pid) ? recorded.pid : null;
   const current = table.get(recorded.pid)?.startTicks;
-  return current != null && (recorded.start === null || sameProcessStart(recorded.start, current)) ? recorded.pid : null;
+  return current != null && (recorded.start === null || recorded.start === current) ? recorded.pid : null;
 }
 
 /** Git 固定环境：禁 pager／fsmonitor／textconv，诊断读取不受用户配置干扰。 */
@@ -103,6 +98,10 @@ export function gitSync(args: string[], cwd: string, maxBuffer = 64 * 1024 * 102
     input,
   });
   return { code: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? String(result.error ?? "") };
+}
+
+export function insideGit(root: string): boolean {
+  return gitSync(["rev-parse", "--is-inside-work-tree"], root).code === 0;
 }
 
 type ProcessTable = Map<number, { ppid: number; pgid: number; startTicks: string | null }>;

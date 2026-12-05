@@ -1,3 +1,5 @@
+import { RUNS_DIR } from "../dist/contracts/task.js";
+import { taskRunLockHeld } from "../dist/application/run-lock.js";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -11,9 +13,9 @@ import { fileURLToPath } from "node:url";
 import { PiExecutionAdapter } from "../dist/adapters/pi/execution.js";
 import { executeRun } from "../dist/application/run-execute.js";
 import { loadConfig } from "../dist/application/project-config.js";
-import { DEFAULT_STOP_GRACE_MS, cancelRun, startRun, stopRunProcesses, taskRunLockHeld, waitRun } from "../dist/application/run-control.js";
+import { DEFAULT_STOP_GRACE_MS, cancelRun, startRun, stopRunProcesses, waitRun } from "../dist/application/run-control.js";
 import { finishRun } from "../dist/application/run-finish.js";
-import { RUNS_DIR, prepareRun } from "../dist/application/run-prepare.js";
+import { prepareRun } from "../dist/application/run-prepare.js";
 import { buildTaskStatus, statusLines } from "../dist/application/session-context.js";
 import { createTask, readTask } from "../dist/application/task-store.js";
 import { parseWorkflow } from "../dist/domain/workflow.js";

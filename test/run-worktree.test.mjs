@@ -1,3 +1,5 @@
+import { RUNS_DIR } from "../dist/contracts/task.js";
+import { taskRunLockHeld } from "../dist/application/run-lock.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -10,10 +12,9 @@ import { test } from "node:test";
 import { initProject } from "../dist/application/init.js";
 import { loadConfig } from "../dist/application/project-config.js";
 import { processIdentities } from "../dist/infrastructure/process.js";
-import { taskRunLockHeld } from "../dist/application/run-control.js";
 import { executeRun } from "../dist/application/run-execute.js";
 import { finishRun } from "../dist/application/run-finish.js";
-import { prepareRun, RUNS_DIR } from "../dist/application/run-prepare.js";
+import { prepareRun } from "../dist/application/run-prepare.js";
 import { buildSessionContext, contextLines, statusLines } from "../dist/application/session-context.js";
 import { closeTask, readyTask as confirmTask } from "../dist/application/task-lifecycle.js";
 import { parseWorkflow } from "../dist/domain/workflow.js";
@@ -160,7 +161,7 @@ test("执行者写入任务 Worktree；主检出分支和 HEAD 不变，记录�
   assert.equal(readFileSync(join(root, "main-only.txt"), "utf8"), "尚未提交\n");
 });
 
-test("显式启用或旧配置首次派发创建独立分支，关闭后旧执行记录仍复用原位置", (t) => {
+test("首次派发默认创建任务分支，已有执行按记录的位置续跑，缺失标记按当前配置派发", (t) => {
   for (const enabled of [true, undefined]) {
     const root = runProject(t);
     const config = join(root, ".knit/config.json");
@@ -181,8 +182,8 @@ test("显式启用或旧配置首次派发创建独立分支，关闭后旧执�
     writeFileSync(config, '{"worktree":{"enabled":false}}');
     const review = prepare(root, task);
     assert.deepEqual(review.problems, []);
-    assert.deepEqual(review.run.worktree, first.run.worktree);
-    assert.equal(readFileSync(join(review.run.worktree.path, "pending.txt"), "utf8"), "implementation");
+    assert.deepEqual(review.run.worktree, enabled ? first.run.worktree : { path: root, branch: git(root, "branch", "--show-current") });
+    assert.equal(existsSync(join(review.run.worktree.path, "pending.txt")), enabled === true);
     assert.deepEqual(finish(root, task, review.run), []);
   }
 });

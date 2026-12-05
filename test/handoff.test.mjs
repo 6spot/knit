@@ -1,3 +1,4 @@
+import { RUNS_DIR } from "../dist/contracts/task.js";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -5,7 +6,7 @@ import { test } from "node:test";
 import { DEFAULT_HANDOFF_LIMITS, assembleHandoff, loadHandoffSources, prepareHandoff, resumeMessage } from "../dist/application/handoff.js";
 import { loadConfig } from "../dist/application/project-config.js";
 import { finishRun } from "../dist/application/run-finish.js";
-import { RUNS_DIR, prepareRun } from "../dist/application/run-prepare.js";
+import { prepareRun } from "../dist/application/run-prepare.js";
 import { createTask, findTask } from "../dist/application/task-store.js";
 import { parseTaskDocument, renderTaskDocument } from "../dist/domain/task.js";
 import { parseWorkflow } from "../dist/domain/workflow.js";

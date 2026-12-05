@@ -2,11 +2,13 @@
  * 派发一个环节的第一步：检查能不能派发，把交给执行者的内容和工作区的记录存下来，
  * 在任务的执行记录里登记这一次。不能派发时说明原因，不登记执行。
  */
+import { coordinatorWriteRefusal, unfinishedRunRefusal, withTaskRunLock } from "./run-lock.js";
+import { logSessionMode, currentRound } from "./run-files.js";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { RUNS_DIR, TASK_ID_PATTERN, type TaskRecord, type TaskRun } from "../contracts/task.js";
+import { RUN_FILES, RUNS_DIR, TASK_ID_PATTERN, type TaskRecord, type TaskRun } from "../contracts/task.js";
 import { type AgentName, type ThinkingLevel, type ToolCapability } from "../contracts/workflow.js";
 import { completedBatches, dispatchLimit, nextStep, resumeDecision, type NextStep } from "../domain/progress.js";
 import { stageRules } from "../domain/report.js";
@@ -15,19 +17,13 @@ import { resolveExecutor, selectWorkflow, type WorkflowRoute, workflowPrompts, t
 import { atomicWrite } from "../infrastructure/fs.js";
 import { fileURLToPath } from "node:url";
 import { sha256Text } from "../contracts/primitives.js";
-import { gitSync, shellQuote } from "../infrastructure/process.js";
+import { gitSync, insideGit, shellQuote } from "../infrastructure/process.js";
 import type { ProjectConfig } from "./project-config.js";
 import { appendReviewChanges, loadHandoffSources, prepareHandoff, resumeMessage, type HandoffReport } from "./handoff.js";
 import { reviewChanges } from "./review-changes.js";
-import { logSessionMode } from "./run-execute.js";
-import { currentRound, liveCoordinator } from "./run-coordinator.js";
-import { withTaskRunLock } from "./run-control.js";
 import { findTask, saveTask, type LoadedTask } from "./task-store.js";
 import { takeSnapshot } from "./workspace.js";
-import { ensureWorktree, rollbackWorktree, taskCheckout, taskWorktree, type TaskWorktree } from "./worktree.js";
-
-/** 一次执行的目录是 `<RUNS_DIR>/<run-id>`。 */
-export { RUNS_DIR };
+import { ensureWorktree, rollbackWorktree, taskCheckout, existingTaskWorktree, type TaskWorktree } from "./worktree.js";
 
 export interface PrepareRunInput {
   readonly root: string;
@@ -81,7 +77,7 @@ export function prepareRun(input: PrepareRunInput, startWorker?: (run: PreparedR
   if (initial === null) return missing();
   // 损坏的任务可以按原始 id 查到，只有合法任务 id 才能用于锁文件名。
   if (!new RegExp(TASK_ID_PATTERN).test(taskId)) return refuse(...initial.problems);
-  if (gitSync(["rev-parse", "--is-inside-work-tree"], root).code !== 0) {
+  if (!insideGit(root)) {
     return refuse("这个目录不在 Git 仓库里，不能派发执行者");
   }
   return withTaskRunLock(root, taskId, round?.continuing ? 5000 : 0, () => {
@@ -89,10 +85,13 @@ export function prepareRun(input: PrepareRunInput, startWorker?: (run: PreparedR
     if (stored === null) return missing();
     const { document, record } = stored;
     if (document === null || record === null) return refuse(...stored.problems);
-    const current = currentRound(root, record);
     if (round?.continuing !== undefined) {
+      const current = currentRound(root, record);
       if (current?.runIds[0] !== round.continuing || current.stop !== null || current.pid !== process.pid) return refuse("本轮连续推进已停止");
-    } else if (liveCoordinator(current) !== null) return refuse(`任务 ${taskId} 正在连续推进；等它结束，或运行 knit run cancel ${taskId}`);
+    } else {
+      const refusal = coordinatorWriteRefusal(root, taskId, record);
+      if (refusal) return refuse(...refusal.problems);
+    }
     const prepared = prepareStage(input, { root, stored, document, record });
     if (!prepared.run || !startWorker) return prepared;
     for (const [index, run] of prepared.runs.entries()) {
@@ -121,14 +120,12 @@ function prepareStage(input: PrepareRunInput, task: LoadedTask): PrepareRunResul
   if (status === "draft") return refuse(`需求还没有确认，或确认之后改过；先运行 knit task ready ${taskId}`);
   if (status !== "ready" && status !== "active") return refuse(`任务已经结束（${status}），不能再派发`);
   // 依赖的任务已经归档的也算在内。
-  const waiting = document.frontmatter.dependsOn.flatMap((id) => dependencyProblems(root, id));
+  let refs: string[] | undefined;
+  const dependencyRefs = () => refs ??= gitSync(["for-each-ref", "--format=%(refname)", "refs/heads/knit/"], root).stdout.split("\n").filter(Boolean);
+  const waiting = document.frontmatter.dependsOn.flatMap((id) => dependencyProblems(root, id, dependencyRefs));
   if (waiting.length > 0) return refuse(...waiting);
-  const running = record.runs.find((run) => run.endedAt === null);
-  if (running !== undefined) {
-    return refuse(
-      `任务 ${taskId} 的执行 ${running.id} 还没有结束；等它结束，或运行 knit run cancel ${taskId}`,
-    );
-  }
+  const running = unfinishedRunRefusal(record, taskId);
+  if (running) return refuse(...running.problems);
   const route = selectWorkflow(input.workflow, document.frontmatter.workflow);
   if (route instanceof Error) return refuse(route.message);
   const step = nextStep(route, document.frontmatter.verification, record);
@@ -161,7 +158,7 @@ function prepareStage(input: PrepareRunInput, task: LoadedTask): PrepareRunResul
 
 function prepareExecutors(input: PrepareRunInput, task: LoadedTask, route: WorkflowRoute, stage: WorkflowStage, targets: readonly ReturnType<typeof resolveExecutor>[]): PrepareRunResult {
   const { root, stored, document, record } = task;
-  const worktreeEnabled = record.worktreeEnabled ?? (record.runs.length > 0 || (route.worktree ?? input.config.worktree?.enabled ?? true));
+  const worktreeEnabled = record.worktreeEnabled ?? route.worktree ?? input.config.worktree?.enabled ?? true;
   const worktree = taskCheckout(root, stored.dir, worktreeEnabled);
   const agents = [...new Set(targets.map((target) => target.agent))];
   const checkIsolation = () => agents.flatMap((agent) => input.checkAgent?.(agent, stage.tools, worktree) ?? []);
@@ -221,10 +218,10 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, route: Workf
       const rules = stageRules(route, stage, worktreeEnabled);
       const handoff = handoffs[index]!;
       const system = `${handoff.systemPrompt}\n\n${rules}`;
-      writeFileSync(join(dir, "system.md"), system);
+      writeFileSync(join(dir, RUN_FILES.systemFile), system);
       prepareResumeHandoff(dir, input, record, run, reports, rules, handoff.standardsDigest, changes);
-      writeFileSync(join(dir, "message.md"), handoff.message(changes, rules));
-      atomicWrite({ path: join(dir, "before.json"), data: snapshot });
+      writeFileSync(join(dir, RUN_FILES.messageFile), handoff.message(changes, rules));
+      atomicWrite({ path: join(dir, RUN_FILES.beforeFile), data: snapshot });
     });
   } catch (error) {
     return discard([error instanceof Error ? error.message : String(error)]);
@@ -241,20 +238,20 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, route: Workf
 }
 
 function prepareResumeHandoff(dir: string, input: PrepareRunInput, record: TaskRecord, run: PreparedRun, reports: readonly HandoffReport[], rules: string, standardsDigest: string, changes: ReturnType<typeof reviewChanges>): void {
-  if (run.stage.resume) writeFileSync(join(dir, "standards.sha256"), standardsDigest);
+  if (run.stage.resume) writeFileSync(join(dir, RUN_FILES.standardsDigestFile), standardsDigest);
   if (input.fresh) return logSessionMode(dir, "新会话（指定了 --fresh）");
   if (!run.stage.resume) return;
   const decision = resumeDecision(record, { stage: run.stage.id, executor: run.executor, agent: run.agent });
   const prior = decision.run;
   if (prior?.resumeId) {
-    const priorDigest = join(input.root, RUNS_DIR, prior.id, "standards.sha256");
+    const priorDigest = join(input.root, RUNS_DIR, prior.id, RUN_FILES.standardsDigestFile);
     if (!existsSync(priorDigest) || readFileSync(priorDigest, "utf8") !== standardsDigest) {
       return logSessionMode(dir, "已自动回退新会话（适用规范已有更新或缺少规范摘要）");
     }
     const inlineLimits = run.stage.tools !== null && !run.stage.tools.includes("read") ? input.config.handoff : undefined;
-    writeFileSync(join(dir, "resume-id.txt"), prior.resumeId);
+    writeFileSync(join(dir, RUN_FILES.resumeIdFile), prior.resumeId);
     const message = resumeMessage(input.instruction, reports, rules, inlineLimits, prior.failure);
-    writeFileSync(join(dir, "resume-message.md"), appendReviewChanges(message, changes, input.config.handoff, 0, run.stage.tools == null || run.stage.tools.includes("exec")));
+    writeFileSync(join(dir, RUN_FILES.resumeMessageFile), appendReviewChanges(message, changes, input.config.handoff, 0, run.stage.tools == null || run.stage.tools.includes("exec")));
     return;
   }
   if (decision.reason) logSessionMode(dir, `已自动回退新会话（${decision.reason}）`);
@@ -266,10 +263,10 @@ export function arbitrationNotice(id: string, step: Extract<NextStep, { kind: "a
     `主会话汇总后派发${step.stage.name}：knit run start ${id} --instruction <修改指令>；指定环节用 --stage <环节>。`];
 }
 
-function dependencyProblems(root: string, id: string): string[] {
+function dependencyProblems(root: string, id: string, dependencyRefs: () => string[]): string[] {
   const dependency = findTask(root, id, { includeWorktrees: false, requireDocument: true });
   if (!dependency?.document) {
-    const refs = gitSync(["for-each-ref", "--format=%(refname)", "refs/heads/knit/"], root).stdout.split("\n").filter(Boolean);
+    const refs = dependencyRefs();
     const files = refs.length ? gitSync(["grep", "-l", "-z", "-F", "-e", id, ...refs, "--", ":(glob).knit/tasks/**/task.md"], root).stdout : "";
     const branches = files.split("\0").filter(Boolean).flatMap((file) => {
       const colon = file.indexOf(":");
@@ -285,8 +282,9 @@ function dependencyProblems(root: string, id: string): string[] {
   const status = dependency.document.frontmatter.status;
   if (status === "cancelled") return [`依赖的任务还没有完成：${id}（${status}）`];
   if (status !== "delivered") return [`依赖的任务还没有交付：${id}（${status}）；交付并合并之后再派发`];
-  if (dependency.record?.worktreeEnabled === false) return [];
-  const branch = taskWorktree(root, dependency.dir).branch;
+  const worktree = existingTaskWorktree(root, dependency.dir, dependency.record);
+  if (!worktree) return [];
+  const branch = worktree.branch;
   const reference = `refs/heads/${branch}`;
   if (gitSync(["show-ref", "--verify", "--quiet", reference], root).code !== 0) return [];
   if (gitSync(["merge-base", "--is-ancestor", reference, "HEAD"], root).code === 0) return [];
@@ -307,7 +305,7 @@ export function limitNotice(
   return [
     `${step.stage.name}环节已经进入 ${step.entries} 次，到了上限，不再派发。各轮的报告：`,
     ...completedBatches(record).flat().map(
-      (run) => `  ${nameOf(run.stage)}（${run.id}）${run.verdict ?? ""}：${RUNS_DIR}/${run.id}/report.md`,
+      (run) => `  ${nameOf(run.stage)}（${run.id}）${run.verdict ?? ""}：${RUNS_DIR}/${run.id}/${RUN_FILES.reportFile}`,
     ),
     "可以走的路：",
     `  1. 主会话直接修，改完运行 knit task close ${taskId} --result <总结> --paths <改动的文件>`,
@@ -319,7 +317,7 @@ export function limitNotice(
 
 /** 一次执行的报告，交接时用。 */
 function reportOf(root: string, run: TaskRun): HandoffReport {
-  const path = resolve(root, RUNS_DIR, run.id, "report.md");
+  const path = resolve(root, RUNS_DIR, run.id, RUN_FILES.reportFile);
   return {
     stage: run.stage,
     executor: run.executor, verdict: run.verdict, failure: run.failure,

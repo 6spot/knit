@@ -1,3 +1,5 @@
+import { RUN_FILES } from "../../contracts/task.js";
+import { SESSION_FILE_LOCATOR } from "../../application/run-files.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -6,7 +8,7 @@ import { createInterface, type Interface } from "node:readline";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import type { AgentAdapter, AgentLaunch, AgentResult, AgentSession } from "../../contracts/agent.js";
-import { runPaneSession, SESSION_FILE_LOCATOR } from "../../application/run-execute.js";
+import { runPaneSession } from "../../application/run-execute.js";
 import { rememberUsageStart } from "../../application/run-usage.js";
 import { executorEnv, signalProcessGroup, withFileLock } from "../../infrastructure/process.js";
 import { atomicWrite } from "../../infrastructure/fs.js";
@@ -18,7 +20,7 @@ import { type AgyObject, protocolErrorText, object, permissionError, resultOf, S
 const HOOK_TARGET = "agy-hooks.json";
 export const agyWorkspaceCopies = { [HOOKS]: HOOK_TARGET };
 const TEMP_PATH = "agy-temp-path";
-const CLEANUP_ERROR = "agy-cleanup-error";
+export const CLEANUP_ERROR = "agy-cleanup-error";
 
 export class AntigravityExecutionAdapter implements AgentAdapter {
   checkResume(resumeId: string): string | null {
@@ -168,7 +170,7 @@ class AgySession implements AgentSession {
     this.turn = Promise.withResolvers<AgentResult>();
     if (this.child === null) {
       const first = [
-        ...(this.input.resume ? [] : [readFileSync(join(this.input.dir, "system.md"), "utf8")]),
+        ...(this.input.resume ? [] : [readFileSync(join(this.input.dir, RUN_FILES.systemFile), "utf8")]),
         TURN_INSTRUCTIONS, message,
       ].join("\n\n");
       this.startupTimer = setTimeout(() => this.startupError(this.input.resume ? "等待 Antigravity 确认恢复的原生对话超时" :
@@ -256,7 +258,7 @@ class AgySession implements AgentSession {
     const profile = sandboxProfile({ cwd: this.input.cwd, dir: this.input.dir, paths: this.input.protectedPaths ?? [],
       cli: { home: homedir(), temporary: this.temp!, external: permits(this.input.capabilities, "external") },
       network: true, write: permits(this.input.capabilities, "write") });
-    const env = this.pane ? process.env : Object.fromEntries(Object.entries(executorEnv()).filter(([key]) => !key.startsWith("PI_")));
+    const env = this.pane ? executorEnv() : Object.fromEntries(Object.entries(executorEnv()).filter(([key]) => !key.startsWith("PI_")));
     const child = spawn(SANDBOX, ["-p", profile, this.executable!, "--settings", join(this.temp!, AGY_SETTINGS),
       ...(this.input.resume ? ["--conversation", this.input.resume.resumeId] : []),
       ...(this.input.model === null ? [] : [`--model=${this.input.model}`]),

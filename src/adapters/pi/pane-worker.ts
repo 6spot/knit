@@ -1,10 +1,11 @@
 /** Pi 窗格扩展：采集原生事件，通过执行接口交给 Knit 共用会话流程。 */
+import { logWorkerError } from "../../application/run-files.js";
 import { splitPiModel } from "./execution.js";
 import { verifiedPiResumeId } from "./native-file.js";
 import type { AgentLaunch, AgentResult, AgentSession } from "../../contracts/agent.js";
 import type { ReportFieldType } from "../../contracts/workflow.js";
 import { modelFailure } from "../../domain/report.js";
-import { logWorkerError, runPaneSession } from "../../application/run-execute.js";
+import { runPaneSession } from "../../application/run-execute.js";
 
 interface Message {
   readonly role: string;

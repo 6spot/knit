@@ -1,3 +1,4 @@
+import { RUNS_DIR } from "../dist/contracts/task.js";
 import assert from "node:assert/strict";
 import fs, { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -6,7 +7,7 @@ import { test } from "node:test";
 import { loadConfig } from "../dist/application/project-config.js";
 import { executeRun } from "../dist/application/run-execute.js";
 import { finishRun } from "../dist/application/run-finish.js";
-import { prepareRun, RUNS_DIR } from "../dist/application/run-prepare.js";
+import { prepareRun } from "../dist/application/run-prepare.js";
 import { readyTask as confirmTask } from "../dist/application/task-lifecycle.js";
 import { scanUnifiedDiff } from "../dist/domain/gate-hits.js";
 import { parseWorkflow } from "../dist/domain/workflow.js";
