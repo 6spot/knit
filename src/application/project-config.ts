@@ -12,7 +12,6 @@ import { atomicWrite, readWithVersion } from "../infrastructure/fs.js";
 import { safeJoin } from "../infrastructure/paths.js";
 import { withFileLock } from "../infrastructure/process.js";
 
-export { parseJson } from "../contracts/primitives.js";
 export const DEFAULT_RUNTIME_RETAIN_DAYS = 14;
 
 const RunModeSchema = oneOf(["auto", "background"]);

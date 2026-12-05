@@ -298,7 +298,7 @@ export function registerTaskCommands(program: Command): void {
     .option("--json", "输出预览 JSON"))
     .action(async (id: string, options: { reason?: string; dir: string; preview?: boolean; json?: boolean }) => {
       if (options.json && !options.preview) return fail(["--json 需要与 --preview 一起使用"]);
-      if (!options.preview && options.reason === undefined) return fail(["error: required option '--reason <原因>' not specified"]);
+      if (!options.preview && options.reason === undefined) return fail(["取消任务需要指定 --reason <原因>"]);
       const root = knitRoot(options.dir);
       if (root === null) return;
       const { cancelTask, previewCancelTask } = await import("../application/task-lifecycle.js");

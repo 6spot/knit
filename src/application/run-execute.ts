@@ -44,7 +44,7 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
   const route = selectWorkflow(input.workflow, stored?.document?.frontmatter.workflow);
   if (route instanceof Error) return { verdict: null, failure: route.message, sessionFile: null, resumeId: null };
   const stage = route.stages.find((item) => item.id === run?.stage);
-  if (stage === undefined || stored === null || run === undefined) {
+  if (stage === undefined || stored === null || stored.record === null || run === undefined) {
     return { verdict: null, failure: "执行的环节不在流程里", sessionFile: null, resumeId: null };
   }
   if (run.batchId !== undefined && (stage.tools === null || stage.tools.includes("write"))) {
@@ -54,7 +54,7 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
     root: input.root,
     model: input.model,
     thinking: input.thinking ?? null,
-    cwd: taskCheckout(input.root, stored.dir, stored.record?.worktreeEnabled).path,
+    cwd: taskCheckout(input.root, stored.dir, stored.record.worktreeEnabled).path,
     dir,
     capabilities: stage.tools,
     report: stage.report,

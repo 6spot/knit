@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { RUN_FILES, RUNS_DIR, TASK_ID_PATTERN, type TaskRecord, type TaskRun } from "../contracts/task.js";
+import { RUN_FILES, RUNS_DIR, TASK_ID_REGEX, type TaskRecord, type TaskRun } from "../contracts/task.js";
 import { type AgentName, type ThinkingLevel, type ToolCapability } from "../contracts/workflow.js";
 import { completedBatches, dispatchLimit, nextStep, resumeDecision, type NextStep } from "../domain/progress.js";
 import { stageRules } from "../domain/report.js";
@@ -76,7 +76,7 @@ export function prepareRun(input: PrepareRunInput, startWorker?: (run: PreparedR
   const initial = findTask(root, taskId, { includeWorktrees: false });
   if (initial === null) return missing();
   // 损坏的任务可以按原始 id 查到，只有合法任务 id 才能用于锁文件名。
-  if (!new RegExp(TASK_ID_PATTERN).test(taskId)) return refuse(...initial.problems);
+  if (!TASK_ID_REGEX.test(taskId)) return refuse(...initial.problems);
   if (!insideGit(root)) {
     return refuse("这个目录不在 Git 仓库里，不能派发执行者");
   }

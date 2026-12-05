@@ -1,0 +1,20 @@
+{
+  "confirmedDigest": "09fe2104819c1a639ae73a37ac8835116494cee896e3d76a5195bcdbdcacf76c",
+  "changedPaths": [
+    "src/adapters/agents.ts",
+    "src/adapters/antigravity/execution.ts",
+    "src/adapters/antigravity/isolation.ts",
+    "src/adapters/pi/bridge-context.ts",
+    "src/application/project-config.ts",
+    "src/application/run-execute.ts",
+    "src/application/run-lock.ts",
+    "src/application/run-prepare.ts",
+    "src/application/run-usage.ts",
+    "src/application/runtime-cleanup.ts",
+    "src/cli/task.ts",
+    "test/bridge.test.mjs",
+    "test/helpers/bridge.mjs"
+  ],
+  "runs": [],
+  "authorization": "用户回复：行，全按照你那个建议来,改完交付，记进去"
+}

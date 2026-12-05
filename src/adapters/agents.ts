@@ -11,7 +11,7 @@ export function sessionAgentName() {
   return checkSchema(AgentNameSchema, agent) ? agent : DEFAULT_AGENT;
 }
 
-export function piCommand() {
+function piCommand() {
   return process.env.KNIT_PI_BIN ?? "pi";
 }
 

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { RUNS_DIR, TASK_ID_PATTERN, type TaskRecord } from "../contracts/task.js";
+import { RUNS_DIR, TASK_ID_REGEX, type TaskRecord } from "../contracts/task.js";
 import { withFileLock } from "../infrastructure/process.js";
 import { currentRound, liveCoordinator } from "./run-files.js";
 import { readTask, type LoadedTask, type TaskRefusal } from "./task-store.js";
@@ -27,7 +27,7 @@ export function coordinatorWriteRefusal(root: string, id: string, record: TaskRe
 }
 
 export function withTaskWriteLock<T>(root: string, id: string, action: (task: LoadedTask) => T): T | TaskRefusal {
-  const valid = new RegExp(TASK_ID_PATTERN).test(id);
+  const valid = TASK_ID_REGEX.test(id);
   if (!valid || !existsSync(taskLockPath(root, id))) {
     const loaded = readTask(root, id);
     if (loaded.kind === "refused") return loaded;

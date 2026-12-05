@@ -1,9 +1,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { checkSchema } from "../contracts/primitives.js";
+import { checkSchema, parseJson } from "../contracts/primitives.js";
 import { RUN_FILES, ModelUsageSchema, type RunUsage, type TaskRun } from "../contracts/task.js";
 import { atomicWrite } from "../infrastructure/fs.js";
-import { parseJson } from "./project-config.js";
 
 type Row = Record<string, unknown>;
 const cursorFile = "usage-start.json";
@@ -33,7 +32,7 @@ export function collectRunUsage(root: string, dir: string, run: TaskRun, session
     const cursor = existsSync(join(dir, cursorFile)) ? object(parseJson(readFileSync(join(dir, cursorFile), "utf8"))) : undefined;
     const start = cursor?.file === path && typeof cursor.start === "number" && Number.isSafeInteger(cursor.start) &&
       cursor.start >= 0 && cursor.start <= data.length ? cursor.start : undefined;
-    // 旧运行或缺失 SessionStart 的续聊仍可用原生日志时间定位。新建的 Pi 回退会话有自己的文件。
+    // 缺失 SessionStart 的续聊仍可用原生日志时间定位。新建的 Pi 回退会话有自己的文件。
     const shared = resumed && (run.agent === "antigravity" || resolve(root, readFileSync(join(dir, RUN_FILES.resumeIdFile), "utf8")) === path);
     const entries = rows(data.subarray(start ?? 0)).filter((row) => start !== undefined || !shared ||
       Date.parse(String(row.timestamp ?? row.created_at)) >= Date.parse(run.startedAt));

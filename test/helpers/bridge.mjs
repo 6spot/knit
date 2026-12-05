@@ -43,7 +43,7 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager, with
   const entries = [];
   const messages = [];
   const projectContext = (branch = entries) => {
-    if (sessionManager) return sessionManager.buildSessionProjection();
+    if (sessionManager) return sessionManager.buildSessionContext();
     const compact = branch.findLast((entry) => entry.type === "compaction");
     const start = compact ? branch.findIndex((entry) => entry.id === compact.firstKeptEntryId) : 0;
     const kept = branch.slice(start < 0 ? branch.indexOf(compact) + 1 : start);

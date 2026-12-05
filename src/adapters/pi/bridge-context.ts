@@ -59,7 +59,6 @@ export interface Context {
     getEntries?(): SessionEntry[];
     getSessionId(): string;
     buildSessionContext?(): { messages: VisibleMessage[] };
-    buildSessionProjection?(): { messages: VisibleMessage[] };
   };
 }
 
@@ -222,7 +221,7 @@ function parseBlocks(stdout: string): Blocks | undefined {
 
 function visibleMessages(ctx: Context): VisibleMessage[] {
   const manager = ctx.sessionManager;
-  const projected = manager.buildSessionContext?.() ?? manager.buildSessionProjection?.();
+  const projected = manager.buildSessionContext?.();
   if (projected) return projected.messages;
   const branch = manager.getBranch();
   return branch.slice(branch.findLastIndex((entry) => entry.type === "compaction") + 1)

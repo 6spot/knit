@@ -625,7 +625,7 @@ test("每轮新建 sections 时，读取失败沿用当前分支的讨论规范�
   assert.equal(calls.length, 5);
 });
 
-for (const projection of ["buildSessionContext", "buildSessionProjection", null]) {
+for (const projection of ["buildSessionContext", null]) {
   test(`Pi 恢复、压缩与分支切换按可见块重建（${projection ?? "无投影 API"}）`, async (t) => {
     const dir = project(t);
     const bridge = await loadBridge(t, dir, { projection });

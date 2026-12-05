@@ -258,7 +258,7 @@ class AgySession implements AgentSession {
     const profile = sandboxProfile({ cwd: this.input.cwd, dir: this.input.dir, paths: this.input.protectedPaths ?? [],
       cli: { home: homedir(), temporary: this.temp!, external: permits(this.input.capabilities, "external") },
       network: true, write: permits(this.input.capabilities, "write") });
-    const env = this.pane ? executorEnv() : Object.fromEntries(Object.entries(executorEnv()).filter(([key]) => !key.startsWith("PI_")));
+    const env = Object.fromEntries(Object.entries(executorEnv()).filter(([key]) => !key.startsWith("PI_")));
     const child = spawn(SANDBOX, ["-p", profile, this.executable!, "--settings", join(this.temp!, AGY_SETTINGS),
       ...(this.input.resume ? ["--conversation", this.input.resume.resumeId] : []),
       ...(this.input.model === null ? [] : [`--model=${this.input.model}`]),

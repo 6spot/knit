@@ -105,7 +105,7 @@ function removeExpiredFiles(lock: string, session: string | null, cutoff: number
         if (state && (!state.isFile() || state.mtimeMs >= cutoff)) return;
         if (state) unlinkSync(session);
       }
-      // 没有配套锁的旧会话也要加锁，成功清理后连同本次创建的锁一起移除。
+      // 缺少配套锁文件的过期会话也要加锁，成功清理后连同本次创建的锁一起移除。
       if (!before || expiredFile(lock, cutoff)) unlinkSync(lock);
     }, () => {});
   } catch (error) {

@@ -281,8 +281,7 @@ export function stopCommandProcessesAsync(scope: string): Promise<string | null>
   return new Promise((resolve) => {
     execFile(COMMAND_TRACKER, ["stop", scope], { encoding: "utf8", timeout: COMMAND_STOP_TIMEOUT }, (error, _stdout, stderr) => {
       if (!error) return resolve(null);
-      // execFile 超时时只报告 killed，沿用同步回收已有的超时诊断。
-      const reason = typeof error.code === "string" ? error.message : error.killed ? `spawnSync ${COMMAND_TRACKER} ETIMEDOUT`
+      const reason = typeof error.code === "string" ? error.message : error.killed ? "超时"
         : stderr.trim() || error.signal || error.code;
       resolve(`Antigravity 命令进程回收失败：${reason}`);
     });
