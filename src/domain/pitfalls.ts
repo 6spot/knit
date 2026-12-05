@@ -1,24 +1,20 @@
-import { WORKFLOW_STAGE_ID_PATTERN } from "../contracts/workflow.js";
-import { splitFrontmatter, trimBlankLines } from "./markdown.js";
-import { headingsOf } from "./task.js";
+import { WORKFLOW_STAGE_ID_REGEX } from "../contracts/workflow.js";
+import { headingsOf, levelTwoSections, splitFrontmatter, trimBlankLines } from "./markdown.js";
 
 export const PITFALLS_PATH = ".knit/standards/pitfalls.md";
-const stageId = new RegExp(WORKFLOW_STAGE_ID_PATTERN);
 
 /** 空列表代表通用区。分区用流程的环节 id 命名，书写顺序不影响匹配。 */
 export function pitfallScope(heading: string): string[] | null {
   if (heading.trim() === "通用") return [];
   const stages = [...new Set(heading.split(/[,，、]/).map((id) => id.trim()))];
-  return stages.every((id) => stageId.test(id)) ? stages : null;
+  return stages.every((id) => WORKFLOW_STAGE_ID_REGEX.test(id)) ? stages : null;
 }
 
 /** 只认二级标题。围栏里的示例，以及分区之前的说明，都不参与交接。 */
 export function pitfallSections(markdown: string) {
   const lines = markdown.split(/\r?\n/);
-  const headings = headingsOf(lines).filter((heading) => heading.level <= 2);
-  return headings.flatMap((heading, index) => {
-    if (heading.level !== 2) return [];
-    const end = headings[index + 1]?.line ?? lines.length;
+  return levelTwoSections(lines).flatMap((heading) => {
+    const end = heading.end;
     const stages = pitfallScope(heading.text);
     if (!stages) return [];
     const body = trimBlankLines(lines.slice(heading.line + 1, end).join("\n"));

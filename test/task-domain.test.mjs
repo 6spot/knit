@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { readMaterials } from "../dist/application/handoff.js";
 import { sha256Text } from "../dist/contracts/primitives.js";
 import { clarifyStateOf, draftReadinessOf, scenarioStateOf } from "../dist/domain/task-requirements.js";
-import { currentStatus, headingsOf, parseTaskDocument, parseTaskRecord, referencesOf, renderTaskDocument, renderTaskRecord, requirementDigest, sectionOf, taskDocumentMayHaveId, unparsedTaskId } from "../dist/domain/task.js";
+import { headingsOf } from "../dist/domain/markdown.js";
+import { currentStatus, parseTaskDocument, parseTaskRecord, referencesOf, renderTaskDocument, renderTaskRecord, requirementDigest, sectionOf, taskDocumentMayHaveId, unparsedTaskId } from "../dist/domain/task.js";
 import { project } from "./helpers/cli.mjs";
 
 const FRONTMATTER = `id: k-19c962be9fb8

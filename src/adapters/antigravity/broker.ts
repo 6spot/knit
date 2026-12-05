@@ -19,8 +19,6 @@ const NETWORK_TOOLS = new Set(["search_web", "read_url_content", "open_browser_u
 const EXTERNAL_TOOLS = new Set(["call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts"]);
 const LOCAL_TOOLS = new Set(["ask_question", "finish", "list_permissions", "update_steps", "wait", "wait_5_seconds"]);
 
-export { shellQuote };
-
 export class AgyBroker {
   private readonly hooksKey = randomUUID();
   private readonly pending = new Map<string, { command: string; cwd: string; expiry: NodeJS.Timeout }>();

@@ -49,10 +49,6 @@ function firstSessionLine(first: string): NativeSessionIdentity | null {
 }
 
 /** 只读检查：不打开可写会话、不触发原生追加。 */
-export async function checkNativeSessionFile(filePath: string, expectedNativeId: string): Promise<NativeFileCheck> {
-  return inspectNativeSessionFile(filePath, expectedNativeId);
-}
-
 export function inspectNativeSessionFile(
   filePath: string,
   expectedNativeId?: string,

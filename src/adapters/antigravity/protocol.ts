@@ -1,20 +1,21 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import type { AgentResult } from "../../contracts/agent.js";
+import { isRecord } from "../../contracts/primitives.js";
 
 export type AgyObject = Record<string, unknown>;
 export const SUBMIT = "KNIT_AGY_SUBMIT";
-export const WAITING = "KNIT_AGY_WAITING";
-export const BLOCKED = "KNIT_AGY_PERMISSION_BLOCKED";
+const WAITING = "KNIT_AGY_WAITING";
+const BLOCKED = "KNIT_AGY_PERMISSION_BLOCKED";
 export const TURN_INSTRUCTIONS = `完成任务时，回复第一行写 ${SUBMIT}，其余行是完整报告。需要用户输入才能继续时，第一行写 ${WAITING} 并说明需要什么。如果必要操作被拒绝，第一行写 ${BLOCKED} 并保留工具返回的原因。`;
 
 export function object(value: unknown): AgyObject | null {
   if (typeof value === "string") {
     try { return object(JSON.parse(value)); } catch { return null; }
   }
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as AgyObject : null;
+  return isRecord(value) ? value : null;
 }
 
-export function errorText(value: unknown): string {
+export function protocolErrorText(value: unknown): string {
   const message = object(value)?.message;
   if (typeof message === "string") return message;
   return typeof value === "string" ? value : "";
@@ -64,7 +65,7 @@ function parseTurn(text: string, cursor: number) {
   return {
     cursor,
     response: turn.findLast((row) => row.source === "MODEL" && row.type === "PLANNER_RESPONSE" && typeof row.content === "string")?.content,
-    errors: turn.filter((row) => row.status === "ERROR").map((row) => errorText(row.error) || errorText(row.content)).filter(Boolean),
+    errors: turn.filter((row) => row.status === "ERROR").map((row) => protocolErrorText(row.error) || protocolErrorText(row.content)).filter(Boolean),
     denied: turn.flatMap((row) => Array.isArray(row.denied_actions) ? row.denied_actions : []),
   };
 }

@@ -15,7 +15,7 @@ import type { reviewChanges } from "./review-changes.js";
 import { InfrastructureError } from "../infrastructure/fs.js";
 import { projectRelative, safeJoin } from "../infrastructure/paths.js";
 import { DEFAULT_HANDOFF_LIMITS, loadStandards, type HandoffLimits } from "./project-config.js";
-import { TASKS_DIR } from "./task-store.js";
+import { TASKS_DIR } from "../contracts/task.js";
 
 export interface HandoffInput {
   /** 主检出；任务、报告、角色文件和规范的来源。 */

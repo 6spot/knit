@@ -7,9 +7,10 @@ import type { DispatchCommands } from "../application/run-control.js";
 import { cancelRun, startRun, waitRun } from "../application/run-control.js";
 import { loadConfig } from "../application/project-config.js";
 import { executeRun, readResume } from "../application/run-execute.js";
+import { RUN_ID_PATTERN } from "../contracts/task.js";
 import { THINKING_LEVELS } from "../contracts/workflow.js";
 import { buildTaskStatus, cliDispatchMode, nextActions, piNoticeLines, roundLines, roundStages, statusLines } from "../application/session-context.js";
-import { fail, knitRoot, loadTask, loadWorkflow, taskLabel } from "./shared.js";
+import { isPositiveInteger, withDirOption, fail, knitRoot, loadTask, loadWorkflow, taskLabel } from "./shared.js";
 
 async function waitForRun(dir: string, id: string, timeout?: number, piNotice = false): Promise<string[] | null> {
   const root = knitRoot(dir);
@@ -42,7 +43,7 @@ async function dispatchCommands(root: string, id: string): Promise<DispatchComma
 export function registerRunCommands(program: Command): void {
   const run = program.command("run").description("派发环节的执行者");
 
-  run
+  withDirOption(run
     .command("start <id>")
     .description("连续推进任务工作流；首环节准备完成后返回")
     .option("--step", "仅执行下一个环节")
@@ -51,8 +52,7 @@ export function registerRunCommands(program: Command): void {
     .option("--fresh", "强制使用全新会话和完整交接")
     .option("--stage <环节>", "主会话裁决时指定派发环节")
     .option("--model <模型>", "这一次用的模型（Pi 用 provider/模型，agy 用模型 ID）")
-    .option("--thinking <等级>", `这一次用的思考等级：${THINKING_LEVELS.join("、")}`)
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--thinking <等级>", `这一次用的思考等级：${THINKING_LEVELS.join("、")}`))
     .action(async (id: string, options: { step?: boolean; model?: string; thinking?: string; instruction?: string; instructionFile?: string; fresh?: boolean; stage?: string; dir: string }) => {
       const root = knitRoot(options.dir);
       if (root === null) return;
@@ -83,11 +83,10 @@ export function registerRunCommands(program: Command): void {
       ));
     });
 
-  run
+  withDirOption(run
     .command("status <id>")
     .description("显示任务上一次或正在跑的执行，以及下一步")
-    .option("--json", "输出 JSON")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--json", "输出 JSON"))
     .action((id: string, options: { dir: string; json?: boolean }) => {
       const loaded = loadTask(options.dir, id);
       if (loaded === null) return;
@@ -106,25 +105,23 @@ export function registerRunCommands(program: Command): void {
       process.stdout.write(lines.map((line) => `${line}\n`).join(""));
     });
 
-  run
+  withDirOption(run
     .command("wait <id>")
-    .description("等待本轮连续推进停机或单步执行结束，然后显示结果与下一步")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .description("等待本轮连续推进停机或单步执行结束，然后显示结果与下一步"))
     .option("--timeout <秒>", "最多等待的秒数（正整数）")
     .addOption(new Option("--pi-notice", "输出 Pi 唤醒通知正文").hideHelp())
     .action(async (id: string, options: { dir: string; timeout?: string; piNotice?: boolean }) => {
-      if (options.timeout !== undefined && (!/^[1-9]\d*$/.test(options.timeout) || !Number.isSafeInteger(Number(options.timeout)))) {
+      if (options.timeout !== undefined && !isPositiveInteger(options.timeout)) {
         return fail(["--timeout 需要正整数秒数"]);
       }
       const lines = await waitForRun(options.dir, id, options.timeout === undefined ? undefined : Number(options.timeout), options.piNotice);
       if (lines !== null) process.stdout.write(lines.map((line) => `${line}\n`).join(""));
     });
 
-  run
+  withDirOption(run
     .command("cancel <id>")
     .description("停掉任务正在跑的执行，记为失败；后台进程已经不在的也用它记为失败")
-    .option("--run <run-id>", "只取消指定执行")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--run <run-id>", "只取消指定执行"))
     .action(async (id: string, options: { dir: string; run?: string }) => {
       const loaded = loadTask(options.dir, id);
       if (loaded === null) return;
@@ -148,16 +145,15 @@ export function registerRunCommands(program: Command): void {
   run.command("coordinate <firstId>", { hidden: true })
     .requiredOption("--task <id>", "任务").requiredOption("--dir <目录>", "项目目录")
     .action(async (firstId: string, options: { task: string; dir: string }) => {
-      if (!/^r-[a-f0-9]{12}$/.test(firstId)) return fail(["无效的执行 ID"]);
+      if (!RUN_ID_PATTERN.test(firstId)) return fail(["无效的执行 ID"]);
       await coordinate(options.dir, options.task, firstId, await dispatchCommands(options.dir, options.task));
     });
 
-  run
+  withDirOption(run
     .command("worker <runId>", { hidden: true })
     .requiredOption("--task <id>", "任务")
     .option("--model <模型>", "模型")
-    .option("--thinking <等级>", "思考等级")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--thinking <等级>", "思考等级"))
     .action(async (runId: string, options: { task: string; model?: string; thinking?: string; dir: string }) => {
       const root = knitRoot(options.dir);
       if (root === null) return;

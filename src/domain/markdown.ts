@@ -1,3 +1,4 @@
+import { errorText } from "../contracts/primitives.js";
 import { parseDocument } from "yaml";
 
 export function trimBlankLines(text: string): string {
@@ -20,7 +21,7 @@ export function readHeaderYaml(header: string, label: string): { value: unknown;
   try {
     return { value: yaml.toJS({ maxAliasCount: 100 }), problems: [] };
   } catch (error) {
-    return { value: null, problems: [`${label}不是合法的 YAML：${error instanceof Error ? error.message : String(error)}`] };
+    return { value: null, problems: [`${label}不是合法的 YAML：${errorText(error)}`] };
   }
 }
 
@@ -39,4 +40,26 @@ export function* linesOutsideFences(lines: readonly string[]) {
       if (closing?.[1]?.startsWith(opening[1]!) && /^[ \t]*$/.test(closing[2]!)) break;
     }
   }
+}
+
+interface Heading {
+  /** 所在的行，从 0 起。 */
+  readonly line: number;
+  /** `#` 的个数，1–6。 */
+  readonly level: number;
+  readonly text: string;
+}
+
+/** 文本里的标题；写在代码围栏里的不算。 */
+export function headingsOf(lines: readonly string[]): Heading[] {
+  return [...linesOutsideFences(lines)].flatMap(([line, text]) => {
+    const heading = /^(#{1,6})\s+(\S.*?)\s*$/.exec(text);
+    return heading ? [{ line, level: heading[1]!.length, text: heading[2]! }] : [];
+  });
+}
+
+export function levelTwoSections(lines: readonly string[]) {
+  const headings = headingsOf(lines).filter((heading) => heading.level <= 2);
+  return headings.flatMap((heading, index) => heading.level === 2
+    ? [{ ...heading, end: headings[index + 1]?.line ?? lines.length }] : []);
 }

@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arr, bool, int, nullable, obj, oneOf, opt, str, type Schema, type Static } from "@earendil-works/pi-schema";
-import { checkSchema, schemaProblems } from "../contracts/primitives.js";
+import { checkSchema, isRecord, parseJson, schemaProblems } from "../contracts/primitives.js";
+import { CONFIG_PATH, RUNTIME_DIR } from "../contracts/task.js";
 import { WORKFLOW_CONFIG_PATH } from "../contracts/workflow.js";
 import { PITFALLS_PATH, recordPitfall } from "../domain/pitfalls.js";
 import { builtinPath, parseStandard, STANDARDS_DIR, type Standard } from "../domain/standards.js";
@@ -11,7 +12,7 @@ import { atomicWrite, readWithVersion } from "../infrastructure/fs.js";
 import { safeJoin } from "../infrastructure/paths.js";
 import { withFileLock } from "../infrastructure/process.js";
 
-export const CONFIG_PATH = ".knit/config.json";
+export { parseJson } from "../contracts/primitives.js";
 export const DEFAULT_RUNTIME_RETAIN_DAYS = 14;
 
 const RunModeSchema = oneOf(["auto", "background"]);
@@ -72,23 +73,19 @@ export function loadConfig(root: string): ConfigLoadResult {
   };
 }
 
-export function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 /** 对象逐字段合并，数组和标量由 loadConfig 使用的同一份 schema 整体验证。 */
 export function mergeConfig(current: unknown, defaults: unknown) {
   const details: string[] = [];
   function merge(schema: Schema, value: unknown, fallback: unknown, path: string): unknown {
     if (value === undefined && fallback === undefined) return undefined;
-    if (schema.type === "object" && (isJsonObject(value) || (value === undefined && isJsonObject(fallback)))) {
+    if (schema.type === "object" && (isRecord(value) || (value === undefined && isRecord(fallback)))) {
       const fields = schema.properties as Record<string, Schema>;
-      const previous = isJsonObject(value) ? value : {};
+      const previous = isRecord(value) ? value : {};
       const prefix = path ? `${path}.` : "";
       Object.keys(previous).filter((key) => !Object.hasOwn(fields, key))
         .forEach((key) => details.push(`清理 ${prefix}${key}`));
       return Object.fromEntries(Object.entries(fields).flatMap(([key, field]) => {
-        const merged = merge(field, previous[key], isJsonObject(fallback) ? fallback[key] : undefined, `${prefix}${key}`);
+        const merged = merge(field, previous[key], isRecord(fallback) ? fallback[key] : undefined, `${prefix}${key}`);
         return merged === undefined ? [] : [[key, merged]];
       }));
     }
@@ -97,15 +94,6 @@ export function mergeConfig(current: unknown, defaults: unknown) {
     return fallback;
   }
   return { value: merge(ConfigFileSchema, current, defaults, ""), details };
-}
-
-export function parseJson(json: string): unknown {
-  try {
-    return JSON.parse(json);
-  } catch (error) {
-    if (error instanceof SyntaxError) return error;
-    throw error;
-  }
 }
 
 export function readWorkflow(root: string): {
@@ -117,8 +105,6 @@ export function readWorkflow(root: string): {
   const loaded = parseWorkflow(readFileSync(file, "utf8"));
   return { workflow: loaded.workflow, problems: loaded.validation.issues.map((issue) => issue.message) };
 }
-
-export { STANDARDS_DIR };
 
 const builtinDirectory = fileURLToPath(new URL("../../assets/standards", import.meta.url));
 
@@ -141,7 +127,7 @@ function readStandardsFrom(dir: string, formatPath: (relativePath: string) => st
 
 export function savePitfall(root: string, scope: string, title: string, detail: string): void {
   const path = safeJoin(root, PITFALLS_PATH);
-  withFileLock(join(root, ".knit/.runtime/locks/pitfalls.lock"), 5000, () => {
+  withFileLock(join(root, RUNTIME_DIR, "locks/pitfalls.lock"), 5000, () => {
     const current = readWithVersion(path);
     const original = current?.data.toString("utf8") ?? "";
     const standard = parseStandard(PITFALLS_PATH, original);

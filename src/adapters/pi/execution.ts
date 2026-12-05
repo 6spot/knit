@@ -21,6 +21,11 @@ export function piSessionDefaults() {
   };
 }
 
+export function splitPiModel(model: string) {
+  const separator = model.indexOf("/");
+  return { provider: model.slice(0, separator), modelId: model.slice(separator + 1) };
+}
+
 export class PiExecutionAdapter implements AgentAdapter {
   constructor(private readonly executablePath: string) {}
 
@@ -33,18 +38,12 @@ export class PiExecutionAdapter implements AgentAdapter {
   }
 
   createSession(input: AgentLaunch): AgentSession {
-    const systemFile = join(input.dir, "system.md");
-    return new PiExecutionSession(new PiAgentRuntime({
-      ...this.options(input),
-      appendSystemPrompt: input.resume ? piResumeSystemPrompt(input.resume.resumeId, systemFile) : systemFile,
-    }), input.resume?.resumeId);
+    return new PiExecutionSession(new PiAgentRuntime(this.options(input)), input.resume?.resumeId);
   }
 
   paneCommand(input: AgentLaunch): readonly string[] {
-    const systemFile = join(input.dir, "system.md");
     return interactivePiCommand({
       ...this.options(input),
-      appendSystemPrompt: input.resume ? piResumeSystemPrompt(input.resume.resumeId, systemFile) : systemFile,
       extensionPaths: [fileURLToPath(new URL("./pane-worker.js", import.meta.url))],
     }, {
       KNIT_PANE_DIR: input.dir,
@@ -55,11 +54,11 @@ export class PiExecutionAdapter implements AgentAdapter {
   }
 
   private options(input: AgentLaunch): PiRuntimeOptions {
-    const model = input.model!;
+    const systemFile = join(input.dir, "system.md");
     return {
       executablePath: this.executablePath,
-      provider: model.slice(0, model.indexOf("/")),
-      modelId: model.slice(model.indexOf("/") + 1),
+      ...splitPiModel(input.model!),
+      appendSystemPrompt: input.resume ? piResumeSystemPrompt(input.resume.resumeId, systemFile) : systemFile,
       thinkingLevel: input.thinking ?? undefined,
       cwd: input.cwd,
       sessionFile: input.resume?.resumeId,

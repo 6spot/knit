@@ -3,15 +3,18 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { Option, type Command } from "commander";
 import { hostProjectRoot } from "../application/project-root.js";
-import { CONFIG_PATH, loadConfig, loadStandards, readWorkflow, savePitfall } from "../application/project-config.js";
+import { errorText } from "../contracts/primitives.js";
+import { CONFIG_PATH } from "../contracts/task.js";
+import { MIN_AGY_VERSION_TEXT } from "../adapters/antigravity/isolation.js";
+import { loadConfig, loadStandards, readWorkflow, savePitfall } from "../application/project-config.js";
 import { taskCheckout } from "../application/worktree.js";
-import { HOST_SPECS, type HostOptions } from "../contracts/host.js";
+import { HOST_SPECS, MIN_NODE_MAJOR, type HostOptions } from "../contracts/host.js";
 import { AGENT_SPECS, DEFAULT_AGENT, TOOL_CAPABILITIES, WORKFLOW_ANCHORS, WORKFLOW_CONFIG_PATH, isReportEnum } from "../contracts/workflow.js";
 import { PITFALLS_PATH, pitfallScope, pitfallSections } from "../domain/pitfalls.js";
 import { standardsForStage, type Standard } from "../domain/standards.js";
 import { WORKFLOW_ANCHOR_NAMES, validateAgentTarget, workflowPrompts, type WorkflowDefinition, type WorkflowExecutor, type WorkflowStage } from "../domain/workflow.js";
 import { findExecutable, gitSync } from "../infrastructure/process.js";
-import { fail, knitRoot, loadWorkflow, projectRoot, taskLabel } from "./shared.js";
+import { withDirOption, fail, knitRoot, loadWorkflow, projectRoot, taskLabel } from "./shared.js";
 
 function withHostOptions(command: Command): Command {
   HOST_SPECS.toSorted((a, b) => a.optionOrder - b.optionOrder)
@@ -20,9 +23,8 @@ function withHostOptions(command: Command): Command {
 }
 
 export function registerInitCommand(program: Command): void {
-  withHostOptions(program.command("init").description("补齐项目流程、角色文件和配置，通用规范随安装包加载"))
-    .option("--force", "先备份，再将全部核心模板及已启用或指定的宿主模板恢复出厂（含配置和共享宿主设置）")
-    .option("--dir <目录>", "项目目录", process.cwd())
+  withDirOption(withHostOptions(program.command("init").description("补齐项目流程、角色文件和配置，通用规范随安装包加载"))
+    .option("--force", "先备份，再将全部核心模板及已启用或指定的宿主模板恢复出厂（含配置和共享宿主设置）"))
     .action(async (options: HostOptions & { dir: string; force?: boolean }) => {
       const { initGuidance, initProject } = await import("../application/init.js");
       const root = projectRoot(options.dir);
@@ -42,8 +44,7 @@ export function registerInitCommand(program: Command): void {
 }
 
 export function registerUpgradeCommand(program: Command): void {
-  withHostOptions(program.command("upgrade").description("升级已有项目的桥接与配置，保留定制流程和角色文件"))
-    .option("--dir <目录>", "项目目录", process.cwd())
+  withDirOption(withHostOptions(program.command("upgrade").description("升级已有项目的桥接与配置，保留定制流程和角色文件")))
     .action(async (options: HostOptions & { dir: string }) => {
       const { upgradeProject } = await import("../application/upgrade.js");
       try {
@@ -62,7 +63,7 @@ export function registerUpgradeCommand(program: Command): void {
         ]);
         process.stdout.write(`流程校验通过 ${WORKFLOW_CONFIG_PATH}\n`);
       } catch (error) {
-        fail([error instanceof Error ? error.message : String(error)]);
+        fail([errorText(error)]);
       }
     });
 }
@@ -73,13 +74,12 @@ function section(title: string, targets: readonly string[]): string[] {
 }
 
 export function registerContextCommand(program: Command): void {
-  program
+  withDirOption(program
     .command("context [id]")
     .description("主会话每轮收到的讨论规范；指定任务时追加状态、下一步和当前环节的补充规范")
     .addOption(new Option("--use <id>", "为当前宿主会话选中任务").conflicts("unuse"))
     .addOption(new Option("--json", "按讨论规范、任务状态、环节规范和避坑分区输出 JSON").conflicts(["use", "unuse"]))
-    .option("--unuse", "清除当前宿主会话的任务选择")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--unuse", "清除当前宿主会话的任务选择"))
     .action(async (id: string | undefined, options: { dir: string; use?: string; unuse?: boolean; json?: boolean }) => {
       if (options.use !== undefined || options.unuse) {
         if (id !== undefined) return fail(["选择任务时请使用 knit context --use <id> 或 knit context --unuse"]);
@@ -133,10 +133,9 @@ function knownStages(dir: string): string[] | null {
 
 export function registerStandardsCommands(program: Command): void {
   const standards = program.command("standards").description("查看内置规范和项目规范，维护项目避坑清单");
-  standards.command("list")
+  withDirOption(standards.command("list")
     .description("列出规范来源、适用环节和正文大小")
-    .option("--json", "输出 JSON")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--json", "输出 JSON"))
     .action((options: { dir: string; json?: boolean }) => {
       const root = projectRoot(options.dir);
       const known = knownStages(root);
@@ -151,9 +150,8 @@ export function registerStandardsCommands(program: Command): void {
       process.stdout.write(`${lines.join("\n")}\n`);
     });
 
-  standards.command("pitfalls <stage>")
-    .description("查看通用区和适用于指定环节的避坑条目")
-    .option("--dir <目录>", "项目目录", process.cwd())
+  withDirOption(standards.command("pitfalls <stage>")
+    .description("查看通用区和适用于指定环节的避坑条目"))
     .action((stage: string, options: { dir: string }) => {
       const root = projectRoot(options.dir);
       const known = knownStages(root);
@@ -165,12 +163,11 @@ export function registerStandardsCommands(program: Command): void {
       process.stdout.write(`${selected?.body ?? "没有适用的避坑条目"}\n`);
     });
 
-  standards.command("record")
+  withDirOption(standards.command("record")
     .description("在指定分区记录避坑条目，同名条目补充原文")
     .requiredOption("--section <分区>", "通用或逗号分隔的环节 id")
     .requiredOption("--title <标题>", "条目的三级标题")
-    .requiredOption("--body <正文>", "经验或要补充的内容")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .requiredOption("--body <正文>", "经验或要补充的内容"))
     .action((options: { dir: string; section: string; title: string; body: string }) => {
       const root = projectRoot(options.dir);
       const known = knownStages(root);
@@ -183,7 +180,7 @@ export function registerStandardsCommands(program: Command): void {
         savePitfall(root, options.section, options.title, options.body);
         process.stdout.write(`${PITFALLS_PATH}（${options.section}）\n`);
       } catch (error) {
-        fail([error instanceof Error ? error.message : String(error)]);
+        fail([errorText(error)]);
       }
     });
 }
@@ -235,10 +232,10 @@ async function reportEnvironment(root: string, workflow: WorkflowDefinition): Pr
       const problem = inspect();
       checks.push({ label, problem: problem === null ? null : `${problem}。${remedy}` });
     } catch (error) {
-      checks.push({ label, problem: `${error instanceof Error ? error.message : String(error)}。${remedy}` });
+      checks.push({ label, problem: `${errorText(error)}。${remedy}` });
     }
   };
-  check(`Node ${process.version}`, () => Number.parseInt(process.versions.node, 10) >= 24 ? null : "需要 Node ≥ 24", "请升级 Node 后重试");
+  check(`Node ${process.version}`, () => Number.parseInt(process.versions.node, 10) >= MIN_NODE_MAJOR ? null : `需要 Node ≥ ${MIN_NODE_MAJOR}`, "请升级 Node 后重试");
   const config = loadConfig(root);
   check(CONFIG_PATH, () => config.problems.join("\n") || null, `请修正 ${CONFIG_PATH} 后重试`);
   const routes = Object.values(workflow.workflows);
@@ -282,7 +279,7 @@ async function reportEnvironment(root: string, workflow: WorkflowDefinition): Pr
         const tree = taskCheckout(root, `env-${randomUUID()}`, enabled);
         check(modes.size === 1 ? label : `${label} worktree=${enabled}`,
           () => builtinAgents.antigravity.checkDispatch!(root, tree.path, tree.branch, target.tools),
-          "请在 macOS 配置 agy ≥ 1.5.13 并修正所列隔离条件，或在流程中改用 Pi");
+          `请在 macOS 配置 agy ≥ ${MIN_AGY_VERSION_TEXT} 并修正所列隔离条件，或在流程中改用 Pi`);
       }
       continue;
     }
@@ -302,10 +299,9 @@ async function reportEnvironment(root: string, workflow: WorkflowDefinition): Pr
 export function registerWorkflowCommands(program: Command): void {
   const workflow = program.command("workflow").description(`查看和校验 ${WORKFLOW_CONFIG_PATH}`);
 
-  workflow
+  withDirOption(workflow
     .command("show")
-    .description("显示流程和每个环节的配置")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .description("显示流程和每个环节的配置"))
     .action((options: { dir: string }) => {
       const loaded = loadWorkflow(projectRoot(options.dir));
       if (loaded === null) return;
@@ -314,11 +310,10 @@ export function registerWorkflowCommands(program: Command): void {
       process.stdout.write(`${lines.join("\n")}\n`);
     });
 
-  workflow
+  withDirOption(workflow
     .command("validate")
     .description("校验流程文件，有问题时逐条给出行号")
-    .option("--env", "配置有效后，只读检查本机派发环境")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--env", "配置有效后，只读检查本机派发环境"))
     .action((options: { dir: string; env?: boolean }) => {
       const root = projectRoot(options.dir);
       const loaded = readWorkflow(root);

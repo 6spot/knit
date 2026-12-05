@@ -3,7 +3,7 @@
  * 需求部分是开头字段之后、`## 结果` 之前的全部内容，交给执行者的和算摘要的都是这一段。
  */
 import { stringify } from "yaml";
-import { checkSchema, schemaProblems, sha256Text } from "../contracts/primitives.js";
+import { checkSchema, parseJson, schemaProblems, sha256Text } from "../contracts/primitives.js";
 import {
   TaskFrontmatterSchema,
   TaskRecordSchema,
@@ -12,7 +12,7 @@ import {
   type TaskStatus,
 } from "../contracts/task.js";
 
-import { linesOutsideFences, readHeaderYaml, splitFrontmatter, trimBlankLines } from "./markdown.js";
+import { headingsOf, levelTwoSections, linesOutsideFences, readHeaderYaml, splitFrontmatter, trimBlankLines } from "./markdown.js";
 
 export const RESULT_HEADING = "## 结果";
 
@@ -170,15 +170,6 @@ export function renderTaskRecord(record: TaskRecord): string {
   return `${JSON.stringify(ordered, null, 2)}\n`;
 }
 
-function parseJson(json: string): unknown {
-  try {
-    return JSON.parse(json);
-  } catch (error) {
-    if (error instanceof SyntaxError) return error;
-    throw error;
-  }
-}
-
 export const REFERENCES_HEADING = "## 相关资料";
 
 export interface TaskReference {
@@ -194,11 +185,9 @@ export interface TaskReference {
  */
 export function referencesOf(requirement: string): TaskReference[] {
   const lines = requirement.split(/\r?\n/);
-  const headings = headingsOf(lines).filter((heading) => heading.level <= 2);
-  const start = headings.findIndex((heading) => lines[heading.line]?.trimEnd() === REFERENCES_HEADING);
-  const heading = headings[start];
-  if (heading === undefined) return [];
-  return [...linesOutsideFences(lines.slice(heading.line + 1, headings[start + 1]?.line))]
+  const section = levelTwoSections(lines).find((heading) => lines[heading.line]?.trimEnd() === REFERENCES_HEADING);
+  if (!section) return [];
+  return [...linesOutsideFences(lines.slice(section.line + 1, section.end))]
     .flatMap(([, line]) => /^- (?:(?! — | - |：|`).)*`([^`]+)`/.exec(line)?.[1] ?? [])
     .map((named) => {
       const hash = named.indexOf("#");
@@ -211,22 +200,6 @@ export function referencesOf(requirement: string): TaskReference[] {
         reference.path !== "" &&
         all.findIndex((other) => other.path === reference.path && other.anchor === reference.anchor) === index,
     );
-}
-
-export interface Heading {
-  /** 所在的行，从 0 起。 */
-  readonly line: number;
-  /** `#` 的个数，1–6。 */
-  readonly level: number;
-  readonly text: string;
-}
-
-/** 文本里的标题；写在代码围栏里的不算。 */
-export function headingsOf(lines: readonly string[]): Heading[] {
-  return [...linesOutsideFences(lines)].flatMap(([line, text]) => {
-    const heading = /^(#{1,6})\s+(\S.*?)\s*$/.exec(text);
-    return heading ? [{ line, level: heading[1]!.length, text: heading[2]! }] : [];
-  });
 }
 
 /**

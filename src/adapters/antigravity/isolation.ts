@@ -4,6 +4,7 @@ import { existsSync, lstatSync, readFileSync, readlinkSync, readdirSync, realpat
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { RUNS_DIR, TASKS_DIR } from "../../contracts/task.js";
 import { HOST_SPECS } from "../../contracts/host.js";
 import type { ToolCapability } from "../../contracts/workflow.js";
 import { resolveWithMissingTail } from "../../infrastructure/paths.js";
@@ -27,9 +28,12 @@ const WORKSPACE_EXTERNAL = [
   ...CUSTOMIZATION_DIRS.flatMap((dir) => SOURCE_NAMES.map((name) => join(dir, name))).filter((path) => path !== HOOKS),
   ".gemini/config.json", ".mcp.json",
 ];
+export const MIN_AGY_VERSION = [1, 5, 13] as const;
+export const MIN_AGY_VERSION_TEXT = MIN_AGY_VERSION.join(".");
+export const AGY_HOME_DIR = ".gemini/antigravity-cli";
 const HOME_EXTERNAL = [
   ...SOURCE_NAMES.map((name) => join(".gemini/config", name)),
-  ".agents/skills", ".gemini/antigravity-cli/skills", ".gemini/skills",
+  ".agents/skills", join(AGY_HOME_DIR, "skills"), ".gemini/skills",
 ];
 const startupSource = (path: string) => !TEXT_SOURCES.has(basename(path));
 const WORKSPACE_STARTUP = WORKSPACE_EXTERNAL.filter(startupSource);
@@ -108,9 +112,8 @@ function checkAgyVersion(executable: string): string | null {
   }
   const match = version.stdout.match(/(?<![\w.+-])v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?![\w.+-])/);
   if (!match || match[4]?.split(".").some((part) => /^0\d+$/.test(part))) return `无法识别 agy --version 输出：“${version.stdout}”`;
-  const minimum = [1, 5, 13];
-  const difference = minimum.map((part, index) => Number(match[index + 1]) - part).find((delta) => delta !== 0);
-  if (difference !== undefined && difference < 0) return `Antigravity 需要 agy ≥ ${minimum.join(".")}，当前版本为 ${match[0]}`;
+  const difference = MIN_AGY_VERSION.map((part, index) => Number(match[index + 1]) - part).find((delta) => delta !== 0);
+  if (difference !== undefined && difference < 0) return `Antigravity 需要 agy ≥ ${MIN_AGY_VERSION_TEXT}，当前版本为 ${match[0]}`;
   return null;
 }
 
@@ -287,7 +290,7 @@ export function stopCommandProcessesAsync(scope: string): Promise<string | null>
 }
 
 export function handoffReadPaths(root: string): string[] {
-  return [join(root, ".knit/tasks"), join(root, ".knit/.runtime/runs")];
+  return [join(root, TASKS_DIR), join(root, RUNS_DIR)];
 }
 
 export function inside(root: string, path: string): boolean {
@@ -329,8 +332,8 @@ export function commandSandboxProfile(input: SandboxInput & { cli?: never; comma
 export function sandboxProfile(input: SandboxInput, pathRules = protectedPath): string {
   const literal = (path: string) => `(literal ${JSON.stringify(path)})`;
   const state = input.cli === undefined ? [] : [
-    ...["annotations", "bin", "brain", "builtin", "cache", "conversations", "crashes", "implicit", "log", "mcp", "persistent_terminals", "presence"].map((path) => subpath(join(input.cli!.home, ".gemini/antigravity-cli", path))),
-    ...["cli.log", "conversation_summaries.db", "conversation_summaries.db-shm", "conversation_summaries.db-wal", "history.jsonl", "installation_id", "jetbox_summaries_proto.pb", "jetski_state.pbtxt"].map((path) => literal(join(input.cli!.home, ".gemini/antigravity-cli", path))),
+    ...["annotations", "bin", "brain", "builtin", "cache", "conversations", "crashes", "implicit", "log", "mcp", "persistent_terminals", "presence"].map((path) => subpath(join(input.cli!.home, AGY_HOME_DIR, path))),
+    ...["cli.log", "conversation_summaries.db", "conversation_summaries.db-shm", "conversation_summaries.db-wal", "history.jsonl", "installation_id", "jetbox_summaries_proto.pb", "jetski_state.pbtxt"].map((path) => literal(join(input.cli!.home, AGY_HOME_DIR, path))),
     subpath(input.cli.temporary), '(literal "/dev/ptmx")', '(regex #"^/dev/ttys[0-9]+$")',
   ];
   const knitPlugin = pathRules(join(input.cwd, KNIT_PLUGIN)).join(" ");

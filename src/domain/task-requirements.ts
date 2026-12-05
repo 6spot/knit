@@ -3,8 +3,7 @@
  */
 
 import type { TaskFrontmatter } from "../contracts/task.js";
-import { linesOutsideFences } from "./markdown.js";
-import { headingsOf } from "./task.js";
+import { levelTwoSections, linesOutsideFences } from "./markdown.js";
 
 /** task.md「待澄清」区段：固定二级标题，位置在完成条件之后、相关资料之前。 */
 export const CLARIFY_HEADING = "## 待澄清";
@@ -171,48 +170,29 @@ function parseScenarios(taskMarkdown: string) {
       const spaced = (heading[2] ?? "") !== "";
       const text = (heading[3] ?? "").trim();
       const shown = line.trim();
-      const looksRequirement = /^requirement\b/i.test(text);
-      const looksScenario = /^scenario\b/i.test(text);
-      // 「###Requirement: x」不是 Markdown 标题，但明显是写错的场景标题，同样报错而不是静默忽略。
-      if (!spaced && !looksRequirement && !looksScenario) continue;
-      if (looksRequirement) {
-        const expected = `### ${REQUIREMENT_PREFIX}名称`;
-        if (level !== 3 || !spaced) {
-          malformed(index, shown, expected);
-          openRequirement(index, text, false);
-        } else if (text === REQUIREMENT_PREFIX.trimEnd()) {
-          found.push({ line: index, kind: "name_empty", message: `Requirement 名称为空：「${shown}」` });
-          openRequirement(index, "", false);
-        } else if (text.startsWith(REQUIREMENT_PREFIX)) {
-          openRequirement(index, text.slice(REQUIREMENT_PREFIX.length).trim(), true);
-        } else {
-          malformed(index, shown, expected);
-          openRequirement(index, text, false);
-        }
-        continue;
-      }
-      if (looksScenario) {
-        const expected = `#### ${SCENARIO_PREFIX}名称`;
+      const keyword = /^(requirement|scenario)\b/i.exec(text)?.[1]?.toLowerCase();
+      if (!spaced && !keyword) continue;
+      if (keyword) {
+        const requirement = keyword === "requirement";
+        const prefix = requirement ? REQUIREMENT_PREFIX : SCENARIO_PREFIX;
+        const open = requirement ? openRequirement : openScenario;
         const owner = cursor.requirement;
-        if (level !== 4 || !spaced) {
-          malformed(index, shown, expected);
-          openScenario(index, text, false);
-        } else if (text === SCENARIO_PREFIX.trimEnd()) {
-          const where = owner === null ? "" : `（Requirement「${owner.name}」）`;
-          found.push({ line: index, kind: "name_empty", message: `Scenario 名称为空：「${shown}」${where}` });
-          openScenario(index, "", false);
-        } else if (text.startsWith(SCENARIO_PREFIX)) {
-          const name = text.slice(SCENARIO_PREFIX.length).trim();
-          if (owner === null) {
-            found.push({ line: index, kind: "scenario_orphan", message: `Scenario「${name}」不在任何 Requirement 之下；先写「### ${REQUIREMENT_PREFIX}名称」` });
-            openScenario(index, name, false);
-          } else {
-            openScenario(index, name, true);
-          }
-        } else {
-          malformed(index, shown, expected);
-          openScenario(index, text, false);
+        const empty = text === prefix.trimEnd();
+        if (level !== (requirement ? 3 : 4) || !spaced || (!empty && !text.startsWith(prefix))) {
+          malformed(index, shown, `${requirement ? "###" : "####"} ${prefix}名称`);
+          open(index, text, false);
+          continue;
         }
+        if (empty) {
+          const where = !requirement && owner ? `（Requirement「${owner.name}」）` : "";
+          found.push({ line: index, kind: "name_empty", message: `${requirement ? "Requirement" : "Scenario"} 名称为空：「${shown}」${where}` });
+          open(index, "", false);
+          continue;
+        }
+        const name = text.slice(prefix.length).trim();
+        const orphan = !requirement && owner === null;
+        if (orphan) found.push({ line: index, kind: "scenario_orphan", message: `Scenario「${name}」不在任何 Requirement 之下；先写「### ${REQUIREMENT_PREFIX}名称」` });
+        open(index, name, !orphan);
         continue;
       }
       // 其他三级标题结束当前 Requirement；其他四级标题只结束当前 Scenario。
@@ -230,7 +210,7 @@ function parseScenarios(taskMarkdown: string) {
   }
 
   const scenarios: AcceptanceScenario[] = [];
-  const validScenarios: AcceptanceScenario[] = [];
+  let validScenarioCount = 0;
   const requirementNames = new Set<string>();
   let requirementNo = 0;
   for (const node of requirements) {
@@ -264,25 +244,23 @@ function parseScenarios(taskMarkdown: string) {
       }
       const scenario = { id: `R${requirementNo}.S${scenarioNo}`, requirement: node.name, name: child.name, steps: child.steps };
       scenarios.push(scenario);
-      if (!duplicateRequirement && !duplicateScenario && missing.length === 0) validScenarios.push(scenario);
+      if (!duplicateRequirement && !duplicateScenario && missing.length === 0) validScenarioCount++;
     }
   }
   // 结构错误按文档顺序给出；同一行的多条保持发现顺序。
   const issues = found
-    .map((issue, order) => ({ issue, order }))
-    .sort((a, b) => a.issue.line - b.issue.line || a.order - b.order)
-    .map(({ issue }) => ({ kind: issue.kind, message: issue.message }));
-  return { scenarios, issues, validScenarioCount: validScenarios.length };
+    .sort((a, b) => a.line - b.line)
+    .map(({ kind, message }) => ({ kind, message }));
+  return { scenarios, issues, validScenarioCount };
 }
 
 /** 只读提示。空区段也需要继续讨论，但不参与 task ready 的校验。 */
 export function draftReadinessOf(requirement: string, verification: TaskFrontmatter["verification"]) {
   const lines = requirement.split(/\r?\n/);
-  const headings = headingsOf(lines).filter((heading) => heading.level <= 2);
+  const sections = levelTwoSections(lines);
   const hasBody = (title: string) => {
-    const index = headings.findIndex((heading) => lines[heading.line]?.trimEnd() === title);
-    const heading = headings[index];
-    return heading !== undefined && lines.slice(heading.line + 1, headings[index + 1]?.line).some((line) => line.trim() !== "");
+    const section = sections.find((heading) => lines[heading.line]?.trimEnd() === title);
+    return section !== undefined && lines.slice(section.line + 1, section.end).some((line) => line.trim() !== "");
   };
   const clarify = clarifyStateOf(requirement);
   const scenarios = parseScenarios(requirement);

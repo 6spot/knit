@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { execFile, execFileSync } from "node:child_process";
 import { sha256Text } from "../dist/contracts/primitives.js";
 import { atomicWrite, digestOf, fileFacts, listFiles, removeCopy } from "../dist/infrastructure/fs.js";
-import { normalizeRoot, hashKey, projectRelative, resolveWithMissingTail, safeJoin, canonicalPath, samePath } from "../dist/infrastructure/paths.js";
+import { projectRelative, resolveWithMissingTail, safeJoin } from "../dist/infrastructure/paths.js";
 
 function freshDir(prefix) {
   return mkdtempSync(join(tmpdir(), `knit-infra-${prefix}-`));
@@ -28,6 +28,8 @@ test("特殊文件、流式哈希、链接清理和并发建目录", async (t) =
   symlinkSync(large, join(dir, "link"));
   removeCopy(join(dir, "link"));
   assert.equal(statSync(large).mode & 0o777, 0o400);
+  removeCopy(large);
+  assert.equal(fileFacts(large).kind, "absent");
   const module = new URL("../dist/infrastructure/fs.js", import.meta.url).href;
   await Promise.all(Array.from({ length: 4 }, (_, i) => promisify(execFile)(process.execPath, ["--input-type=module", "-e",
     `import { atomicWrite } from ${JSON.stringify(module)}; atomicWrite({ path: process.argv[1], data: Buffer.from('ok') });`, join(dir, "new/nested", String(i))])));
@@ -128,16 +130,13 @@ test("原子写失败路径：临时文件清理后原文件保留", () => {
   }
 });
 
-test("指纹与路径：稳定键、safeJoin 拒绝越界与符号链接逃逸", () => {
-  assert.equal(hashKey("a"), hashKey("a"));
-  assert.notEqual(hashKey("a"), hashKey("b"));
+test("指纹与路径：safeJoin 拒绝越界与符号链接逃逸", () => {
   assert.equal(digestOf({ x: 1, y: "2" }), digestOf({ y: "2", x: 1 }));
   assert.notEqual(digestOf({ x: 1 }), digestOf({ x: 2 }));
 
   const dir = freshDir("paths");
   try {
-    const root = normalizeRoot(dir);
-    assert.equal(normalizeRoot(join(dir, "sub", "..")), root);
+    const root = realpathSync(dir);
     // 常规相对路径
     assert.equal(safeJoin(root, "tasks/a.md"), join(root, "tasks", "a.md"));
     // 绝对路径拒绝
@@ -217,27 +216,5 @@ test("文件事实：absent 如实记录，不抛错；链接按目标、文件�
     assert.equal(listed["link.txt"].mode, "real.txt");
   } finally {
     rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-
-/** 模拟 macOS 临时目录：<base>/var 是指向 <base>/private/var 的符号链接，返回别名路径。 */
-function aliasedTmp(prefix) {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), `knit-mac-${prefix}-`)));
-  mkdirSync(join(base, "private", "var", "folders", "T"), { recursive: true });
-  symlinkSync(join("private", "var"), join(base, "var"));
-  return { base, alias: join(base, "var", "folders", "T"), real: join(base, "private", "var", "folders", "T") };
-}
-
-test("路径规范化：/var → /private/var 别名视为同一位置；不存在的尾段原样拼回", () => {
-  const { base, alias, real } = aliasedTmp("canon");
-  try {
-    assert.equal(canonicalPath(alias), real);
-    assert.equal(canonicalPath(join(alias, "not", "yet")), join(real, "not", "yet"));
-    assert.equal(samePath(alias, real), true);
-    assert.equal(samePath(join(alias, "a"), join(real, "a")), true);
-    assert.equal(samePath(join(alias, "a"), join(real, "b")), false);
-  } finally {
-    rmSync(base, { recursive: true, force: true });
   }
 });

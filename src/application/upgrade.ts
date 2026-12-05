@@ -1,39 +1,18 @@
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { HostOptions, SharedSettings } from "../contracts/host.js";
-import { readWithVersion } from "../infrastructure/fs.js";
-import { isLauncherHook, projectTemplates, readTemplate, writeTemplates, type ProjectTemplate, type TemplateWrite } from "./init.js";
-import { CONFIG_PATH, isJsonObject, mergeConfig, parseJson, readWorkflow } from "./project-config.js";
+import { isRecord, parseJson } from "../contracts/primitives.js";
+import { CONFIG_PATH } from "../contracts/task.js";
+import { applyTemplates, hasLauncherHook, isLauncherHook, type ProjectTemplate } from "./init.js";
+import { mergeConfig, readWorkflow } from "./project-config.js";
 
 export function upgradeProject(root: string, hosts: HostOptions = {}) {
   if (!statSync(join(root, ".knit"), { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error("这个项目里没有 .knit/ 目录，请先运行 knit init");
   }
-  const kept: string[] = [];
-  const writes = projectTemplates(root, hosts, true).flatMap<TemplateWrite & { details: string[] }>((item) => {
-    const path = join(root, item.target);
-    if (item.keepOnUpgrade && existsSync(path)) {
-      kept.push(item.target);
-      return [];
-    }
-    const current = item.keepOnUpgrade ? null : readWithVersion(path);
-    const template = readTemplate(item.template);
-    if (current === null) return [{ target: item.target, current, data: template, details: [] }];
-    const { data, details } = upgradeTemplate(item, current.data, template);
-    if (data.equals(current.data)) {
-      kept.push(item.target);
-      return [];
-    }
-    return [{ target: item.target, current, data, details }];
-  });
-  const backupDir = writeTemplates(root, writes);
-  return {
-    created: writes.filter((item) => !item.current).map((item) => item.target),
-    updated: writes.filter((item) => item.current && !item.details.length).map((item) => item.target),
-    merged: writes.filter((item) => item.details.length).map(({ target, details }) => ({ target, details })),
-    kept, backupDir, workflowProblems: readWorkflow(root).problems,
-  };
+  const plan = applyTemplates(root, hosts, true, (item) => item.keepOnUpgrade === true, upgradeTemplate);
+  return { ...plan, workflowProblems: readWorkflow(root).problems };
 }
 
 function upgradeTemplate(item: ProjectTemplate, current: Buffer, template: Buffer) {
@@ -61,9 +40,9 @@ interface TemplateHookGroup {
 }
 
 function mergeSettings(current: unknown, defaults: Record<string, [TemplateHookGroup]>, shared: SharedSettings) {
-  if (!isJsonObject(current)) throw new Error(`${shared.target} 必须是 JSON 对象，请手工修复后再升级。`);
+  if (!isRecord(current)) throw new Error(`${shared.target} 必须是 JSON 对象，请手工修复后再升级。`);
   const hooks = current.hooks === undefined ? {} : current.hooks;
-  if (!isJsonObject(hooks)) throw new Error(`${shared.target} 的 hooks 必须是对象，请手工修复后再升级。`);
+  if (!isRecord(hooks)) throw new Error(`${shared.target} 的 hooks 必须是对象，请手工修复后再升级。`);
   const updated = { ...hooks };
   const details: string[] = [];
   shared.events.forEach((event) => {
@@ -79,10 +58,10 @@ function mergeSettings(current: unknown, defaults: Record<string, [TemplateHookG
 
 function mergeHookGroups(groups: unknown[], template: TemplateHookGroup, shared: SharedSettings) {
   const owned = (hook: unknown) => isLauncherHook(hook, shared);
-  const first = groups.find((group) => isJsonObject(group) && Array.isArray(group.hooks) && group.hooks.some(owned));
+  const first = groups.find((group) => hasLauncherHook(group, shared));
   if (first === undefined) return { groups: [...groups, template], action: "新增" };
   const updated = groups.flatMap((group): unknown[] => {
-    if (!isJsonObject(group) || !Array.isArray(group.hooks)) return [group];
+    if (!isRecord(group) || !Array.isArray(group.hooks)) return [group];
     const index = group.hooks.findIndex(owned);
     if (index < 0) return [group];
     if (group === first && group.matcher === template.matcher) {

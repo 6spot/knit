@@ -5,8 +5,9 @@ import fs, { mkdtempSync, mkdirSync, rmSync, writeFileSync, chmodSync } from "no
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { PiConnectionClosedError, PiRpcConnection, signalProcessGroup } from "../dist/adapters/pi/connection.js";
-import { checkNativeSessionFile, inspectNativeSessionFile, piResumeSystemPrompt, verifiedPiResumeId } from "../dist/adapters/pi/native-file.js";
+import { PiConnectionClosedError, PiRpcConnection } from "../dist/adapters/pi/connection.js";
+import { signalProcessGroup } from "../dist/infrastructure/process.js";
+import { inspectNativeSessionFile, piResumeSystemPrompt, verifiedPiResumeId } from "../dist/adapters/pi/native-file.js";
 import { PiAgentRuntime, buildPiArgs, interactivePiCommand, isolatedEnv } from "../dist/adapters/pi/runtime.js";
 
 const PI = process.env.PI_EXECUTABLE ?? "pi";
@@ -28,11 +29,11 @@ function makeWorkspace(t, name) {
 
 const HAS_PI = piAvailable();
 
-test("checkNativeSessionFile 识别合法文件与损坏文件", async (t) => {
+test("inspectNativeSessionFile 识别合法文件与损坏文件", async (t) => {
   const { root } = makeWorkspace(t, "check");
   const good = path.join(root, "good.jsonl");
   writeFileSync(good, '{"type":"session","version":3,"id":"sid-9","cwd":"/tmp/x"}\n{"type":"model_change","id":"m1"}\n');
-  const goodCheck = await checkNativeSessionFile(good, "sid-9");
+  const goodCheck = inspectNativeSessionFile(good, "sid-9");
   assert.equal(goodCheck.exists, true);
   assert.equal(goodCheck.problem, null);
   assert.equal(goodCheck.identity.cwd, "/tmp/x");
@@ -40,12 +41,12 @@ test("checkNativeSessionFile 识别合法文件与损坏文件", async (t) => {
 
   const bad = path.join(root, "bad.jsonl");
   writeFileSync(bad, "not json at all\n");
-  const badCheck = await checkNativeSessionFile(bad, "sid-9");
+  const badCheck = inspectNativeSessionFile(bad, "sid-9");
   assert.equal(badCheck.problem, "no_session_header");
 
   const empty = path.join(root, "empty.jsonl");
   writeFileSync(empty, "");
-  assert.equal((await checkNativeSessionFile(empty, "sid-9")).problem, "empty");
+  assert.equal((inspectNativeSessionFile(empty, "sid-9")).problem, "empty");
 });
 
 test("Pi 恢复入口共用一次原生文件读取，等长改写立即使检查失效", async (t) => {
@@ -70,7 +71,7 @@ test("Pi 恢复入口共用一次原生文件读取，等长改写立即使检�
   assert.equal(wrong.problem, "id_mismatch");
   assert.equal(wrong.entryCount, 0);
   wrong.identity.id = "changed-by-caller";
-  const valid = await checkNativeSessionFile(file, "sid-1");
+  const valid = inspectNativeSessionFile(file, "sid-1");
   assert.equal(valid.hasConversation, true);
   assert.equal(valid.entryCount, rows.length);
   valid.systemPrompt = "changed-by-caller";

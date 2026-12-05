@@ -5,8 +5,14 @@
 import { arr, bool, int, nullable, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { AgentNameSchema, WORKFLOW_STAGE_ID_PATTERN } from "./workflow.js";
 
-export const RUNS_DIR = ".knit/.runtime/runs";
-export const TASK_ID_PATTERN = "^k-[0-9a-f]{12}$";
+export const CONFIG_PATH = ".knit/config.json";
+export const RUNTIME_DIR = ".knit/.runtime";
+export const RUNS_DIR = `${RUNTIME_DIR}/runs`;
+export const TASKS_DIR = ".knit/tasks";
+export const TASK_ID_REGEX = /^k-[0-9a-f]{12}$/;
+export const TASK_ID_PATTERN = TASK_ID_REGEX.source;
+export const RUN_ID_PATTERN = /^r-[0-9a-f]{12}$/;
+export const KNIT_TASK_TRAILER = "Knit-Task";
 
 export const TASK_STATUSES = ["draft", "ready", "active", "done", "delivered", "cancelled"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];

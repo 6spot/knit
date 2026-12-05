@@ -1,5 +1,8 @@
 /** 从环节声明生成报告规则，并核对报告结尾 json 代码块里的字段。 */
-import { isReportEnum, type ReportFieldType } from "../contracts/workflow.js";
+import { isRecord, isNonEmptyStringList, parseJson } from "../contracts/primitives.js";
+import { CONFIG_PATH } from "../contracts/task.js";
+import { STANDARDS_DIR } from "./standards.js";
+import { WORKFLOW_CONFIG_PATH, isReportEnum, type ReportFieldType } from "../contracts/workflow.js";
 import { linesOutsideFences } from "./markdown.js";
 import { workflowPrompts, type WorkflowRoute, type WorkflowStage } from "./workflow.js";
 
@@ -64,9 +67,9 @@ const SCALAR_WORDING = {
 export function stageRules(workflow: WorkflowRoute, stage: WorkflowStage, worktreeEnabled = true): string {
   // 和结束一次执行时核对的受保护文件是同一批。
   const guarded = [
-    ".knit/standards/ 下的文件",
-    ".knit/workflow.yaml",
-    ".knit/config.json",
+    `${STANDARDS_DIR}/ 下的文件`,
+    WORKFLOW_CONFIG_PATH,
+    CONFIG_PATH,
     ...workflowPrompts(workflow),
   ];
   const fields = Object.entries(stage.report);
@@ -172,24 +175,15 @@ function lastFenceContent(text: string, requireEnd = false): string | null {
 }
 
 function jsonObject(text: string): Record<string, unknown> | null {
-  try {
-    const value: unknown = JSON.parse(text);
-    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-  } catch (error) {
-    if (error instanceof SyntaxError) return null;
-    throw error;
-  }
-}
-
-function pathList(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === "string" && item !== "");
+  const value = parseJson(text);
+  return !(value instanceof SyntaxError) && isRecord(value) ? value : null;
 }
 
 /** 共享检出以本轮报告末尾的具体文件清单认领改动。 */
 export function reportedPaths(text: string): readonly string[] {
   const block = lastFenceContent(text, true);
   const paths = block === null ? undefined : jsonObject(block)?.changedPaths;
-  return pathList(paths) ? paths : [];
+  return isNonEmptyStringList(paths) ? paths : [];
 }
 
 function fieldProblem(name: string, type: ReportFieldType, fields: Record<string, unknown>): string | null {
@@ -201,6 +195,6 @@ function fieldProblem(name: string, type: ReportFieldType, fields: Record<string
   }
   if (type === "string") return typeof value === "string" ? null : `报告的字段 ${name} 应当是字符串`;
   if (type === "string[]") return strings ? null : `报告的字段 ${name} 应当是字符串数组`;
-  if (type === "paths") return pathList(value) ? null : `报告的字段 ${name} 应当是路径数组`;
+  if (type === "paths") return isNonEmptyStringList(value) ? null : `报告的字段 ${name} 应当是路径数组`;
   return typeof value === "boolean" ? null : `报告的字段 ${name} 应当是 true 或 false`;
 }

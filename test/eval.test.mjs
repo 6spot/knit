@@ -5,12 +5,20 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { summarize } from "../scripts/eval/report.mjs";
 import feature from "../scripts/eval/fixtures/feature/case.mjs";
 import { checkWorkspace, runExperiment } from "../scripts/eval/run.mjs";
 
 const cli = fileURLToPath(new URL("../scripts/eval/run.mjs", import.meta.url));
 const assets = fileURLToPath(new URL("../assets/standards/", import.meta.url));
 const options = { selectedArms: ["full", "without-engineering", "minimal"], tasks: ["bugfix", "refactor", "feature"], replicates: 1, minGain: 5 };
+
+test("两组样本数不同时按各自通过率计算百分点增益", () => {
+  const full = { arm: "full", passed: true, probes: [], added: 0, deleted: 0 };
+  const reduced = { ...full, arm: "minimal" };
+  const report = summarize([full, reduced, { ...reduced, passed: false }], 50);
+  assert.deepEqual(report.rule.comparisons, [{ against: "minimal", gain: 50, meetsThreshold: true }]);
+});
 
 function scratch(t) {
   const root = mkdtempSync(join(tmpdir(), "project-"));

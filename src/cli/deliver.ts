@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { Option, type Command } from "commander";
 import { deliverTask, type DeliveryOptions, type DeliveryPreview, type DeliveryResult } from "../application/delivery.js";
 import { shellQuote } from "../infrastructure/process.js";
-import { fail, integrationLines, knitRoot, parentClosureHint, taskLabel } from "./shared.js";
+import { withDirOption, fail, integrationLines, knitRoot, parentClosureHint, taskLabel } from "./shared.js";
 
 const indented = (text: string) => text.split("\n").map((line) => (line === "" ? "" : `  ${line}`));
 
@@ -47,14 +47,13 @@ function hintLines(preview: DeliveryPreview): string[] {
 }
 
 export function registerDeliverCommand(program: Command): void {
-  program
+  withDirOption(program
     .command("deliver <id>")
     .description("交付一个完成的任务：归档；项目在 Git 仓库里时再提交一次")
     .option("--preview", "只列出会做什么，什么都不改")
     .option("--authorization <说明>", "用户同意交付的依据或原话（例如选项确认）")
     .addOption(new Option("--message <文案>", "提交文案").conflicts("messageFile"))
-    .option("--message-file <文件>", "从文件读取提交文案")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--message-file <文件>", "从文件读取提交文案"))
     .action((id: string, options: DeliveryOptions & { dir: string }) => {
       const root = knitRoot(options.dir);
       if (root === null) return;

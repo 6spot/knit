@@ -43,7 +43,6 @@ export interface PiRuntimeOptions {
   sessionDir: string;
   /** 恢复指定的原生会话文件路径。 */
   sessionFile?: string;
-  /** 恢复前可选预检结果；调用方也可自行调用 checkNativeSessionFile。 */
   env?: Record<string, string>;
   eventLimit?: number;
   /** 为真时启动的是交互界面：不带 `--mode rpc`，也不带 `--no-themes`（界面要用户设置的主题）。 */
@@ -73,14 +72,14 @@ export interface SettledObservation {
 }
 
 /** 能力 → Pi 启动开关（设计 §7）：external 放开扩展／MCP／技能，network 放开离线限制。 */
-export interface PiCapabilitySwitches {
+interface PiCapabilitySwitches {
   offline: boolean;
   extensions: boolean;
   mcp: boolean;
   skills: boolean;
 }
 
-export function capabilitySwitches(
+function capabilitySwitches(
   capabilities: readonly ToolCapability[] | null | undefined,
 ): PiCapabilitySwitches {
   if (capabilities === null) {
@@ -103,10 +102,11 @@ export function isolatedEnv(
   extra: Record<string, string> = {},
   options: { offline?: boolean } = {},
 ): Record<string, string> {
-  const env = executorEnv();
-  if (options.offline !== false) env.PI_OFFLINE = "1";
-  env.PI_SKIP_VERSION_CHECK = "1";
-  return { ...env, ...extra, ...PI_EXECUTOR_ENV };
+  return { ...executorEnv(), ...piIsolatedOverrides(options.offline !== false, extra) };
+}
+
+function piIsolatedOverrides(offline: boolean, extra: Record<string, string>): Record<string, string> {
+  return { ...(offline ? { PI_OFFLINE: "1" } : {}), PI_SKIP_VERSION_CHECK: "1", ...extra, ...PI_EXECUTOR_ENV };
 }
 
 /** 构造 Pi RPC 参数；导出供能力→参数单测直接核对，不启动进程。 */
@@ -153,11 +153,10 @@ export function buildPiArgs(options: PiRuntimeOptions): string[] {
  * 所以写成 `/usr/bin/env -u … KEY=VALUE … pi 参数`，隔离的内容和 isolatedEnv 一样。
  */
 export function interactivePiCommand(options: PiRuntimeOptions, extra: Record<string, string>): string[] {
-  const env = { PI_SKIP_VERSION_CHECK: "1", ...extra, ...PI_EXECUTOR_ENV };
+  const env = piIsolatedOverrides(capabilitySwitches(options.capabilities).offline, extra);
   return [
     "/usr/bin/env",
     ...MAIN_SESSION_KEYS.flatMap((key) => ["-u", key]),
-    ...(capabilitySwitches(options.capabilities).offline ? ["PI_OFFLINE=1"] : []),
     ...Object.entries(env).map(([key, value]) => `${key}=${value}`),
     options.executablePath,
     ...buildPiArgs({ ...options, interactive: true }),

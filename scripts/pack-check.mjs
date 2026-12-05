@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { CORE_TEMPLATES } from "../dist/application/init.js";
 import process from "node:process";
 import { HOST_SPECS } from "../dist/contracts/host.js";
 
@@ -11,7 +13,7 @@ const check = (ok, message) => {
   if (!ok) failures.push(message);
 };
 
-const pack = spawnSync("npm", ["pack", "--dry-run", "--json"], {
+const pack = spawnSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
   encoding: "utf8",
   maxBuffer: 64 * 1024 * 1024,
 });
@@ -28,14 +30,15 @@ const paths = tarball.files.map((f) => f.path);
 
 const binTarget = pkg.bin?.knit;
 check(binTarget !== undefined && paths.includes(binTarget), `包含 bin 入口 ${binTarget ?? "(未定义)"}`);
+const standards = readdirSync(new URL("../assets/standards/", import.meta.url), { withFileTypes: true })
+  .filter((entry) => entry.isFile() && entry.name.endsWith(".md"));
+check(standards.length > 0, "内置规范目录包含 Markdown 文件");
 const required = [
   "package.json",
   "README.md",
-  "assets/standards/discussion.md",
-  "assets/standards/task-writing.md",
-  "assets/standards/task-splitting.md",
-  "assets/standards/delivery.md",
-  "assets/templates/workflow.yaml",
+  ...standards.map((entry) => `assets/standards/${entry.name}`),
+  ...CORE_TEMPLATES.map(({ template }) => `assets/templates/${template}`),
+  "assets/templates/tasks/bootstrap-standards.md",
   "dist/contracts/host.js",
   ...HOST_SPECS.flatMap((host) => host.templates.map((template) => `assets/templates/${template}`)),
   ...HOST_SPECS.flatMap((host) => host.hook ? [`dist/adapters/${host.hook.module}`] : []),
@@ -49,24 +52,12 @@ for (const path of required) {
   check(paths.includes(path), `包含 ${path}`);
 }
 
-const forbiddenPrefixes = ["assets/templates/standards/", "src/", "test/", "docs/", "tasks/", "scripts/", "node_modules/", ".git/"];
+const forbiddenPrefixes = ["src/", "test/", "docs/", "tasks/", "scripts/", "node_modules/", ".git/"];
 const forbiddenSuffixes = [".tsbuildinfo", ".tgz"];
 const isTsSource = (p) => p.endsWith(".ts") && !p.endsWith(".d.ts");
 /** 模板资产中的 .ts 是随包发布的生成模板，不是编译源码。 */
 const templateAssets = (p) => p.startsWith("assets/templates/");
-const forbiddenNames = [
-  "AGENTS.md",
-  "TASKS.md",
-  "BLOCKERS.md",
-  "DESIGN.md",
-  "ARCHITECTURE.md",
-  "STATES.md",
-  "TECHNOLOGY.md",
-  "OPERATIONS.md",
-  "GLOSSARY.md",
-  "RESEARCH.md",
-  "WORKTREE.md",
-];
+const forbiddenNames = ["AGENTS.md"];
 const leaked = paths.filter(
   (p) =>
     forbiddenPrefixes.some((pre) => p.startsWith(pre)) ||
@@ -86,7 +77,7 @@ if (process.platform === "darwin") {
   check((trackerMode & 0o111) === 0o111, "macOS 命令进程跟踪器保留执行位（可执行）");
 }
 
-const run = spawnSync(process.execPath, [new URL("../dist/cli/knit.js", import.meta.url).pathname, "--version"], {
+const run = spawnSync(process.execPath, [fileURLToPath(new URL("../dist/cli/knit.js", import.meta.url)), "--version"], {
   encoding: "utf8",
 });
 check(run.status === 0 && run.stdout.trim() === pkg.version, `编译入口可运行且 --version 输出 ${pkg.version}`);

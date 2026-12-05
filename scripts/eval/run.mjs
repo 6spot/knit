@@ -110,10 +110,11 @@ export async function runExperiment({ selectedArms, tasks, replicates, minGain, 
 }
 
 function createPiExecutor(model, thinking) {
-  const problem = builtinAgents.pi.checkDispatch?.();
-  if (problem) throw new Error(problem);
+  const capabilities = ["read", "write", "exec"];
   const adapter = builtinAgents.pi.createAdapter();
   return async ({ cwd, builtinDir, prompt }) => {
+    const problem = builtinAgents.pi.checkDispatch?.(cwd, cwd, "", capabilities);
+    if (problem) throw new Error(problem);
     const runDir = mkdtempSync(join(tmpdir(), "session-"));
     try {
       const selected = standardsForStage(loadStandards(cwd, builtinDir), "implement");
@@ -125,7 +126,7 @@ function createPiExecutor(model, thinking) {
       const startedAt = new Date().toISOString();
       const startedMs = Date.now();
       const session = adapter.createSession({
-        dir: runDir, cwd, model, thinking: thinking ?? null, capabilities: ["read", "write", "exec"], report: {},
+        dir: runDir, root: cwd, cwd, model, thinking: thinking ?? null, capabilities, report: {},
       });
       const startError = await session.start();
       if (startError) throw new Error(typeof startError === "string" ? startError : startError.resumeFailure);

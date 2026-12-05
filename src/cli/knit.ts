@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import type { HOST_SPECS } from "../contracts/host.js";
+import { HOST_SPECS, MIN_NODE_MAJOR } from "../contracts/host.js";
 
 // 输出接在管道上、对面先关掉时（`knit task list | grep -q …`）写不进去：命令该做的已经做了，
 // 不当成出错，退出码照旧。
@@ -15,13 +15,13 @@ for (const stream of [process.stdout, process.stderr]) {
 await main();
 
 async function main() {
-  if (Number.parseInt(process.versions.node, 10) < 24) {
+  if (Number.parseInt(process.versions.node, 10) < MIN_NODE_MAJOR) {
     // 桌面脚本可在登录 shell 中重试，此时 stdin 尚未读取。
     if (process.env.KNIT_HOOK_TRY_PATH === "1") {
       process.exitCode = 78;
       return;
     }
-    process.stderr.write(`Knit 需要 Node ≥ 24，当前版本为 ${process.version}\n`);
+    process.stderr.write(`Knit 需要 Node ≥ ${MIN_NODE_MAJOR}，当前版本为 ${process.version}\n`);
     process.exitCode = 1;
     return;
   }
@@ -30,7 +30,6 @@ async function main() {
     process.stdout.write(`${fileURLToPath(new URL("../adapters/pi/bridge.js", import.meta.url))}\n`);
     return;
   }
-  const { HOST_SPECS } = await import("../contracts/host.js");
   const host = HOST_SPECS.find((spec) => spec.id === hostId);
   if (command === "hook" && process.argv.length === 5 && event && !event.startsWith("-") && host &&
       ("hook" in host || (host.id === "pi" && event === "tool-call"))) return runHook(host, event);

@@ -24,7 +24,7 @@ export function summarize(runs, minGain) {
   });
   const full = groups.find((group) => group.arm === "full");
   const comparisons = full ? groups.filter((group) => group !== full).map((group) => {
-    const gain = 100 * (full.passed - group.passed) / group.runs;
+    const gain = 100 * (full.passRate - group.passRate);
     return { against: group.arm, gain, meetsThreshold: gain >= minGain };
   }) : [];
   return { groups, rule: { metric: "full pass rate minus reduced arm pass rate (percentage points)", minGain, comparisons } };

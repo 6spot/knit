@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { TaskRecord } from "../contracts/task.js";
+import { HOST_SPECS, type DispatchMode } from "../contracts/host.js";
+import { RUNTIME_DIR, type TaskRecord } from "../contracts/task.js";
 import { PITFALLS_PATH } from "../domain/pitfalls.js";
 import { batchOf, lastPassedReview, nextStep, sessionStage } from "../domain/progress.js";
 import { attentionSummary, verificationEvidence } from "../domain/report.js";
@@ -107,7 +108,7 @@ export function readSelectedContext(root: string, id?: string, cacheCommit = fal
 }
 
 function cachedTaskCommit(task: LoadedTask): string | null {
-  const file = join(task.root, ".knit/.runtime/task-commits", task.document.frontmatter.id);
+  const file = join(task.root, RUNTIME_DIR, "task-commits", task.document.frontmatter.id);
   const refs = gitSync(["cat-file", "--batch-check"], task.root, undefined,
     task.record.worktreeEnabled === false ? "HEAD\n" : `HEAD\nrefs/heads/${taskWorktree(task.root, task.stored.dir).branch}\n`);
   const version = JSON.stringify([
@@ -155,11 +156,9 @@ function runLines(task: SessionTaskStatus, member: SessionTaskStatus["members"][
       ];
 }
 
-export type DispatchMode = "external" | "native" | "tools";
-
 export function cliDispatchMode(): DispatchMode {
-  if (process.env.KNIT_HOST === "workbuddy" || process.env.KNIT_HOST === "qoder") return "native";
-  return process.env.KNIT_HOST === "pi" || (!process.env.KNIT_HOST && process.env.PI_CODING_AGENT === "true" && process.env.KNIT_PI_EXECUTOR !== "1") ? "tools" : "external";
+  const host = process.env.KNIT_HOST || (process.env.PI_CODING_AGENT === "true" && process.env.KNIT_PI_EXECUTOR !== "1" ? "pi" : undefined);
+  return HOST_SPECS.find((spec) => spec.id === host)?.dispatchMode ?? "external";
 }
 
 export function nextActions(task: SessionTaskStatus, dispatchMode?: DispatchMode): string[] {

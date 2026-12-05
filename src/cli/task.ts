@@ -12,7 +12,7 @@ import { nextStep } from "../domain/progress.js";
 import { selectWorkflow, type WorkflowDefinition } from "../domain/workflow.js";
 import { gitSync, processIdentities, readProcessRegistration, registeredPid, shellQuote } from "../infrastructure/process.js";
 import { clarifyStateOf, SCENARIO_FORMAT_EXAMPLE, scenarioStateOf } from "../domain/task-requirements.js";
-import { cleanupLines, fail, knitRoot, loadTask, parentClosureHint, taskLabel } from "./shared.js";
+import { isPositiveInteger, withDirOption, cleanupLines, fail, knitRoot, loadTask, parentClosureHint, taskLabel } from "./shared.js";
 
 function requirementLines(problems: RequirementProblems): string[] {
   return [
@@ -145,7 +145,7 @@ function runLabels(row: TaskRow, workflow: WorkflowDefinition | null, runs: Task
 export function registerTaskCommands(program: Command): void {
   const task = program.command("task").description("创建、查看和结束任务");
 
-  task
+  withDirOption(task
     .command("new")
     .description("创建一个任务")
     .requiredOption("--title <标题>", "任务标题")
@@ -154,8 +154,7 @@ export function registerTaskCommands(program: Command): void {
     .addOption(new Option("--verification <方式>", "验证方式").choices(TASK_VERIFICATIONS).default("self"))
     .addOption(new Option("--priority <优先级>", "优先级").choices(TASK_PRIORITIES).default("P2"))
     .option("--parent <id>", "上级任务")
-    .option("--depends-on <id...>", "要先完成的任务", [])
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--depends-on <id...>", "要先完成的任务", []))
     .action(
       (options: {
         title: string;
@@ -188,16 +187,15 @@ export function registerTaskCommands(program: Command): void {
       },
     );
 
-  task
+  withDirOption(task
     .command("list")
     .description("列出任务")
     .option("--archive", "改列已归档的任务", false)
     .option("--limit <数量>", "最多显示的匹配任务数（正整数）")
     .option("--grep <关键词>", "按 ID 或标题筛选任务，忽略大小写")
-    .option("--json", "输出 JSON")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--json", "输出 JSON"))
     .action((options: { archive: boolean; dir: string; limit?: string; grep?: string; json?: boolean }) => {
-      if (options.limit !== undefined && (!/^[1-9]\d*$/.test(options.limit) || !Number.isSafeInteger(Number(options.limit)))) {
+      if (options.limit !== undefined && !isPositiveInteger(options.limit)) {
         return fail(["--limit 需要正整数"]);
       }
       const root = knitRoot(options.dir);
@@ -206,18 +204,17 @@ export function registerTaskCommands(program: Command): void {
       process.stdout.write((options.json ? JSON.stringify(list) : taskListLines(list, options.grep !== undefined).join("\n")) + "\n");
     });
 
-  task
+  withDirOption(task
     .command("show <id>")
     .description("显示一个任务的情况")
-    .option("--json", "输出 JSON")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--json", "输出 JSON"))
     .action(async (id: string, options: { dir: string; json?: boolean }) => {
       const loaded = loadTask(options.dir, id);
       if (loaded === null) return;
       const frontmatter = loaded.document.frontmatter;
       const definition = readWorkflow(loaded.root).workflow;
-      const workflowId = frontmatter.workflow ?? definition?.defaultWorkflow ?? "feature";
-      const name = definition?.workflows[workflowId]?.name;
+      const workflowId = frontmatter.workflow ?? definition?.defaultWorkflow ?? null;
+      const name = workflowId && definition?.workflows[workflowId]?.name;
       const status = shownStatus(loaded.document, loaded.record);
       const scenarios = status.draft?.scenarios ?? scenarioStateOf(loaded.document.requirement);
       const clarify = status.draft?.clarify ?? clarifyStateOf(loaded.document.requirement);
@@ -235,7 +232,7 @@ export function registerTaskCommands(program: Command): void {
         `ID: ${frontmatter.id}`,
         `状态: ${status.text}`,
         ...(status.draft === null ? [] : [`下一步: ${draftNextAction(status.draft, id)}`]),
-        `工种: ${workflowId}${name ? `（${name}）` : ""}`,
+        `工种: ${workflowId ?? "未指定"}${name ? `（${name}）` : ""}`,
         `验证: ${frontmatter.verification}`,
         `优先级: ${frontmatter.priority}`,
         `父任务: ${frontmatter.parent ?? "无"}`,
@@ -257,10 +254,9 @@ export function registerTaskCommands(program: Command): void {
       process.stdout.write(lines.map((line) => `${line}\n`).join(""));
     });
 
-  task
+  withDirOption(task
     .command("ready <id>")
-    .description("确认一个任务的需求")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .description("确认一个任务的需求"))
     .action(async (id: string, options: { dir: string }) => {
       const root = knitRoot(options.dir);
       if (root === null) return;
@@ -276,14 +272,13 @@ export function registerTaskCommands(program: Command): void {
       );
     });
 
-  task
+  withDirOption(task
     .command("close <id>")
     .description("完成任务并写下结果，或给 done 任务补录改动文件")
     .option("--result <总结>", "完成 ready 或 active 任务时必填：做成了什么、完成条件是否都满足、怎么验证的")
     // 占位名用拉丁字母：commander 靠 `\w...>` 认出“可以给多个”，中文占位名认不出来。
     .option("--paths <path...>", "主会话自己改动的文件", [])
-    .option("--reason <理由>", "独立审查的任务没有审查通过的记录时，直接完成的理由")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--reason <理由>", "独立审查的任务没有审查通过的记录时，直接完成的理由"))
     .action(async (id: string, options: { result?: string; paths: string[]; reason?: string; dir: string }) => {
       const root = knitRoot(options.dir);
       if (root === null) return;
@@ -294,13 +289,12 @@ export function registerTaskCommands(program: Command): void {
       process.stdout.write(result.kind === "pathsRegistered" ? `已补录 ${label}的改动路径：${result.paths.join("、")}\n` : `已完成 ${label}\n`);
     });
 
-  task
+  withDirOption(task
     .command("cancel <id>")
     .description("取消一个任务并归档")
     .option("--reason <原因>", "为什么不做了")
     .option("--preview", "预览取消与清理范围")
-    .option("--json", "输出预览 JSON")
-    .option("--dir <目录>", "项目目录", process.cwd())
+    .option("--json", "输出预览 JSON"))
     .action(async (id: string, options: { reason?: string; dir: string; preview?: boolean; json?: boolean }) => {
       if (options.json && !options.preview) return fail(["--json 需要与 --preview 一起使用"]);
       if (!options.preview && options.reason === undefined) return fail(["error: required option '--reason <原因>' not specified"]);

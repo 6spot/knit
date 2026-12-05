@@ -1,4 +1,5 @@
 /** Pi 窗格扩展：采集原生事件，通过执行接口交给 Knit 共用会话流程。 */
+import { splitPiModel } from "./execution.js";
 import { verifiedPiResumeId } from "./native-file.js";
 import type { AgentLaunch, AgentResult, AgentSession } from "../../contracts/agent.js";
 import type { ReportFieldType } from "../../contracts/workflow.js";
@@ -39,10 +40,11 @@ export default function paneWorker(pi: Pi): void {
     if (event.reason !== "startup") return;
     const createSession = (): AgentSession => ({
       get sessionFile() { return ctx.sessionManager.getSessionFile() ?? null; },
-      get resumeId() { return verifiedPiResumeId(ctx.sessionManager.getSessionFile() ?? null, ctx.sessionManager.getSessionId()); },
-      start: async () => {
-        if (resume && resume.resumeId !== verifiedPiResumeId(ctx.sessionManager.getSessionFile() ?? null, ctx.sessionManager.getSessionId())) return { resumeFailure: "Pi 窗格未打开指定的原生会话" };
-        return ctx.modelRegistry.find(model.slice(0, model.indexOf("/")), model.slice(model.indexOf("/") + 1)) ? null : `Pi 里没有模型 ${model}`;
+      get resumeId() { return verifiedPiResumeId(this.sessionFile, ctx.sessionManager.getSessionId()); },
+      async start() {
+        if (resume && resume.resumeId !== this.resumeId) return { resumeFailure: "Pi 窗格未打开指定的原生会话" };
+        const { provider, modelId } = splitPiModel(model);
+        return ctx.modelRegistry.find(provider, modelId) ? null : `Pi 里没有模型 ${model}`;
       },
       prompt: (message) => new Promise<AgentResult>((resolve) => {
         pending.cursor = ctx.sessionManager.getBranch().length;
@@ -76,7 +78,7 @@ export default function paneWorker(pi: Pi): void {
       };
     const resolve = pending.resolve;
     delete pending.resolve;
-    resolve?.(result);
+    resolve(result);
   });
 
   pi.on("session_before_switch", () => ({ cancel: true }));

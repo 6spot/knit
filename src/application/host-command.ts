@@ -93,6 +93,10 @@ type Edit = { start: number; end: number; text: string };
 type Script = { kind: "script"; text: string; words: Word[] };
 type CommandCheck = HostCommand | { kind: "delivery"; edits: Edit[] } | Script | ReturnType<typeof indirect>;
 
+function stripQuotes(text: string): string {
+  return text.replace(/['"]/g, "");
+}
+
 function indirect(context: string, mentionsKnit = context.includes("knit")) {
   return { kind: "indirect" as const, start: mentionsKnit && /run[\s\S]*start/.test(context) };
 }
@@ -103,7 +107,7 @@ function inspectCall(call: CallExpr, source: string, context: string, index: (by
   const args = resolved.args;
   const executable = args[resolved.index];
   if (!executable) return null;
-  if (executable.value === null) return indirect(context, source.replace(/['"]/g, "").includes("knit"));
+  if (executable.value === null) return indirect(context, stripQuotes(source).includes("knit"));
   const name = basename(executable.value);
   const words = args.slice(resolved.index + 1);
   if (name === "source" || name === ".") return indirect(context);
@@ -115,15 +119,13 @@ function inspectCall(call: CallExpr, source: string, context: string, index: (by
     return { kind: "script", text: body.map((arg) => arg.value).join(" "), words: body.some((arg) => arg.virtual) ? [] : body.map((arg) => arg.word) };
   }
   if (name !== "knit") return null;
-  const values = words.map((arg) => arg.value);
-  if (values.length === 3 && values[0] === "run" && values[1] === "start" && ["--help", "-h"].includes(values[2] ?? "")) return null;
-  const action = values[1];
-  if (values[0] === "run" && (action === "start" || action === "cancel")) {
-    const run = knitArguments(words.slice(2), ["--model", "--thinking", "--instruction", "--instruction-file", "--stage", "--dir", "--run"]);
-    const [taskId] = run.operands;
-    if (taskId && run.operands.length === 1 && taskId !== "-h" && !run.flags.has("--help") && !run.flags.has("--run")) onRun({ action, taskId });
-  }
-  const { operands, flags, directories } = knitArguments(words);
+  const action = words[1]?.value;
+  const run = words[0]?.value === "run" && (action === "start" || action === "cancel");
+  if (run && action === "start" && words.length === 3 && ["--help", "-h"].includes(words[2]?.value ?? "")) return null;
+  const { operands, flags, directories } = knitArguments(words, run
+    ? ["--model", "--thinking", "--instruction", "--instruction-file", "--stage", "--dir", "--run"] : undefined);
+  const taskId = operands[2];
+  if (run && taskId && operands.length === 3 && taskId !== "-h" && !flags.has("--help") && !flags.has("--run")) onRun({ action, taskId });
   if (operands[0] === "deliver") {
     return { kind: "delivery", edits: directories.map((arg) => ({
       start: index(arg.word.start), end: index(arg.word.end), text: `"${arg.raw}"`,
@@ -171,7 +173,7 @@ function knitArguments(words: Argument[], valueFlags = ["--dir", "--authorizatio
 
 // 仅展开、转义和 Knit 名称（含引号拼接）可能引入受检查的调用。
 export function canSkipHostCommand(command: string): boolean {
-  return !/knit|[$`\\]/i.test(command.replace(/['"]/g, ""));
+  return !/knit|[$`\\]/i.test(stripQuotes(command));
 }
 
 async function inspectHost(command: string, environment: Partial<Record<HostCommand["kind"], string>> = {}) {
@@ -182,7 +184,7 @@ async function inspectHost(command: string, environment: Partial<Record<HostComm
   async function inspect(source: string): Promise<string> {
     const tree = await parse(source).catch(() => null);
     if (tree === null) {
-      const check = indirect(source.replace(/['"]/g, ""));
+      const check = indirect(stripQuotes(source));
       if (check.start) starts.push(true);
       return source;
     }
@@ -196,7 +198,7 @@ async function inspectHost(command: string, environment: Partial<Record<HostComm
       if (node.type === "Stmt" && enclosing) pipelines.set(node, enclosing);
       if (node.type !== "CallExpr") return;
       const scope = enclosing ?? parent ?? node;
-      const call = inspectCall(node, source, source.slice(index(scope.start), index(scope.end)).replace(/['"]/g, ""), index, (action) => {
+      const call = inspectCall(node, source, stripQuotes(source.slice(index(scope.start), index(scope.end))), index, (action) => {
         // 复合命令的成功退出码可能来自另一条语句，结果钩子须再核对 Knit 回执。
         const stmt = tree.stmts[0];
         const direct = source === command && tree.stmts.length === 1 && stmt?.cmd === node && !stmt.negated && !stmt.background;

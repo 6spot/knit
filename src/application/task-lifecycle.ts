@@ -1,4 +1,4 @@
-import { sha256Text } from "../contracts/primitives.js";
+import { errorText, sha256Text } from "../contracts/primitives.js";
 import type { TaskRecord, TaskStatus } from "../contracts/task.js";
 import { lastPassedReview } from "../domain/progress.js";
 import { currentStatus, renderTaskDocument, requirementDigest, type TaskDocument } from "../domain/task.js";
@@ -159,7 +159,7 @@ function archiveCancelledTask(root: string, id: string, options: { readonly reas
   } catch (error) {
     const versions = { ...stored.versions, task: sha256Text(renderTaskDocument(cancelled)) };
     const rollback = saveTask(root, { ...stored, versions }, document, record);
-    return { kind: "refused", problems: [`取消归档失败：${error instanceof Error ? error.message : String(error)}`, ...rollback] };
+    return { kind: "refused", problems: [`取消归档失败：${errorText(error)}`, ...rollback] };
   }
   const worktree = cancellationWorktree(loaded.task);
   return { kind: "cancelled", title: document.frontmatter.title, archiveDir,

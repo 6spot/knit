@@ -10,7 +10,7 @@ import { sha256Bytes, sha256Text } from "../contracts/primitives.js";
  * 基础设施错误：携带稳定错误码，调用方按错误码决定怎么报告。
  * 不吞异常、不静默重试。
  */
-export type InfrastructureErrorCode = "version_conflict" | "path_escape" | "io_error";
+export type InfrastructureErrorCode = "version_conflict" | "path_escape";
 
 export class InfrastructureError extends Error {
   constructor(
@@ -153,7 +153,7 @@ export function moveDirectory(source: string, target: string): void {
 export function removeCopy(path: string): void {
   const stats = lstatSync(path, { throwIfNoEntry: false });
   if (!stats) return;
-  if (stats.isSymbolicLink()) return unlinkSync(path);
+  if (!stats.isDirectory()) return unlinkSync(path);
   chmodSync(path, stats.mode | 0o700);
   readdirSync(path, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())

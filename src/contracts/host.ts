@@ -1,10 +1,16 @@
+export const MIN_NODE_MAJOR = 24;
+
 export interface SharedSettings {
   target: string;
   launcher: string;
   events: readonly string[];
 }
 
+export type DispatchMode = "tools" | "external" | "native";
+
 interface HostSpec {
+  displayName: string;
+  dispatchMode: DispatchMode;
   id: string;
   optionDescription: string;
   optionOrder: number;
@@ -20,6 +26,8 @@ const desktopEvents = ["SessionStart", "UserPromptSubmit", "PreToolUse"] as cons
 export const HOST_SPECS = [
   {
     id: "pi",
+    displayName: "Pi",
+    dispatchMode: "tools",
     optionDescription: "安装 Pi 项目桥接",
     optionOrder: 1,
     templates: ["pi/extensions/knit.ts"],
@@ -27,6 +35,8 @@ export const HOST_SPECS = [
   },
   {
     id: "workbuddy",
+    displayName: "WorkBuddy",
+    dispatchMode: "native",
     optionDescription: "安装 WorkBuddy 桌面端主会话钩子",
     optionOrder: 4,
     templates: ["workbuddy/knit-hook.sh", "workbuddy/settings.json"],
@@ -36,6 +46,8 @@ export const HOST_SPECS = [
   },
   {
     id: "qoder",
+    displayName: "Qoder",
+    dispatchMode: "native",
     optionDescription: "安装 Qoder 桌面端主会话钩子",
     optionOrder: 3,
     templates: ["qoder/knit-hook.sh", "qoder/settings.json"],
@@ -45,6 +57,8 @@ export const HOST_SPECS = [
   },
   {
     id: "agy",
+    displayName: "Antigravity",
+    dispatchMode: "external",
     optionDescription: "安装 Antigravity 项目插件",
     optionOrder: 2,
     templates: ["agents/plugins/knit/plugin.json", "agents/plugins/knit/hooks.json", "agents/plugins/knit/rules/AGENTS.md"],

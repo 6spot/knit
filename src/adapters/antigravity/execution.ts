@@ -11,8 +11,9 @@ import { rememberUsageStart } from "../../application/run-usage.js";
 import { executorEnv, signalProcessGroup, withFileLock } from "../../infrastructure/process.js";
 import { atomicWrite } from "../../infrastructure/fs.js";
 import { AgyBroker } from "./broker.js";
-import { AGY_SETTINGS, agyExecutable, COMMAND_TEMP_PREFIX, commandScope, handoffReadPaths, HOOKS, permits, SANDBOX, sandboxProfile, stopCommandProcesses } from "./isolation.js";
-import { type AgyObject, errorText, object, permissionError, resultOf, SUBMIT, transcriptTurn, TURN_INSTRUCTIONS } from "./protocol.js";
+import { errorText } from "../../contracts/primitives.js";
+import { AGY_HOME_DIR, AGY_SETTINGS, agyExecutable, COMMAND_TEMP_PREFIX, commandScope, handoffReadPaths, HOOKS, permits, SANDBOX, sandboxProfile, stopCommandProcesses } from "./isolation.js";
+import { type AgyObject, protocolErrorText, object, permissionError, resultOf, SUBMIT, transcriptTurn, TURN_INSTRUCTIONS } from "./protocol.js";
 
 const HOOK_TARGET = "agy-hooks.json";
 export const agyWorkspaceCopies = { [HOOKS]: HOOK_TARGET };
@@ -24,7 +25,7 @@ export class AntigravityExecutionAdapter implements AgentAdapter {
     if (!resumeId.trim() || resumeId === "." || resumeId === ".." || resumeId.includes("\0") || basename(resumeId) !== resumeId) {
       return "Antigravity 原生对话 ID 无效";
     }
-    const entry = lstatSync(join(homedir(), ".gemini/antigravity-cli/conversations", `${resumeId}.db`), { throwIfNoEntry: false });
+    const entry = lstatSync(join(homedir(), AGY_HOME_DIR, "conversations", `${resumeId}.db`), { throwIfNoEntry: false });
     return entry?.isFile() && entry.size > 0 ? null : "Antigravity 原生对话不存在或文件无效";
   }
 
@@ -213,12 +214,12 @@ class AgySession implements AgentSession {
       removeAgyRuntime(this.original.cwd, this.original.dir);
     } catch (error) {
       // 窗格可能已发布了报告，后台结算仍需读到清理失败的原因。
-      atomicWrite({ path: join(this.original.dir, CLEANUP_ERROR), data: Buffer.from(error instanceof Error ? error.message : String(error)) });
+      atomicWrite({ path: join(this.original.dir, CLEANUP_ERROR), data: Buffer.from(errorText(error)) });
     }
   }
 
   private writeSettings(): void {
-    const nativeSettings = join(homedir(), ".gemini/antigravity-cli/settings.json");
+    const nativeSettings = join(homedir(), AGY_HOME_DIR, "settings.json");
     const nativePermissions = existsSync(nativeSettings) ? object(object(readFileSync(nativeSettings, "utf8"))?.permissions) : null;
     const handoff = permits(this.input.capabilities, "read") ? handoffReadPaths(this.input.root) : [];
     const exec = permits(this.input.capabilities, "exec");
@@ -326,7 +327,7 @@ class AgySession implements AgentSession {
     const result = object(event.result) ?? {};
     const failedResult = event.event === "result" && result.status !== "SUCCESS";
     const ranBeforeFailure = failedResult && typeof result.num_turns === "number" && result.num_turns > 0;
-    const error = errorText(result.error);
+    const error = protocolErrorText(result.error);
     if (this.input.resume && !this.conversationId && failedResult && !ranBeforeFailure) {
       // agy 1.5.20+ 在恢复失败的回执里也会回显请求的对话 ID。
       const unavailable = /\bconversation(?:\s+(?:"[^"\n]*"|'[^'\n]*'|[\w-]+))?\s+(?:not found|does not exist)\b|\b(?:failed to|unable to|cannot|could not) (?:open|load|resume) (?:the )?(?:requested )?conversation\b/i;
@@ -335,7 +336,7 @@ class AgySession implements AgentSession {
     if (!this.observeConversation(event.conversation_id ?? result.conversation_id)) return;
     const step = object(event?.step_update);
     if (event?.event === "step_update" && step?.state === "ERROR") {
-      const error = errorText(object(step.tool_info)?.error);
+      const error = protocolErrorText(object(step.tool_info)?.error);
       if (error) this.backgroundErrors.push(error);
     }
     if (event.event !== "result") return;
@@ -372,7 +373,7 @@ class AgySession implements AgentSession {
       this.startupError("Antigravity 窗格未确认原生对话 ID");
       return {};
     }
-    const reason = errorText(payload.error);
+    const reason = protocolErrorText(payload.error);
     const termination = typeof payload.terminationReason === "string" ? payload.terminationReason : "";
     if (/abort|cancel|interrupt/i.test(termination)) return {};
     const file = this.nativeFile;

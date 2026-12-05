@@ -7,8 +7,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { signalProcessGroup } from "../../infrastructure/process.js";
 
-export { signalProcessGroup, type SignalFunction } from "../../infrastructure/process.js";
-
 export type PiRpcRecord = { type: string } & Record<string, unknown>;
 
 export interface PiRpcResponse {
@@ -31,7 +29,7 @@ export class PiConnectionClosedError extends Error {
   }
 }
 
-export function isResponse(record: PiRpcRecord): record is PiRpcResponse & PiRpcRecord {
+function isResponse(record: PiRpcRecord): record is PiRpcResponse & PiRpcRecord {
   return record.type === "response" && typeof record.id === "string";
 }
 

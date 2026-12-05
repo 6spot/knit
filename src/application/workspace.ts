@@ -12,10 +12,11 @@ import { workflowPrompts, type WorkflowRoute } from "../domain/workflow.js";
 import { digestOf, fileFacts, listFiles } from "../infrastructure/fs.js";
 import { projectRelative, safeJoin } from "../infrastructure/paths.js";
 import { gitSync } from "../infrastructure/process.js";
-import { CONFIG_PATH, STANDARDS_DIR } from "./project-config.js";
+import { CONFIG_PATH, RUNTIME_DIR } from "../contracts/task.js";
+import { STANDARDS_DIR } from "../domain/standards.js";
 
 /** 运行时资料所在的目录：执行过程中程序自己会写，不算改动。 */
-export const RUNTIME_PREFIX = ".knit/.runtime/";
+export const RUNTIME_PREFIX = `${RUNTIME_DIR}/`;
 const ABSENT_FINGERPRINT = "absent - -";
 
 /** 能直接用 JSON.stringify 存成文件再读回来用。 */

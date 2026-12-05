@@ -2,7 +2,10 @@ import { join } from "node:path";
 import { sha256Text } from "../contracts/primitives.js";
 import { atomicWrite, readWithVersion } from "../infrastructure/fs.js";
 import { withFileLock } from "../infrastructure/process.js";
-import { buildSessionContext, contextBlocks, readSelectedContext, type DispatchMode } from "./session-context.js";
+import type { DispatchMode } from "../contracts/host.js";
+import { RUNTIME_DIR } from "../contracts/task.js";
+import { isRecord } from "../contracts/primitives.js";
+import { buildSessionContext, contextBlocks, readSelectedContext } from "./session-context.js";
 import { readTask } from "./task-store.js";
 
 export interface HostSession {
@@ -21,7 +24,7 @@ interface SessionState {
 function withSession<T>(root: string, session: HostSession, action: (path: string) => T): T {
   const host = /^[a-z0-9_]{1,64}$/.test(session.host) ? session.host : `~${sha256Text(session.host)}`;
   const id = /^[a-z0-9_-]{1,120}$/.test(session.sessionId) ? session.sessionId : `~${sha256Text(session.sessionId)}`;
-  const path = join(root, ".knit/.runtime/host-sessions", `${host}-${id}.json`);
+  const path = join(root, RUNTIME_DIR, "host-sessions", `${host}-${id}.json`);
   return withFileLock(`${path}.lock`, 5000, () => action(path), () => { throw new Error("会话状态正忙，请重试"); });
 }
 
@@ -36,7 +39,7 @@ function readState(path: string): SessionState {
   try {
     const state = JSON.parse(file.data.toString());
     return (state?.taskId === null || typeof state?.taskId === "string") && state.digests !== null &&
-      typeof state.digests === "object" && !Array.isArray(state.digests) ? state : empty;
+      isRecord(state.digests) ? state : empty;
   } catch {
     return empty;
   }

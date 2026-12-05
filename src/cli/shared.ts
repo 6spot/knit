@@ -1,8 +1,17 @@
+import type { Command } from "commander";
 import { locateProject } from "../application/project-root.js";
 import { readTask, type LoadedTask, type TaskSummary } from "../application/task-store.js";
 import { readWorkflow } from "../application/project-config.js";
 import type { WorktreeCleanup, WorktreeIntegration } from "../application/worktree.js";
 import type { WorkflowDefinition } from "../domain/workflow.js";
+
+export function withDirOption(command: Command): Command {
+  return command.option("--dir <目录>", "项目目录", process.cwd());
+}
+
+export function isPositiveInteger(value: string): boolean {
+  return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
+}
 
 /** 面向用户的任务标识：`标题（id）`。 */
 export function taskLabel(title: string, id: string): string {

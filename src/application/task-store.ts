@@ -5,8 +5,8 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { sha256Bytes } from "../contracts/primitives.js";
-import type { TaskFrontmatter, TaskRecord } from "../contracts/task.js";
+import { errorText, sha256Bytes } from "../contracts/primitives.js";
+import { KNIT_TASK_TRAILER, TASKS_DIR, type TaskFrontmatter, type TaskRecord } from "../contracts/task.js";
 import {
   currentStatus,
   parseTaskDocument,
@@ -25,7 +25,6 @@ import { unknownWorkflowMessage } from "../domain/workflow.js";
 import { readWorkflow } from "./project-config.js";
 import { projectWorktreeRoot, taskWorktree } from "./worktree.js";
 
-export const TASKS_DIR = ".knit/tasks";
 export const ARCHIVE_DIR = `${TASKS_DIR}/archive`;
 export const TASK_FILE = "task.md";
 export const RECORD_FILE = "record.json";
@@ -49,6 +48,7 @@ export interface NewTask {
   readonly title: string;
   readonly slug: string;
   readonly workflow?: string;
+  readonly requirement?: string;
   readonly verification: TaskFrontmatter["verification"];
   readonly priority: TaskFrontmatter["priority"];
   readonly parent: string | null;
@@ -216,8 +216,8 @@ export function taskCommit(task: LoadedTask): string | null {
     // -z 分隔提交，只有 Git 解析出的文末字段才标识交付提交。
     const output = gitSync([
       "-c", "trailer.separators=:", "log", "-n", "20", "-z",
-      "--format=%h %s%n%(trailers:key=Knit-Task,valueonly,separator=%x0a)",
-      "--basic-regexp", "--grep", `^Knit-Task: ${id}$`, ref, "--",
+      `--format=%h %s%n%(trailers:key=${KNIT_TASK_TRAILER},valueonly,separator=%x0a)`,
+      "--basic-regexp", "--grep", `^${KNIT_TASK_TRAILER}: ${id}$`, ref, "--",
     ], task.root).stdout;
     for (const entry of output.split("\0")) {
       const [summary, ...taskIds] = entry.split("\n");
@@ -282,7 +282,7 @@ export function createTask(root: string, input: NewTask): CreateTaskResult {
           priority: input.priority,
           createdAt: now.toISOString(),
         },
-        requirement: "## 目标与范围\n\n## 完成条件\n\n## 待澄清\n\n## 相关资料",
+        requirement: input.requirement ?? "## 目标与范围\n\n## 完成条件\n\n## 待澄清\n\n## 相关资料",
         result: null,
       }),
     ),
@@ -345,7 +345,7 @@ export function saveTask(root: string, stored: StoredTask, document: TaskDocumen
     if (document === null || writeTaskFile(taskFile, Buffer.isBuffer(document) ? document : Buffer.from(renderTaskDocument(document)), stored.versions.task)) return [];
     conflicts.push(conflict(TASK_FILE));
   } catch (error) {
-    conflicts.push(error instanceof Error ? error.message : String(error));
+    conflicts.push(errorText(error));
   }
   if (writtenRecord === undefined) return conflicts;
   if (previousRecord !== null) {

@@ -1,4 +1,5 @@
 /** 内置规范和项目规范的开头声明、正文及按环节选取。 */
+import { isNonEmptyStringList } from "../contracts/primitives.js";
 import { basename } from "node:path";
 import { readHeaderYaml, splitFrontmatter, trimBlankLines } from "./markdown.js";
 import { PITFALLS_PATH, pitfallsForStage } from "./pitfalls.js";
@@ -35,14 +36,14 @@ export function parseStandard(path: string, markdown: string): Standard {
   const problems = [
     ...Object.keys(fields).filter((key) => key !== "title" && key !== "stages").map((key) => `多了字段 ${key}`),
     ...(title === undefined || titled ? [] : ["字段 title 的值不对：要写一段非空的文字"]),
-    ...(stages === undefined || isStageList(stages)
+    ...(stages === undefined || isNonEmptyStringList(stages)
       ? []
       : ["字段 stages 的值不对：要写环节 id 的列表，例如 [implement, review]"]),
   ];
   return {
     path,
     title: titled ? title.trim() : whole.title,
-    stages: problems.length === 0 && isStageList(stages) ? stages : null,
+    stages: problems.length === 0 && isNonEmptyStringList(stages) ? stages : null,
     body: problems.length === 0 ? trimBlankLines(parts.body) : whole.body,
     problems,
   };
@@ -62,8 +63,4 @@ export function standardsForStage(standards: readonly Standard[], stage: string,
     if (builtinFirst) return builtinFirst;
     return left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
   });
-}
-
-function isStageList(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((stage) => typeof stage === "string" && stage !== "");
 }
