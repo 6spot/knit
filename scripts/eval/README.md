@@ -35,6 +35,7 @@ JSON 逐轮记录探针结果、错误、规范清单和指标。Git 对整个�
 
 ## 执行器边界
 
-CLI 只接受 `mock`，在本地应用同一套确定性修改，各组预期同分。返工为 0，模型耗时和 token 在 JSON 中为 `null`。这些数字用于验证脚手架，规范收益须由后续独立授权的实验测量。
+- `--runner mock`（默认）和 `--dry-run`：在本地应用同一套确定性修改，各组预期同分。返工为 0，模型耗时和 token 在 JSON 中为 `null`，用于离线验证脚手架。
+- `--runner pi [--model provider/模型] [--thinking 等级]`：复用 `dist/adapters/agents.js` 的 `PiExecutionAdapter` 启动真实 Pi 执行者（仅开放 `read` / `write` / `exec`，隔离宿主扩展、技能与网络），通过 `loadStandards(cwd, builtinDir)` 按对照组注入 `implement` 环节内置规范，并采集真实耗时与 token 用量。省略 `--model` 时回退到本仓库 `.knit/workflow.yaml` 顶层 `model`。运行前须先构建 `npm run build`。
 
-`runExperiment(options, execute)` 的第二个参数是离线验证使用的执行接点。执行函数可异步修改 `cwd` 内的项目，完成后返回 `{ reworks, elapsedMs, tokens }`。未来接入真实执行器时需另外实现客户端启动、规范注入、宿主隔离和用量采集。当前探针在脚手架的 Node 进程中加载仓库自带的小型夹具，临时目录提供文件布局隔离，不提供运行不可信代码的沙箱。
+`runExperiment(options, execute)` 的第二个参数仍可注入自定义执行函数，完成后返回 `{ reworks, elapsedMs, tokens }`。当前探针在脚手架的 Node 进程中加载仓库自带的小型夹具，临时目录提供文件布局隔离，不提供运行不可信代码的沙箱。

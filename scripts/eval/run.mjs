@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { builtinAgents } from "../../dist/adapters/agents.js";
+import { loadStandards, readWorkflow } from "../../dist/application/project-config.js";
+import { collectRunUsage } from "../../dist/application/run-usage.js";
+import { standardsForStage } from "../../dist/domain/standards.js";
 import bugfix from "./fixtures/bugfix/case.mjs";
 import refactor from "./fixtures/refactor/case.mjs";
 import feature from "./fixtures/feature/case.mjs";
@@ -91,7 +95,7 @@ async function measure({ task, arm, replicate, input }, execute) {
   };
 }
 
-export async function runExperiment({ selectedArms, tasks, replicates, minGain }, execute) {
+export async function runExperiment({ selectedArms, tasks, replicates, minGain, runner = "mock", model = null }, execute) {
   const root = mkdtempSync(join(tmpdir(), "workspace-"));
   try {
     const jobs = selectedArms.flatMap((arm) => tasks.flatMap((task) => Array.from({ length: replicates }, (_, i) => ({
@@ -99,15 +103,57 @@ export async function runExperiment({ selectedArms, tasks, replicates, minGain }
     }))));
     const runs = [];
     for (const job of jobs) runs.push(await measure(job, execute));
-    return { runner: "mock", tasks, replicates, runs, ...summarize(runs, minGain) };
+    return { runner, ...(model ? { model } : {}), tasks, replicates, runs, ...summarize(runs, minGain) };
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
   }
 }
 
+function createPiExecutor(model, thinking) {
+  const problem = builtinAgents.pi.checkDispatch?.();
+  if (problem) throw new Error(problem);
+  const adapter = builtinAgents.pi.createAdapter();
+  return async ({ cwd, builtinDir, prompt }) => {
+    const runDir = mkdtempSync(join(tmpdir(), "session-"));
+    try {
+      const selected = standardsForStage(loadStandards(cwd, builtinDir), "implement");
+      const sections = [
+        "你是代码实现执行者。直接修改当前工作目录中的代码文件完成需求，并用 node 命令核对结果。最后一条消息简洁说明改动与核对结果。",
+        ...selected.map((item) => `<standard path="${item.path}" title="${item.title}">\n${item.body}\n</standard>`),
+      ];
+      writeFileSync(join(runDir, "system.md"), `${sections.join("\n\n")}\n`);
+      const startedAt = new Date().toISOString();
+      const startedMs = Date.now();
+      const session = adapter.createSession({
+        dir: runDir, cwd, model, thinking: thinking ?? null, capabilities: ["read", "write", "exec"], report: {},
+      });
+      const startError = await session.start();
+      if (startError) throw new Error(typeof startError === "string" ? startError : startError.resumeFailure);
+      try {
+        const result = await session.prompt(prompt);
+        const elapsedMs = Date.now() - startedMs;
+        const usage = collectRunUsage(runDir, runDir, {
+          id: "run", stage: "implement", agent: "pi", startedAt, endedAt: new Date().toISOString(),
+          verdict: null, failure: result.failure, requirementDigest: "run", changedPaths: [],
+          sessionFile: session.sessionFile, resumeId: session.resumeId,
+        }, session.sessionFile, model);
+        const tokens = usage.length ? usage.reduce((sum, item) => sum + item.usage.totalTokens, 0) : null;
+        if (result.failure) throw new Error(result.failure);
+        return { reworks: 0, elapsedMs, tokens };
+      } finally {
+        await session.stop();
+      }
+    } finally {
+      rmSync(runDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
+    }
+  };
+}
+
 const help = `用法：node scripts/eval/run.mjs [选项]
-  --runner mock       使用本地确定性执行器（默认）
-  --dry-run           使用同一离线执行器
+  --runner NAME       执行器：mock（默认）或 pi（调用真实 Pi 模型）
+  --model MODEL       --runner pi 用的 provider/模型（省略时取 .knit/workflow.yaml 顶层 model）
+  --thinking LEVEL    --runner pi 用的思考等级（可选）
+  --dry-run           等同 --runner mock
   --arms LIST         逗号分隔，默认 ${arms.join(",")}
   --tasks LIST        逗号分隔，默认 ${Object.keys(fixtures).join(",")}
   --replicates N      每组每任务重复次数，默认 1
@@ -126,16 +172,25 @@ function select(list, allowed, option) {
 async function main() {
   const { values } = parseArgs({ options: {
     runner: { type: "string", default: "mock" }, "dry-run": { type: "boolean" }, help: { type: "boolean" },
+    model: { type: "string" }, thinking: { type: "string" },
     arms: { type: "string" }, tasks: { type: "string" }, out: { type: "string" },
     replicates: { type: "string", default: "1" }, "min-gain": { type: "string", default: "5" },
   } });
   if (values.help) return console.log(help);
-  if (values.runner !== "mock") throw new Error("--runner 仅支持 mock");
+  const runner = values["dry-run"] ? "mock" : values.runner;
+  if (runner !== "mock" && runner !== "pi") throw new Error("--runner 仅支持 mock 或 pi");
   const replicates = Number(values.replicates);
   if (!Number.isSafeInteger(replicates) || replicates < 1) throw new Error("--replicates 需要正整数");
   const minGain = Number(values["min-gain"]);
   if (!values["min-gain"].trim() || !Number.isFinite(minGain) || minGain < 0 || minGain > 100) throw new Error("--min-gain 需要 0 至 100 的百分点数");
-  const report = await runExperiment({ selectedArms: select(values.arms, arms, "arms"), tasks: select(values.tasks, Object.keys(fixtures), "tasks"), replicates, minGain });
+  const model = runner === "pi" ? (values.model ?? readWorkflow(resolve(here, "../..")).workflow?.model ?? null) : null;
+  if (runner === "pi" && !model) throw new Error("--runner pi 需要 --model provider/模型，或在 .knit/workflow.yaml 顶层配置 model");
+  const execute = runner === "pi" ? createPiExecutor(model, values.thinking) : undefined;
+  const report = await runExperiment({
+    selectedArms: select(values.arms, arms, "arms"),
+    tasks: select(values.tasks, Object.keys(fixtures), "tasks"),
+    replicates, minGain, runner, model,
+  }, execute);
   const out = values.out ? resolve(values.out) : mkdtempSync(join(tmpdir(), "knit-results-"));
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "report.json"), JSON.stringify(report, null, 2) + "\n");

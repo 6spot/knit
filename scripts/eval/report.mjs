@@ -30,9 +30,10 @@ export function summarize(runs, minGain) {
   return { groups, rule: { metric: "full pass rate minus reduced arm pass rate (percentage points)", minGain, comparisons } };
 }
 
-export function markdown({ groups, rule }) {
+export function markdown({ runner, model, groups, rule }) {
+  const title = runner && runner !== "mock" ? `# 规范消融实验结果（${runner}${model ? ` / ${model}` : ""}）` : "# 离线模拟结果";
   return [
-    "# 离线模拟结果", "", "每次运行须通过全部行为探针，重构还须满足静态检查。", "",
+    title, "", "每次运行须通过全部行为探针，重构还须满足静态检查。", "",
     "| 组别 | 通过/运行 | 通过率 | 探针通过/总数 | 增/删总行数 | 增/删中位数 | 净行中位数 | 重复校验/包装减少中位数 | 返工中位数 | 耗时中位数 ms | token 中位数 |",
     "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ...groups.map((g) => {
