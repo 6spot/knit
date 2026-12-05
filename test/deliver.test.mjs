@@ -375,6 +375,32 @@ function run(dir, task, verdict, change) {
   assert.deepEqual(problems, []);
 }
 
+test("bugfix 预览列出待交付改动的门禁标记，复现文件仅登记归属", (t) => {
+  const dir = runProject(t);
+  const workflow = join(dir, ".knit/workflow.yaml");
+  writeFileSync(workflow, readFileSync(workflow, "utf8").replace("feature: {stages: [implement, review]}", "bugfix: {stages: [repro, review]}")
+    .replace("  implement:", "  repro:\n    report: {verdict: [reproduced]}").replace("changes_requested: implement", "changes_requested: repro"));
+  writeFileSync(join(dir, "checks.ts"), "baseline\n");
+  commitAll(dir, "bugfix workflow and tracked source");
+  const task = readyTask(dir, { workflow: "bugfix" });
+  run(dir, task, "reproduced", (cwd) => {
+    writeFileSync(join(cwd, "checks.ts"), "baseline\n// @ts-ignore\n");
+    writeFileSync(join(cwd, "repro.ts"), "test.skip('repro')\n".repeat(11));
+    writeFileSync(join(cwd, "notes.md"), "@Disabled\n");
+  });
+  run(dir, task, "pass", (cwd) => writeFileSync(join(cwd, "review.ts"), "review fix\n"));
+  writeFileSync(join(worktreeOf(dir, task), "outside.ts"), "@Ignore\n");
+  assert.equal(closeTask(dir, task.id, { result: "核验完成", paths: [] }).kind, "done");
+  const preview = knit(dir, "deliver", task.id, "--preview");
+  assert.equal(preview.code, 0, preview.stderr);
+  assert.match(preview.stdout, /^  repro\.ts$/m);
+  assert.match(preview.stdout, /review\.ts（审查改过）/);
+  assert.match(preview.stdout, /疑似削弱门禁的改动（前 10 条，共 12 条）/);
+  assert.match(preview.stdout, /checks\.ts:2 @ts-ignore/);
+  assert.match(preview.stdout, /repro\.ts:9 test\.skip/);
+  assert.doesNotMatch(preview.stdout, /repro\.ts:10|@Disabled|@Ignore/);
+});
+
 test("未归属改动保留全部有序路径，提示只列前十处", (t) => {
   const dir = gitProject(t);
   const task = doneTask(dir);

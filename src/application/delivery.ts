@@ -10,6 +10,7 @@ import { currentStatus, recordedPaths, renderTaskDocument, renderTaskRecord, typ
 import { moveDirectory, removeCopy } from "../infrastructure/fs.js";
 import { gitSync } from "../infrastructure/process.js";
 import { loadConfig } from "./project-config.js";
+import { inspectChangePatch } from "./review-changes.js";
 import { cleanArchivedRuns } from "./runtime-cleanup.js";
 import { RUNS_DIR } from "./run-prepare.js";
 import { withTaskWriteLock } from "./run-control.js";
@@ -28,11 +29,12 @@ export interface DeliveryPreview {
   readonly commit: {
     readonly files: readonly {
       readonly path: string;
-      /** 给出过结论的执行改过它。 */
+      /** 给出 pass 或 changes_requested 的执行改过它。 */
       readonly reviewed: boolean;
       /** 最后一次审查通过之后它又变了：这部分改动审查没有看过。 */
       readonly changedAfterReview: boolean;
     }[];
+    readonly gateNotice: string;
     /** 任务目录没有被 Git 忽略，会跟着提交。 */
     readonly taskDir: boolean;
     /** 记录里现在没有改动的路径。 */
@@ -231,14 +233,15 @@ export function changedAmong(root: string, paths: readonly string[]): string[] {
 }
 
 function workspaceChanges(root: string, paths: readonly string[], forCommit = false): {
-  files: string[]; unstageOnly: string[]; submodules: Set<string>; indexChanges: string[];
+  files: string[]; unstageOnly: string[]; submodules: Set<string>; untracked: Set<string>; indexChanges: string[];
 } {
   const files: string[] = [];
   const unstageOnly: string[] = [];
   const submodules = new Set<string>();
+  const untracked = new Set<string>();
   // 不带路径时 Git 会列出整个工作区。
   const indexChanges: string[] = [];
-  if (!paths.length) return { files, unstageOnly, submodules, indexChanges };
+  if (!paths.length) return { files, unstageOnly, submodules, untracked, indexChanges };
   // status 不接受从 stdin 传路径，将过长的查询拆开，合并重叠目录的结果。
   if (paths.length > 1 && Buffer.byteLength(paths.join("\0")) > 64 * 1024) {
     const mid = Math.ceil(paths.length / 2);
@@ -248,13 +251,17 @@ function workspaceChanges(root: string, paths: readonly string[], forCommit = fa
       files: [...new Set([...left.files, ...right.files])].sort(),
       unstageOnly: [...new Set([...left.unstageOnly, ...right.unstageOnly])].sort(),
       submodules: new Set([...left.submodules, ...right.submodules]),
+      untracked: new Set([...left.untracked, ...right.untracked]),
       indexChanges: [...new Set([...left.indexChanges, ...right.indexChanges])],
     };
   }
   const status = gitSync(["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--no-renames", "--ignore-submodules=dirty", "-uall", "--", ...paths], root);
   if (status.code !== 0) throw new DeliveryGitError(gitError("status", status));
   for (const entry of status.stdout.split("\0")) {
-    if (entry.startsWith("? ")) files.push(entry.slice(2));
+    if (entry.startsWith("? ")) {
+      untracked.add(entry.slice(2));
+      files.push(entry.slice(2));
+    }
     if (!entry.startsWith("1 ") && !entry.startsWith("u ")) continue;
     // 普通条目和未合并条目的路径分别从第 9 和第 11 字段开始；路径本身可以含空格。
     const fields = entry.split(" ");
@@ -270,7 +277,7 @@ function workspaceChanges(root: string, paths: readonly string[], forCommit = fa
     }
     files.push(path);
   }
-  return { files: [...new Set(files)].sort(), unstageOnly: [...new Set(unstageOnly)].sort(), submodules, indexChanges };
+  return { files: [...new Set(files)].sort(), unstageOnly: [...new Set(unstageOnly)].sort(), submodules, untracked, indexChanges };
 }
 
 /** 交付会做什么；只读。 */
@@ -290,8 +297,8 @@ export function previewDelivery(root: string, stored: StoredTask, autoMerge?: bo
 
   const runs = stored.record?.runs ?? [];
   const recorded = stored.record === null ? [] : recordedPaths(stored.record);
-  const reviewed = new Set(runs.filter((run) => run.verdict !== null).flatMap((run) => run.changedPaths));
-  const { files: dirty, submodules } = workspaceChanges(workspace, ["."]);
+  const reviewed = new Set(runs.filter((run) => run.verdict === "pass" || run.verdict === "changes_requested").flatMap((run) => run.changedPaths));
+  const { files: dirty, submodules, untracked } = workspaceChanges(workspace, ["."]);
   const pathspecs = new Set(recorded.map((path) => posix.normalize(path)));
   const dirtyPaths = new Set<string>();
   const files = dirty.filter((path) => {
@@ -316,12 +323,14 @@ export function previewDelivery(root: string, stored: StoredTask, autoMerge?: bo
       : null;
   const matching = passed === null ? null : matchingFingerprints(workspace, files, passed);
   const taskDir = !ignored(workspace, `${stored.dir}/task.md`, `${archiveDir}/task.md`);
+  const candidates = dirty.filter((path) => included.has(path) || (taskDir && path.startsWith(`${stored.dir}/`)));
   const outsideTask = (path: string) => !path.startsWith(`${stored.dir}/`) && !path.startsWith(RUNTIME_PREFIX);
   return {
     archiveDir,
     archiveRoot: taskDir ? workspace : root,
     worktree,
     commit: {
+      gateNotice: inspectChangePatch(workspace, candidates.filter((path) => !untracked.has(path)), candidates.filter((path) => untracked.has(path))).notice,
       files: files.map((path) => ({
         path,
         reviewed: reviewed.has(path),

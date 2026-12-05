@@ -553,11 +553,12 @@ test("单次审查依据来自本轮报告，报告缺失时仍能核对结论",
   const next = `主会话下一步：核对之后运行 knit_task action=close taskId=${task.id} result=<总结>`;
   const report = `${RUNS_DIR}/${run.id}/report.md`;
   assert.deepEqual(bridge.messages[0].message.content.split("\n"), [
-    ...result, "依据：node --test → tests 2 / pass 2 / fail 0，退出码 0，符合要求。", next, `报告：${report}`,
+    ...result, "依据：node --test → tests 2 / pass 2 / fail 0，退出码 0，符合要求。",
+    "留意：仅验收了临时 Git 仓库。 · 还需核对生产配置。", next, `报告：${report}`,
   ]);
   await ended(dir, task);
   const { status } = buildSessionContext(dir, task.id).task;
-  writeFileSync(join(dir, report), '```json\n{"verdict":"pass"}\n```');
+  writeFileSync(join(dir, report), '## Attention\n- 无\n\n```json\n{"verdict":"pass"}\n```');
   assert.deepEqual(await piNoticeLines(dir, status), [...result, next, `报告：${report}`]);
   rmSync(join(dir, report));
   assert.deepEqual(await piNoticeLines(dir, status), [...result, next, `日志：${RUNS_DIR}/${run.id}/worker.log`]);

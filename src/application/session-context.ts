@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { TaskRecord } from "../contracts/task.js";
 import { PITFALLS_PATH } from "../domain/pitfalls.js";
 import { batchOf, lastPassedReview, nextStep, sessionStage } from "../domain/progress.js";
-import { verificationEvidence } from "../domain/report.js";
+import { attentionSummary, verificationEvidence } from "../domain/report.js";
 import { standardsForStage, type Standard } from "../domain/standards.js";
 import { currentStatus, type TaskDocument } from "../domain/task.js";
 import { draftReadinessOf } from "../domain/task-requirements.js";
@@ -231,8 +231,10 @@ export async function piNoticeLines(root: string, task: SessionTaskStatus): Prom
     const run = member.run;
     const report = member.report === null ? null : await readFile(join(root, member.report), "utf8").catch(() => null);
     const evidence = report !== null && run.failure === null ? verificationEvidence(report) : null;
+    const attention = report !== null && run.failure === null && run.verdict !== null ? attentionSummary(report) : "";
     const name = batch ? run.executor ?? run.id : task.stageName;
-    const result = [`${name}（${run.agent}，${run.id}）：${noticeResult(member)}`, ...(evidence ? [`依据：${evidence}`] : [])];
+    const result = [`${name}（${run.agent}，${run.id}）：${noticeResult(member)}`, ...(evidence ? [`依据：${evidence}`] : []),
+      ...(attention ? [`留意：${attention}`] : [])];
     const locations = [
       ...(report === null ? [] : [`报告：${member.report}`]),
       ...(member.workerLog && (report === null || run.failure !== null) ? [`日志：${member.workerLog}`] : []),

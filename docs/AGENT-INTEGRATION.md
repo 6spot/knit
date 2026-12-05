@@ -48,11 +48,14 @@
 ```yaml
 version: 1
 stages:
-  - id: inspect
+  inspect:
     agent: antigravity
     tools: [read]
     report:
       summary: string
+workflows:
+  inspection:
+    stages: [inspect]
 ```
 
 ## 4. 验收与留证

@@ -11,7 +11,7 @@ import { PITFALLS_PATH } from "../domain/pitfalls.js";
 import { standardsForStage, type Standard } from "../domain/standards.js";
 import { referencesOf, sectionOf, type TaskDocument, type TaskReference } from "../domain/task.js";
 import type { WorkflowStage } from "../domain/workflow.js";
-import { gitSync } from "../infrastructure/process.js";
+import type { reviewChanges } from "./review-changes.js";
 import { InfrastructureError } from "../infrastructure/fs.js";
 import { projectRelative, safeJoin } from "../infrastructure/paths.js";
 import { DEFAULT_HANDOFF_LIMITS, loadStandards, type HandoffLimits } from "./project-config.js";
@@ -193,25 +193,6 @@ function attachmentNotice(bytes: number, used: number, limits: HandoffLimits, ca
   return null;
 }
 
-const MAX_DIFF_BYTES = 8192;
-
-/** 准备命令完成后，在同批审查者共用的 Worktree 读取一次。 */
-export function reviewChanges(worktree: string, paths?: readonly string[]) {
-  if (paths?.length === 0) return null;
-  const pathspec = ["--", ...(paths ?? [])];
-  const gitArgs = ["--literal-pathspecs", "-c", "core.quotePath=false"];
-  const diffArgs = [...gitArgs, "diff", "--no-color", "--no-ext-diff", "--no-textconv"];
-  const stat = gitSync([...diffArgs, "--stat", "HEAD", ...pathspec], worktree);
-  const untracked = gitSync([...gitArgs, "ls-files", "--others", "--exclude-standard", ...pathspec], worktree);
-  if (stat.code !== 0 || untracked.code !== 0) throw new Error(`无法读取 Worktree 改动摘要：${stat.stderr}${untracked.stderr}`);
-  if (!stat.stdout && !untracked.stdout) return null;
-  const names = untracked.stdout.split("\n").filter(Boolean);
-  const listing = [...names.slice(0, 200), ...(names.length > 200 ? [`等共 ${names.length} 个文件`] : [])];
-  const summary = [stat.stdout.trimEnd(), listing.length && `未跟踪文件：\n${listing.join("\n")}`].filter(Boolean).join("\n\n");
-  const diff = stat.stdout ? gitSync([...diffArgs, "--unified=1", "HEAD", ...pathspec], worktree, MAX_DIFF_BYTES) : null;
-  return { summary, patch: diff === null ? "" : diff.code === 0 ? diff.stdout : null };
-}
-
 function reviewAttachment(changes: ReturnType<typeof reviewChanges>, limits: HandoffLimits, canExec: boolean) {
   if (!changes) return { summary: "", full: null };
   const block = (detail: string) => "\n\n" + render({ tag: "worktree-changes", attributes: { base: "HEAD" },
@@ -219,7 +200,7 @@ function reviewAttachment(changes: ReturnType<typeof reviewChanges>, limits: Han
   const hint = canExec ? "需要时在 Worktree 运行 git diff HEAD 查看补丁。" : "本环节无法自行运行 git diff HEAD；请调整 handoff 预算或精简改动。";
   return {
     summary: block(changes.patch === "" ? "" : hint),
-    full: changes.patch && Buffer.byteLength(changes.patch) <= Math.min(MAX_DIFF_BYTES, limits.fileBytes) ? block(changes.patch.replace(/\n$/, "")) : null,
+    full: changes.patch && Buffer.byteLength(changes.patch) <= limits.fileBytes ? block(changes.patch.replace(/\n$/, "")) : null,
   };
 }
 
