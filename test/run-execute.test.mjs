@@ -91,7 +91,7 @@ const execute = (dir, task, run) =>
 /** 补报和模型响应直接从带 verdict 的审查开始。环节推进另有完整的实现→审查用例。 */
 function reviewRun(dir, task) {
   writeFileSync(join(dir, ".knit/workflow.yaml"), [
-    "version: 1", "model: fake/model", "stages:", "  - id: review", "    prompt: .knit/agents/review.md",
+    "version: 1", "model: fake/model", "workflows: {feature: {stages: [review]}}", "stages:", "  review:", "    prompt: .knit/agents/review.md",
     "    tools: [read, write, exec]", "    report: {verdict: [pass, changes_requested, blocked]}", "",
   ].join("\n"));
   return reviewAgain(dir, task);
@@ -175,7 +175,7 @@ test("已登记的并行执行启动前，重载的同名环节允许写入时�
   const root = runProject(t);
   const task = readyTask(root);
   const path = join(root, ".knit/workflow.yaml");
-  const stage = "version: 1\nmodel: fake/model\nstages:\n  - id: review\n";
+  const stage = "version: 1\nmodel: fake/model\nworkflows: {feature: {stages: [review]}}\nstages:\n  review:\n";
   writeFileSync(path, `${stage}    tools: [read]\n    executors: [{id: a}, {id: b}]\n`);
   const prepared = prepareRun({ root, taskId: task.id, workflow: workflowOf(root), config: loadConfig(root).config, model: null });
   assert.deepEqual(prepared.problems, []);
@@ -217,7 +217,7 @@ for (const verdict of ["pass", ""]) {
   test(`单执行器报告中未声明的 verdict ${JSON.stringify(verdict)} 不产生审查结论`, async (t) => {
     const dir = runProject(t);
     const task = readyTask(dir);
-    writeFileSync(join(dir, ".knit/workflow.yaml"), "version: 1\nmodel: fake/model\nstages:\n  - id: collect\n    report: {summary: string}\n");
+    writeFileSync(join(dir, ".knit/workflow.yaml"), "version: 1\nmodel: fake/model\nworkflows: {feature: {stages: [collect]}}\nstages:\n  collect:\n    report: {summary: string}\n");
     const run = prepare(dir, task);
     const report = `资料收集完毕。\n\n\`\`\`json\n${JSON.stringify({ summary: "已收集", note: "见附件", verdict })}\n\`\`\``;
     const pi = fakePi(t);
@@ -406,7 +406,7 @@ test("审查 API 失败、报告失败后重派恢复原生会话，最后才计
   const task = readyTask(dir);
   const pi = fakePi(t);
   const file = join(dir, ".knit/workflow.yaml");
-  writeFileSync(file, "version: 1\nmodel: fake/model\nstages:\n  - id: review\n    resume: true\n    maxVisits: 0\n    report: {verdict: [pass, changes_requested, blocked]}\n");
+  writeFileSync(file, "version: 1\nmodel: fake/model\nworkflows: {feature: {stages: [review]}}\nstages:\n  review:\n    resume: true\n    maxVisits: 0\n    report: {verdict: [pass, changes_requested, blocked]}\n");
   const first = prepare(dir, task);
   pi.script({ nativeSession: true, modelError: "HTTP 429", writes: [{ path: "partial.txt", content: "partial work\n" }] });
   assert.deepEqual(await execute(dir, task, first), []);
@@ -453,7 +453,7 @@ for (const mode of ["deleted", "rejected"]) {
     const task = readyTask(dir);
     const pi = fakePi(t);
     const file = join(dir, ".knit/workflow.yaml");
-    writeFileSync(file, readFileSync(file, "utf8").replace("  - id: implement", "  - id: implement\n    resume: true"));
+    writeFileSync(file, readFileSync(file, "utf8").replace("  implement:", "  implement:\n    resume: true"));
     pi.script({ nativeSession: true, modelError: "HTTP 429" });
     assert.deepEqual(await execute(dir, task, prepare(dir, task)), []);
     const prior = lastRun(dir, task);
@@ -479,7 +479,7 @@ test("模型失败同时发生违规时保留违规原因，不恢复该会话",
   const task = readyTask(dir);
   const pi = fakePi(t);
   const file = join(dir, ".knit/workflow.yaml");
-  writeFileSync(file, readFileSync(file, "utf8").replace("  - id: implement", "  - id: implement\n    resume: true"));
+  writeFileSync(file, readFileSync(file, "utf8").replace("  implement:", "  implement:\n    resume: true"));
   pi.script({ nativeSession: true, modelError: "HTTP 429", writes: [{ path: ".knit/config.json", content: "{}" }] });
   assert.deepEqual(await execute(dir, task, prepare(dir, task)), []);
   const prior = lastRun(dir, task);

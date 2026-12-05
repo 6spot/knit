@@ -5,7 +5,7 @@
  *
  * 约定：
  * - 注释不属于配置值，也不参与任何比较。
- * - `stages` 的顺序就是流转顺序；`discuss`／`deliver` 是内置锚点，不写进 stages。
+ * - 各工种 `stages` 的顺序就是流转顺序；`discuss`／`deliver` 是内置锚点，不写进 stages。
  * - `tools` 不写或写标量 `all`（大小写不敏感）表示全部能力放开；空数组 `[]` 表示全部禁用；
  *   非空数组是白名单，列表里不能混入 `all`。多执行器并行时必须显式列出能力且不得包含 `write`。
  * - `report` 的值可以是 string／string[]／paths／bool，或非空字符串枚举数组。
@@ -133,7 +133,6 @@ export const WorkflowExecutorConfigSchema = obj({
 
 /** 单个阶段；未知字段视为拼写错误，整体判为非法配置。 */
 export const WorkflowStageConfigSchema = obj({
-  id: str({ pattern: WORKFLOW_STAGE_ID_PATTERN }),
   name: opt(str()),
   description: opt(str()),
   resume: opt(bool()),
@@ -159,7 +158,14 @@ export const WorkflowConfigSchema = obj({
   thinking: opt(ThinkingLevelSchema),
   /** 返工上限：没写 maxVisits 的环节用它；不写是 DEFAULT_MAX_REPAIR_ROUNDS。 */
   maxRepairRounds: opt(int({ minimum: 0 })),
-  stages: arr(WorkflowStageConfigSchema, { minItems: 1 }),
+  stages: map(WorkflowStageConfigSchema),
+  workflows: map(obj({
+    name: opt(str()),
+    description: opt(str()),
+    worktree: opt(bool()),
+    stages: arr(str({ minLength: 1 }), { minItems: 1 }),
+  })),
+  defaultWorkflow: opt(str({ minLength: 1 })),
 });
 export type WorkflowConfig = Static<typeof WorkflowConfigSchema>;
 
@@ -173,6 +179,9 @@ export const WORKFLOW_ISSUE_CODES = [
   "invalid_structure",
   "unsupported_version",
   "empty_stages",
+  "invalid_workflow_id",
+  "unknown_workflow",
+  "unknown_stage",
   "invalid_stage_id",
   "reserved_stage_id",
   "duplicate_stage_id",

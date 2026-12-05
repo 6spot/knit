@@ -6,15 +6,16 @@ import { parseWorkflow } from "../dist/domain/workflow.js";
 const DIGEST = "sha256:now";
 
 function workflowOf(lines) {
-  const parsed = parseWorkflow(["version: 1", "stages:", ...lines, ""].join("\n"));
+  const ids = lines.flatMap((line) => /^  ([\w-]+):/.exec(line)?.slice(1) ?? []);
+  const parsed = parseWorkflow(["version: 1", "stages:", ...lines, `workflows: {feature: {stages: [${ids.join(", ")}]}}`].join("\n"));
   assert.deepEqual(parsed.validation.issues, []);
-  return parsed.workflow;
+  return parsed.workflow.workflows.feature;
 }
 
-const REVIEW = ["  - id: review", "    report:", "      verdict: [pass, changes_requested, blocked]"];
-const PLAIN = workflowOf(["  - id: implement", ...REVIEW]);
+const REVIEW = ["  review:", "    report:", "      verdict: [pass, changes_requested, blocked]"];
+const PLAIN = workflowOf(["  implement: {}", ...REVIEW]);
 const JUMPING = workflowOf([
-  "  - id: implement",
+  "  implement: {}",
   ...REVIEW,
   "    onVerdict:",
   "      changes_requested: implement",
@@ -45,6 +46,18 @@ const stepOf = (workflow, verification, record) => {
   return step.stage.id;
 };
 
+test("bugfix 的所有验证方式均运行复现，只有 independent 进入审查", () => {
+  const route = workflowOf(["  repro:", "    report: {verdict: [reproduced, not_reproduced, blocked]}",
+    "    onVerdict: {not_reproduced: deliver}", "  implement: {}", ...REVIEW]);
+  for (const verification of ["none", "self", "independent"]) {
+    const reproduced = runOf("repro", { verdict: "reproduced" });
+    assert.equal(stepOf(route, verification, recordOf()), "repro");
+    assert.equal(stepOf(route, verification, recordOf(runOf("repro", { verdict: "not_reproduced" }))), "close");
+    assert.equal(stepOf(route, verification, recordOf(reproduced)), "implement");
+    assert.equal(stepOf(route, verification, recordOf(reproduced, runOf("implement"))), verification === "independent" ? "review" : "close");
+  }
+});
+
 test("按顺序往下走", () => {
   const implemented = recordOf(runOf("implement"));
   const passed = recordOf(runOf("implement"), runOf("review", { verdict: "pass" }));
@@ -71,16 +84,15 @@ test("按结论跳转", () => {
   assert.equal(stepOf(JUMPING, "independent", reviewed("blocked")), "review");
   // 没有写去向的结论按顺序走
   assert.equal(stepOf(JUMPING, "independent", reviewed("pass")), "close");
-  // 去向按全部环节找：不走审查环节的任务也跟着结论走
-  assert.equal(stepOf(JUMPING, "self", reviewed("blocked")), "review");
+  assert.equal(stepOf(JUMPING, "self", reviewed("blocked")), "close");
 
   const toDeliver = workflowOf([
-    "  - id: triage",
+    "  triage:",
     "    report:",
     "      verdict: [skip, go]",
     "    onVerdict:",
     "      skip: deliver",
-    "  - id: implement",
+    "  implement: {}",
   ]);
   assert.equal(stepOf(toDeliver, "independent", recordOf(runOf("triage", { verdict: "skip" }))), "close");
   assert.equal(stepOf(toDeliver, "independent", recordOf(runOf("triage", { verdict: "go" }))), "implement");
@@ -88,8 +100,8 @@ test("按结论跳转", () => {
 
 test("未结束批次在重新确认需求或删除环节后仍在跑，无结论环节按全员执行结果推进", () => {
   const workflow = workflowOf([
-    "  - id: check", "    tools: [read]", "    executors: [{id: a}, {id: b}]", "    report: {note: string}",
-    "  - id: implement",
+    "  check:", "    tools: [read]", "    executors: [{id: a}, {id: b}]", "    report: {note: string}",
+    "  implement: {}",
   ]);
   const record = recordOf(
     runOf("check", { id: "r-a", executor: "a", batchId: "b-1", verdict: "pass" }),
@@ -106,17 +118,17 @@ test("未结束批次在重新确认需求或删除环节后仍在跑，无结�
 
 test("批次全员通过按 pass 跳转，修改流程后仍须裁决已入账的分歧", () => {
   const workflow = workflowOf([...REVIEW, "    tools: [read]", "    executors: [{id: a}, {id: b}]",
-    "    onVerdict: {pass: deliver}", "  - id: assemble"]);
+    "    onVerdict: {pass: deliver}", "  assemble: {}"]);
   const record = recordOf(
     runOf("review", { id: "r-a", batchId: "b-1", verdict: "pass", endedAt: "2026-11-15T01:15:00.000Z" }),
     runOf("review", { id: "r-b", batchId: "b-1", verdict: "pass" }),
   );
   assert.equal(stepOf(workflow, "independent", record), "close");
-  const sequential = workflowOf([...REVIEW, "    tools: [read]", "    executors: [{id: a}, {id: b}]", "  - id: assemble"]);
+  const sequential = workflowOf([...REVIEW, "    tools: [read]", "    executors: [{id: a}, {id: b}]", "  assemble: {}"]);
   assert.equal(stepOf(sequential, "independent", record), "assemble");
   assert.equal(lastPassedReview(record).id, "r-a");
   record.runs[1].verdict = "changes_requested";
-  for (const updated of [workflow, workflowOf(["  - id: review"]), workflowOf(["  - id: implement"])]) {
+  for (const updated of [workflow, workflowOf(["  review: {}"]), workflowOf(["  implement: {}"])]) {
     const step = nextStep(updated, "independent", record);
     assert.equal(step.kind, "arbitrate");
     assert.deepEqual(step.reports.map(({ run }) => run.id), ["r-a", "r-b"]);
@@ -155,10 +167,10 @@ function repairWorkflow(implement = []) {
   const parsed = parseWorkflow(
     [
       "version: 1",
-      "stages:",
-      "  - id: implement",
+      "workflows: {feature: {stages: [implement, review]}}", "stages:",
+      `  implement:${implement.length ? "" : " {}"}`,
       ...implement,
-      "  - id: review",
+      "  review:",
       "    report:",
       "      verdict: [pass, changes_requested, blocked]",
       "    onVerdict:",
@@ -168,7 +180,7 @@ function repairWorkflow(implement = []) {
     ].join("\n"),
   );
   assert.deepEqual(parsed.validation.issues, []);
-  return parsed.workflow;
+  return parsed.workflow.workflows.feature;
 }
 /** 实现、审查交替各做 `rounds` 次，每次审查的结论都是 changes_requested。 */
 const rounds = (count) =>
@@ -237,7 +249,7 @@ test("续聊阻断标记优先于失败文案，缺少恢复标识也会阻断�
 });
 
 test("连续失败的审查续聊不消耗返工次数，也不提前通过", () => {
-  const workflow = workflowOf(["  - id: implement", ...REVIEW, "    maxVisits: 0"]);
+  const workflow = workflowOf(["  implement: {}", ...REVIEW, "    maxVisits: 0"]);
   const implement = runOf("implement");
   const target = { stage: "review", agent: "pi" };
   const failed = ["执行者出错：HTTP 429", "报告读不出来：缺少 json"].map((failure) => runOf("review", { failure, resumeId: "same" }));

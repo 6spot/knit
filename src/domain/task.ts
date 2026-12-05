@@ -71,6 +71,7 @@ export function renderTaskDocument(document: TaskDocument): string {
       title: source.title,
       status: source.status,
       stage: source.stage,
+      workflow: source.workflow,
       verification: source.verification,
       parent: source.parent,
       dependsOn: source.dependsOn,

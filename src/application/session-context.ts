@@ -8,7 +8,7 @@ import { verificationEvidence } from "../domain/report.js";
 import { standardsForStage, type Standard } from "../domain/standards.js";
 import { currentStatus, type TaskDocument } from "../domain/task.js";
 import { draftReadinessOf } from "../domain/task-requirements.js";
-import type { WorkflowDefinition } from "../domain/workflow.js";
+import { selectWorkflow, type WorkflowDefinition } from "../domain/workflow.js";
 import { renderStandard } from "./handoff.js";
 import { loadStandards, readWorkflow } from "./project-config.js";
 import { atomicWrite, readWithVersion } from "../infrastructure/fs.js";
@@ -36,7 +36,9 @@ export function draftNextAction(draft: ReturnType<typeof draftReadinessOf>, id: 
 }
 
 /** context、run status 和 run wait 展示同一份状态。 */
-export function buildTaskStatus(root: string, dir: string | null, workflow: WorkflowDefinition, document: TaskDocument, record: TaskRecord, batchId?: string) {
+export function buildTaskStatus(root: string, dir: string | null, definition: WorkflowDefinition, document: TaskDocument, record: TaskRecord, batchId?: string) {
+  const workflow = selectWorkflow(definition, document.frontmatter.workflow);
+  if (workflow instanceof Error) return workflow;
   const display = shownStatus(document, record);
   const status = display.status;
   const active = record.runs.find((run) => run.endedAt === null);
@@ -68,7 +70,7 @@ export function buildTaskStatus(root: string, dir: string | null, workflow: Work
   };
 }
 
-export type SessionTaskStatus = ReturnType<typeof buildTaskStatus>;
+export type SessionTaskStatus = Exclude<ReturnType<typeof buildTaskStatus>, Error>;
 
 export function buildSessionContext(root: string, id?: string, cacheCommit = false) {
   const loaded = id === undefined ? null : readTask(root, id);
@@ -80,7 +82,8 @@ export function buildSessionContext(root: string, id?: string, cacheCommit = fal
   if (loaded === null || workflow === null) return { kind: "context", discussion: discussionStandards, task: null } as const;
   const { document, record, stored } = loaded.task;
   const status = buildTaskStatus(root, stored.dir, workflow.workflow, document, record);
-  const stage = sessionStage(workflow.workflow, document.frontmatter.verification, record, status.status);
+  if (status instanceof Error) return { kind: "refused", problems: [status.message] } satisfies TaskRefusal;
+  const stage = sessionStage(status.workflow, document.frontmatter.verification, record, status.status);
   // 主会话总有讨论规范；避坑清单只出现一次，取所选任务当前环节的分区。
   const discussion = stage === null || stage === "discuss" ? discussionStandards
     : discussionStandards.filter((standard) => standard.path !== PITFALLS_PATH);
@@ -188,6 +191,7 @@ function nextActions(task: SessionTaskStatus, dispatchMode?: DispatchMode): stri
 export function statusLines(task: SessionTaskStatus, dispatchMode?: DispatchMode): string[] {
   return [
     `任务: ${task.frontmatter.title}（${task.frontmatter.id}）`,
+    `工种: ${task.workflow.id}`,
     `状态: ${task.statusText}`,
     ...(task.worktree === null ? [] : [`${task.record.worktreeEnabled === false ? "项目当前检出" : "Worktree"}: ${task.worktree.path}（${task.worktree.branch}）`]),
     ...(task.members.length ? task.members.flatMap((member) => [

@@ -49,6 +49,15 @@ test("在空目录里初始化", (t) => {
   const dir = emptyDir(t);
   const result = knit(dir, "init");
   assert.equal(result.code, 0, result.stderr);
+  for (const role of ["implement", "review", "repro", "investigate"]) {
+    assert.equal(readFileSync(join(dir, ".knit/agents", role + ".md"), "utf8"), template("agents/" + role + ".md"));
+  }
+  const validation = knit(dir, "workflow", "validate");
+  assert.equal(validation.code, 0, validation.stderr);
+  const shown = knit(dir, "workflow", "show").stdout;
+  assert.match(shown, /feature（功能开发） \[默认\].*讨论 → 实现 → 审查 → 收尾/);
+  assert.match(shown, /bugfix（缺陷修复）.*讨论 → 复现 → 实现 → 审查 → 收尾/);
+  assert.match(shown, /investigate（只读调研） worktree=false.*讨论 → 调研 → 收尾/);
   const [taskFile] = taskFiles(dir);
   const task = readFileSync(join(dir, taskFile), "utf8");
   const frontmatter = parseTaskDocument(task).document.frontmatter;
@@ -392,13 +401,13 @@ test("流程模板通过校验", () => {
   const { workflow, validation } = parseWorkflow(template("workflow.yaml"));
   assert.deepEqual(validation.issues, []);
   assert.deepEqual(
-    workflow.stages.map((stage) => [stage.id, stage.model, stage.prompt, stage.resume]),
+    workflow.workflows.feature.stages.map((stage) => [stage.id, stage.model, stage.prompt, stage.resume]),
     [
       ["implement", null, ".knit/agents/implement.md", true],
       ["review", null, ".knit/agents/review.md", true],
     ],
   );
-  const review = workflow.stages[1];
+  const review = workflow.stages.review;
   assert.deepEqual(review.report, { verdict: ["pass", "changes_requested", "blocked"] });
   assert.deepEqual(review.onVerdict, { changes_requested: "implement", blocked: "review" });
   assert.notEqual(template("agents/implement.md").trim(), "");
@@ -554,7 +563,7 @@ test("共享钩子容器形状冲突或备份无法创建时，upgrade 在写项
 test("upgrade 保留有问题的流程，最后一次校验逐行诊断旧字段和 YAML 语法", (t) => {
   const dir = project(t);
   const file = join(dir, ".knit/workflow.yaml");
-  const old = "version: 1\nstages:\n  - id: implement\n    outdated: true\nretired: true\n";
+  const old = "version: 1\nstages:\n  implement:\n    outdated: true\nretired: true\nworkflows: {feature: {stages: [implement]}}\n";
   writeFileSync(file, old);
   const invalid = knit(dir, "upgrade");
   assert.equal(invalid.code, 1);

@@ -20,6 +20,7 @@ export const TaskFrontmatterSchema = obj({
   title: str({ minLength: 1 }),
   status: oneOf(TASK_STATUSES),
   stage: nullable(str({ pattern: WORKFLOW_STAGE_ID_PATTERN })),
+  workflow: opt(str({ pattern: WORKFLOW_STAGE_ID_PATTERN })),
   verification: oneOf(TASK_VERIFICATIONS),
   parent: nullable(str({ pattern: TASK_ID_PATTERN })),
   dependsOn: arr(str({ pattern: TASK_ID_PATTERN })),

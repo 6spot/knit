@@ -373,9 +373,9 @@ test("并行审查结束后通知一次，裁决用 stage 指定实现环节", a
   const launcher = join(outside, "pi");
   writeFileSync(launcher, `#!/bin/sh\nfor arg do\n  if [ "$arg" = slow ]; then export KNIT_FAKE_PI="$(dirname "$0")/slow.json"; fi\ndone\nexec "${FAKE_PI}" "$@"\n`, { mode: 0o755 });
   process.env.KNIT_PI_BIN = launcher;
-  writeFileSync(join(dir, ".knit/workflow.yaml"), ["version: 1", "stages:", "  - id: review", "    tools: [read]",
+  writeFileSync(join(dir, ".knit/workflow.yaml"), ["version: 1", "workflows: {feature: {stages: [review, implement]}}", "stages:", "  review:", "    tools: [read]",
     "    executors: [{id: first, model: fake/fast}, {id: second, model: fake/slow}]",
-    "    report: {verdict: [pass, changes_requested]}", "  - id: implement", "    model: fake/fast", "    tools: [read, write]", ""].join("\n"));
+    "    report: {verdict: [pass, changes_requested]}", "  implement:", "    model: fake/fast", "    tools: [read, write]", ""].join("\n"));
   const runs = () => JSON.parse(readFileSync(join(dir, task.dir, "record.json"), "utf8")).runs;
   const started = await bridge.tool("knit_run", { action: "start", taskId: task.id });
   assert.equal(started.isError, undefined, text(started));
@@ -455,7 +455,7 @@ test("并发时嵌套 bash 取消一批后仍显示另一批，knit_run 取消�
 
 test("Shell 派发先于等待完成，单成员取消随整批报告通知", async (t) => {
   const { dir, bridge, outside, task } = await notificationBridge(t, (outside) => ({ waitFor: join(outside, "release"), texts: ['```json\n{"verdict":"pass"}\n```'] }));
-  writeFileSync(join(dir, ".knit/workflow.yaml"), ["version: 1", "stages:", "  - id: review", "    tools: [read]",
+  writeFileSync(join(dir, ".knit/workflow.yaml"), ["version: 1", "workflows: {feature: {stages: [review]}}", "stages:", "  review:", "    tools: [read]",
     "    executors: [{id: first, model: fake/fast}, {id: second, model: fake/slow}]", "    report: {verdict: [pass, changes_requested]}", ""].join("\n"));
   const runs = () => JSON.parse(readFileSync(join(dir, task.dir, "record.json"))).runs;
   const start = await shell(bridge, dir, `knit run start ${task.id}`, "start");
@@ -504,7 +504,7 @@ test("宿主缺少 setWidget 时仍可派发，worker 意外退出时通知原�
 test("单次审查依据来自本轮报告，报告缺失时仍能核对结论", async (t) => {
   const sample = readFileSync(new URL("./fixtures/pi-notice/report.md", import.meta.url), "utf8");
   const { dir, bridge, task } = await notificationBridge(t, () => ({ texts: [sample] }));
-  writeFileSync(join(dir, ".knit/workflow.yaml"), "version: 1\nmodel: fake/review\nstages:\n  - id: review\n    name: 审查\n    report: {verdict: [pass]}\n");
+  writeFileSync(join(dir, ".knit/workflow.yaml"), "version: 1\nmodel: fake/review\nworkflows: {feature: {stages: [review]}}\nstages:\n  review:\n    name: 审查\n    report: {verdict: [pass]}\n");
   const started = await bridge.tool("knit_run", { action: "start", taskId: task.id });
   assert.equal(started.isError, undefined, text(started));
   await waitUntil(() => bridge.messages.length === 1, "单次审查结束");

@@ -1,6 +1,6 @@
 /** 从环节声明生成报告规则，并核对报告结尾 json 代码块里的字段。 */
 import { isReportEnum, type ReportFieldType } from "../contracts/workflow.js";
-import { workflowPrompts, type WorkflowDefinition, type WorkflowStage } from "./workflow.js";
+import { workflowPrompts, type WorkflowRoute, type WorkflowStage } from "./workflow.js";
 
 const unverified = /示例|举例|预期|期望|需求中的|如果|建议|计划|待验证|未验证|没有验证|待运行|(?:尚未|未|没有)(?:实际)?(?:运行|执行|测试)|沿用|上(?:次|轮|一轮)(?:的)?(?:结果|审查|报告|记录)|(?:验收要求|验收标准|完成条件)[：:]|(?:必须|须要|需要|应当|应该|应)通过/i;
 
@@ -43,7 +43,7 @@ const SCALAR_WORDING = {
 } as const;
 
 /** 接在系统提示末尾的一段；同样的输入得到逐字相同的输出。 */
-export function stageRules(workflow: WorkflowDefinition, stage: WorkflowStage, worktreeEnabled = true): string {
+export function stageRules(workflow: WorkflowRoute, stage: WorkflowStage, worktreeEnabled = true): string {
   // 和结束一次执行时核对的受保护文件是同一批。
   const guarded = [
     ".knit/standards/ 下的文件",

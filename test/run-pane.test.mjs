@@ -108,7 +108,7 @@ const fallbackReasons = {
 function resumeHistory(t) {
   const root = runProject(t);
   const workflowFile = join(root, ".knit/workflow.yaml");
-  writeFileSync(workflowFile, readFileSync(workflowFile, "utf8").replace("  - id: implement", "  - id: implement\n    resume: true")
+  writeFileSync(workflowFile, readFileSync(workflowFile, "utf8").replace("  implement:", "  implement:\n    resume: true")
     .replace("    name: 审查", "    name: 审查\n    executors: [{id: first}, {id: second}]").replace("    tools: [read, write, exec]\n    report:", "    tools: [read]\n    report:"));
   const workflow = parseWorkflow(readFileSync(workflowFile, "utf8")).workflow;
   const config = loadConfig(root).config;
@@ -417,7 +417,7 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
     const status = await rex.knit("run", "status", task.id);
     assert.equal(
       status.stdout,
-      `任务: 加问候语（${task.id}）\n状态: active(implement)\n${worktreeLine(dir, task)}` +
+      `任务: 加问候语（${task.id}）\n工种: feature\n状态: active(implement)\n${worktreeLine(dir, task)}` +
         `执行 ${run.id} 的进程已经不在了，没有正常结束；运行 knit run cancel ${task.id} 记为失败\nAgent: pi\n` +
         `日志: ${RUNS_DIR}/${run.id}/worker.log\n` +
         `窗格: Rex 里标着 knit ${run.id} 的浮动窗格还开着，执行者还在里面；knit run cancel 会把它一起停掉\n`,
@@ -532,7 +532,7 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
     check(`实现经双人审查返工，Pi 会话模式 ${mode}`, async (t) => {
       const root = runProject(suite);
       const file = join(root, ".knit/workflow.yaml");
-      writeFileSync(file, readFileSync(file, "utf8").replace("  - id: implement", "  - id: implement\n    resume: true")
+      writeFileSync(file, readFileSync(file, "utf8").replace("  implement:", "  implement:\n    resume: true")
         .replace("    name: 审查", "    name: 审查\n    executors: [{id: first}, {id: second}]").replace("    tools: [read, write, exec]\n    report:", "    tools: [read]\n    report:"));
       const task = readyTask(root);
       const rex = inRex(t, root, mode === "pane" ? {} : { REX_BLOCK: "" });

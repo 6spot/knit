@@ -100,7 +100,7 @@ test("各个状态给对应环节的规范", (t) => {
 test("Knit 审查通过后仍有环节待派发时，桌面原生收尾无需说明，CLI 继续提示派发", (t) => {
   const dir = runProject(t);
   const workflow = join(dir, ".knit/workflow.yaml");
-  writeFileSync(workflow, `${readFileSync(workflow, "utf8")}  - id: verify\n    name: 验收\n`);
+  writeFileSync(workflow, `${readFileSync(workflow, "utf8").replace("[implement, review]", "[implement, review, verify]")}  verify:\n    name: 验收\n`);
   const task = readyTask(dir);
   ranStage(dir, task.id, null);
   ranStage(dir, task.id, "pass");

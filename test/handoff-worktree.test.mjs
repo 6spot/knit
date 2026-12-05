@@ -89,7 +89,7 @@ test("自定义审查环节的首次和续聊交接按本轮预算附上 Worktre
   const task = readyTask(root);
   nameMaterials(root, task, ["tracked.ts"]);
   const workflow = parseWorkflow(readFileSync(join(root, ".knit/workflow.yaml"), "utf8")
-    .replace("id: review", "id: inspect\n    resume: true").replace("blocked: review", "blocked: inspect")
+    .replace("[implement, review]", "[implement, inspect]").replace("  review:", "  inspect:\n    resume: true").replace("blocked: review", "blocked: inspect")
     .replaceAll("tools: [read, write, exec]", "tools: []")).workflow;
   const dispatch = (limits) => {
     const result = prepare(root, task, { workflow, ...(limits && { config: { handoff: limits } }) });

@@ -16,11 +16,11 @@ model: p/a
 thinking: high
 maxRepairRounds: 2
 stages:
-  - id: implement
+  implement:
     name: 实现
     prompt: .knit/agents/implement.md
     tools: [read, write, exec]
-  - id: review
+  review:
     name: 审查
     model: p/b
     thinking: off
@@ -33,6 +33,7 @@ stages:
     onVerdict:
       changes_requested: implement
       blocked: review
+workflows: {feature: {stages: [implement, review]}}
 `;
 
 /** 在临时目录里建一个项目；workflow 为 null 时不写流程文件。测试结束时删除。 */
@@ -56,7 +57,7 @@ test("配置正确：show 打印流程和两个环节，validate 退出码为 0"
   const show = run("show", dir);
   assert.equal(show.status, 0, show.stderr);
   const lines = show.stdout.split("\n");
-  assert.equal(lines[0], "流程: 讨论 → 实现 → 审查 → 收尾");
+  assert.equal(lines[0], "工种 feature [默认] 流程: 讨论 → 实现 → 审查 → 收尾");
   assert.ok(lines.includes("  1. implement（实现）"), show.stdout);
   assert.ok(lines.includes("  2. review（审查）"), show.stdout);
   assert.ok(lines.includes("     角色文件: .knit/agents/review.md"), show.stdout);
@@ -70,7 +71,7 @@ test("配置正确：show 打印流程和两个环节，validate 退出码为 0"
 
   const validate = run("validate", dir);
   assert.equal(validate.status, 0, validate.stderr);
-  assert.equal(validate.stdout, "配置有效\n流程: 讨论 → 实现 → 审查 → 收尾\n");
+  assert.equal(validate.stdout, "配置有效\n工种 feature [默认] 流程: 讨论 → 实现 → 审查 → 收尾\n");
 });
 
 test("validate 从 Git 子目录读取流程，--env 汇总相同工具组合，两种调用都只读", (t) => {
@@ -91,7 +92,7 @@ test("validate 从 Git 子目录读取流程，--env 汇总相同工具组合，
   const before = snapshot();
   const plain = run("validate", bin, [], { PATH: join(dir, ".knit") });
   assert.equal(plain.status, 0, plain.stderr);
-  assert.equal(plain.stdout, "配置有效\n流程: 讨论 → 实现 → 审查 → 收尾\n");
+  assert.equal(plain.stdout, "配置有效\n工种 feature [默认] 流程: 讨论 → 实现 → 审查 → 收尾\n");
   assert.equal(plain.stderr, "");
   const env = { KNIT_SESSION_AGENT: "pi", KNIT_PI_BIN: "pi", PATH: `${bin}:${process.env.PATH}` };
   const result = run("validate", bin, ["--env"], env);
@@ -116,9 +117,9 @@ test("validate 从 Git 子目录读取流程，--env 汇总相同工具组合，
 
 const parallelWorkflow = `version: 1
 stages:
-  - id: implement
+  implement:
     tools: all
-  - id: review
+  review:
     tools: [read, exec]
     prompt: .knit/agents/review.md
     executors:
@@ -129,10 +130,11 @@ stages:
       - agent: antigravity
         model: gemini-reviewer
         thinking: high
+workflows: {feature: {stages: [implement, review]}}
 `;
 
 test("--env 一次报告配置、空仓库、两个并行客户端和缺模型的执行器", (t) => {
-  const dir = project(t, parallelWorkflow.replace("        model: provider/reviewer\n", "") + "        prompt: roles/agy.md\n");
+  const dir = project(t, parallelWorkflow.replace("        model: provider/reviewer\n", "").replace("        model: gemini-reviewer", "        model: gemini-reviewer\n        prompt: roles/agy.md"));
   mkdirSync(join(dir, "roles/agy.md"), { recursive: true });
   git(dir, "init", "-q");
   writeFileSync(join(dir, ".knit/config.json"), "{");
@@ -150,7 +152,7 @@ test("--env 一次报告配置、空仓库、两个并行客户端和缺模型�
 });
 
 test("--env 在非 Git 项目说明主会话可直接做，Pi 主会话模型可供派发", (t) => {
-  const dir = project(t, "version: 1\nstages:\n  - id: implement\n");
+  const dir = project(t, "version: 1\nstages:\n  implement: {}\nworkflows: {feature: {stages: [implement]}}\n");
   const result = run("validate", dir, ["--env"], {
     KNIT_SESSION_AGENT: "pi", PI_PROVIDER: "p", PI_MODEL: "a", KNIT_PI_BIN: process.execPath,
   });
@@ -163,7 +165,7 @@ test("--env 按当前宿主检查隐式 Antigravity，按工具组合复用版�
   const dir = gitProject(t);
   const agy = join(dir, "agy");
   writeFileSync(agy, '#!/bin/sh\n[ "$1" = --version ] && echo 1.10.0\n', { mode: 0o755 });
-  writeFileSync(join(dir, ".knit/workflow.yaml"), "version: 1\nstages:\n  - id: implement\n    tools: []\n  - id: review\n    tools: [exec]\n");
+  writeFileSync(join(dir, ".knit/workflow.yaml"), "version: 1\nstages:\n  implement:\n    tools: []\n  review:\n    tools: [exec]\nworkflows: {feature: {stages: [implement, review]}}\n");
   const result = run("validate", dir, ["--env"], { KNIT_SESSION_AGENT: "antigravity", KNIT_AGY_BIN: agy });
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stdout, /通过  antigravity tools=\[\]/);
@@ -175,7 +177,7 @@ test("--env 按当前宿主检查隐式 Antigravity，按工具组合复用版�
 test("--env 输出 Antigravity 版本预检的失败原因及最低版本修复提示", { skip: process.platform !== "darwin" }, (t) => {
   const dir = gitProject(t);
   const agy = join(dir, "agy");
-  writeFileSync(join(dir, ".knit/workflow.yaml"), "version: 1\nstages:\n  - id: review\n    agent: antigravity\n    tools: []\n");
+  writeFileSync(join(dir, ".knit/workflow.yaml"), "version: 1\nstages:\n  review:\n    agent: antigravity\n    tools: []\nworkflows: {feature: {stages: [review]}}\n");
   for (const [script, reason] of [
     ["echo 1.5.12", /需要 agy ≥ 1\.5\.13，当前版本为 1\.5\.12/],
     ["echo unknown", /无法识别 agy --version 输出：.*unknown/],
@@ -193,11 +195,11 @@ test("--env 输出 Antigravity 版本预检的失败原因及最低版本修复�
 test("--env 按实际入口复核隐式执行器的模型和 thinking", (t) => {
   const dir = gitProject(t);
   const file = join(dir, ".knit/workflow.yaml");
-  writeFileSync(file, "version: 1\nstages:\n  - id: implement\n    model: agy-model\n");
+  writeFileSync(file, "version: 1\nstages:\n  implement:\n    model: agy-model\nworkflows: {feature: {stages: [implement]}}\n");
   const pi = run("validate", dir, ["--env"], { KNIT_SESSION_AGENT: "pi", KNIT_PI_BIN: process.execPath });
   assert.equal(pi.status, 1);
   assert.match(pi.stdout, /失败  implement pi 模型：agy-model 要写成 provider\/模型/);
-  writeFileSync(file, "version: 1\nstages:\n  - id: implement\n    tools: []\n    model: provider/model\n    thinking: minimal\n");
+  writeFileSync(file, "version: 1\nstages:\n  implement:\n    tools: []\n    model: provider/model\n    thinking: minimal\nworkflows: {feature: {stages: [implement]}}\n");
   const agy = run("validate", dir, ["--env"], { KNIT_SESSION_AGENT: "antigravity", KNIT_AGY_BIN: join(dir, "absent") });
   assert.equal(agy.status, 1);
   assert.match(agy.stdout, /失败  implement antigravity 模型：provider\/model 要写成 Antigravity 模型 ID/);
@@ -208,11 +210,11 @@ test("只读审查可并列两个执行器，按各自的 Agent 展示模型、�
   const parsed = parseWorkflow(parallelWorkflow);
   assert.deepEqual(parsed.validation.issues, []);
   const prompt = ".knit/agents/review.md";
-  assert.deepEqual(parsed.workflow.stages[1].executors, [
+  assert.deepEqual(parsed.workflow.stages.review.executors, [
     { id: "pi-review", agent: "pi", model: "provider/reviewer", thinking: "minimal", prompt },
     { id: "executor-2", agent: "antigravity", model: "gemini-reviewer", thinking: "high", prompt },
   ]);
-  const dir = project(t, parallelWorkflow + "        prompt: roles/agy.md\n");
+  const dir = project(t, parallelWorkflow.replace("        model: gemini-reviewer", "        model: gemini-reviewer\n        prompt: roles/agy.md"));
   const validate = run("validate", dir);
   assert.equal(validate.status, 0, validate.stderr);
   const show = run("show", dir);
@@ -226,7 +228,7 @@ test("只读审查可并列两个执行器，按各自的 Agent 展示模型、�
   assert.doesNotMatch(show.stdout, /执行器: executor-1/);
   assert.match(show.stdout, /模型: （由派发入口决定，Pi 用 主会话模型，agy 用客户端缺省）/);
   assert.match(show.stdout, /思考等级: （由派发入口决定，Pi 用 主会话等级，agy 用客户端缺省）/);
-  const agy = run("show", project(t, "version: 1\nmodel: p/a\nthinking: off\nstages:\n  - id: review\n    agent: antigravity\n"));
+  const agy = run("show", project(t, "version: 1\nmodel: p/a\nthinking: off\nstages:\n  review:\n    agent: antigravity\nworkflows: {feature: {stages: [review]}}\n"));
   assert.equal(agy.status, 0, agy.stderr);
   assert.match(agy.stdout, /模型: （用 agy 的缺省）/);
   assert.match(agy.stdout, /思考等级: （用 agy 的缺省）/);
@@ -253,7 +255,7 @@ test("并行环节的工具、顶层冲突与执行器字段错误按源文件�
 });
 
 test("配置有问题：两个命令都在标准错误里给出行号，退出码为 1，不打印流程", (t) => {
-  const dir = project(t, "version: 1\nstages:\n  - id: Bad\n");
+  const dir = project(t, "version: 1\nstages:\n  Bad: {}\nworkflows: {feature: {stages: [Bad]}}\n");
   const preflight = run("validate", dir, ["--env"]);
   assert.equal(preflight.status, 1);
   assert.equal(preflight.stderr, run("validate", dir).stderr);

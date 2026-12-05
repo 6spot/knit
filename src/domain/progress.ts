@@ -2,7 +2,7 @@
 import { RUNS_DIR } from "../contracts/task.js";
 import type { TaskFrontmatter, TaskRecord, TaskRun, TaskStatus } from "../contracts/task.js";
 import { WORKFLOW_VERDICT_ANCHOR, type AgentName } from "../contracts/workflow.js";
-import type { WorkflowDefinition, WorkflowStage } from "./workflow.js";
+import type { WorkflowRoute, WorkflowStage } from "./workflow.js";
 
 /**
  * `close`：所有环节都做完了，交回主会话收尾。
@@ -74,7 +74,7 @@ export function dispatchLimit(record: TaskRecord, stage: WorkflowStage, previous
   return entries > stage.maxVisits ? { kind: "limit", stage, entries } : null;
 }
 export function nextStep(
-  workflow: WorkflowDefinition,
+  workflow: WorkflowRoute,
   verification: TaskFrontmatter["verification"],
   record: TaskRecord,
 ): NextStep {
@@ -105,7 +105,7 @@ export function nextStep(
  * `status` 是 `currentStatus` 算出来的状态。
  */
 export function sessionStage(
-  workflow: WorkflowDefinition,
+  workflow: WorkflowRoute,
   verification: TaskFrontmatter["verification"],
   record: TaskRecord,
   status: TaskStatus,
@@ -122,15 +122,14 @@ export function sessionStage(
 
 /** 按流程走到的下一个环节；没有就是所有环节都做完了。 */
 function stageAfter(
-  workflow: WorkflowDefinition,
+  workflow: WorkflowRoute,
   verification: TaskFrontmatter["verification"],
   last: TaskRun | undefined,
 ): WorkflowStage | undefined {
-  // 不要求独立审查的任务不进审查环节：声明了 verdict 的环节。
   const walked =
     verification === "independent"
       ? workflow.stages
-      : workflow.stages.filter((stage) => !Object.hasOwn(stage.report, "verdict"));
+      : workflow.stages.filter((stage) => !(Array.isArray(stage.report.verdict) && stage.report.verdict.includes("pass")));
   const index = last === undefined ? -1 : workflow.stages.findIndex((stage) => stage.id === last.stage);
   const current = workflow.stages[index];
   // 没有算数的执行，或者它所在的环节已经不在流程里：从头开始。
@@ -138,7 +137,6 @@ function stageAfter(
   const verdict = last.verdict;
   const target = verdict !== null && Object.hasOwn(current.onVerdict, verdict) ? current.onVerdict[verdict] : undefined;
   if (target === WORKFLOW_VERDICT_ANCHOR) return undefined;
-  // 结论的去向按流程里的全部环节找，不限于任务要走的。
-  if (target !== undefined) return workflow.stages.find((stage) => stage.id === target);
-  return workflow.stages.slice(index + 1).find((stage) => walked.includes(stage));
+  const start = target === undefined ? index + 1 : workflow.stages.findIndex((stage) => stage.id === target);
+  return workflow.stages.slice(start).find((stage) => walked.includes(stage));
 }

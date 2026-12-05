@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { WORKFLOW_CONFIG_PATH } from "../contracts/workflow.js";
-import { workflowPrompts, type WorkflowDefinition } from "../domain/workflow.js";
+import { workflowPrompts, type WorkflowRoute } from "../domain/workflow.js";
 import { digestOf, fileFacts, listFiles } from "../infrastructure/fs.js";
 import { projectRelative, safeJoin } from "../infrastructure/paths.js";
 import { gitSync } from "../infrastructure/process.js";
@@ -220,7 +220,7 @@ export function changesBetween(before: WorkspaceSnapshot, after: WorkspaceSnapsh
 }
 
 /** `changedPaths` 里执行者不能改的那些：规范、流程、配置，以及流程用到的角色文件。 */
-export function protectedChanges(changedPaths: readonly string[], workflow: WorkflowDefinition): string[] {
+export function protectedChanges(changedPaths: readonly string[], workflow: Pick<WorkflowRoute, "stages">): string[] {
   const prompts = new Set(workflowPrompts(workflow).map((path) => projectRelative(path)?.toLowerCase()));
   return changedPaths.filter((path) => {
     const lower = path.toLowerCase();

@@ -11,7 +11,7 @@ import { AGENT_SPECS, DEFAULT_AGENT, type AgentName, type ThinkingLevel, type To
 import { completedBatches, dispatchLimit, nextStep, resumeDecision, type NextStep } from "../domain/progress.js";
 import { stageRules } from "../domain/report.js";
 import { currentStatus, parseTaskDocument, recordedPaths, requirementDigest } from "../domain/task.js";
-import { validateAgentTarget, workflowPrompts, type WorkflowDefinition, type WorkflowExecutor, type WorkflowStage } from "../domain/workflow.js";
+import { selectWorkflow, type WorkflowRoute, validateAgentTarget, workflowPrompts, type WorkflowDefinition, type WorkflowExecutor, type WorkflowStage } from "../domain/workflow.js";
 import { atomicWrite } from "../infrastructure/fs.js";
 import { fileURLToPath } from "node:url";
 import { sha256Text } from "../contracts/primitives.js";
@@ -117,18 +117,20 @@ function prepareStage(input: PrepareRunInput, task: LoadedTask): PrepareRunResul
       `任务 ${taskId} 的执行 ${running.id} 还没有结束；等它结束，或运行 knit run cancel ${taskId}`,
     );
   }
-  const step = nextStep(input.workflow, document.frontmatter.verification, record);
+  const route = selectWorkflow(input.workflow, document.frontmatter.workflow);
+  if (route instanceof Error) return refuse(route.message);
+  const step = nextStep(route, document.frontmatter.verification, record);
   if (step.kind === "close") return refuse(`所有环节都做完了；核对之后运行 knit task close ${taskId}`);
-  if (step.kind === "limit") return refuse(...limitNotice(taskId, input.workflow, record, step));
+  if (step.kind === "limit") return refuse(...limitNotice(taskId, route, record, step));
   if (input.instruction !== undefined && !input.instruction.trim()) return refuse("主会话修改指令不能为空");
   if (input.stage !== undefined && step.kind !== "arbitrate") return refuse("只有批次等待主会话裁决时可以指定 --stage");
   if (step.kind === "arbitrate" && !input.instruction && !input.stage) return refuse(...arbitrationNotice(taskId, step));
   const stageId = input.stage ?? step.stage.id;
-  const stage = input.workflow.stages.find((item) => item.id === stageId);
+  const stage = route.stages.find((item) => item.id === stageId);
   if (!stage) return refuse(`流程里没有环节 ${stageId}`);
   if (step.kind === "arbitrate") {
     const limit = dispatchLimit(record, stage, step.reports[0]?.run.stage);
-    if (limit) return refuse(...limitNotice(taskId, input.workflow, record, limit));
+    if (limit) return refuse(...limitNotice(taskId, route, record, limit));
   }
   const targets = stage.executors.map((executor) => resolveExecutor(input, executor));
   const problems = targets.flatMap((target) => target.problem ? [target.problem] : []);
@@ -137,12 +139,12 @@ function prepareStage(input: PrepareRunInput, task: LoadedTask): PrepareRunResul
   if (gitSync(["rev-parse", "--verify", "--quiet", "HEAD"], root).code !== 0) {
     return refuse("这个 Git 仓库还没有提交；先提交一次，再派发执行者");
   }
-  return prepareExecutors(input, task, stage, targets);
+  return prepareExecutors(input, task, route, stage, targets);
 }
 
-function prepareExecutors(input: PrepareRunInput, task: LoadedTask, stage: WorkflowStage, targets: readonly ReturnType<typeof resolveExecutor>[]): PrepareRunResult {
+function prepareExecutors(input: PrepareRunInput, task: LoadedTask, route: WorkflowRoute, stage: WorkflowStage, targets: readonly ReturnType<typeof resolveExecutor>[]): PrepareRunResult {
   const { root, stored, document, record } = task;
-  const worktreeEnabled = record.worktreeEnabled ?? (record.runs.length > 0 || input.config.worktree?.enabled !== false);
+  const worktreeEnabled = record.worktreeEnabled ?? (record.runs.length > 0 || (route.worktree ?? input.config.worktree?.enabled ?? true));
   const worktree = taskCheckout(root, stored.dir, worktreeEnabled);
   const agents = [...new Set(targets.map((target) => target.agent))];
   const checkIsolation = () => agents.flatMap((agent) => input.checkAgent?.(agent, stage.tools, worktree) ?? []);
@@ -195,11 +197,11 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, stage: Workf
       if (unavailableAfterSetup.length) return refusePrepared(unavailableAfterSetup, true);
     }
     const changes = Object.hasOwn(stage.report, "verdict") ? reviewChanges(worktree.path, worktreeEnabled ? undefined : recordedPaths(record)) : null;
-    const snapshot = Buffer.from(`${JSON.stringify(takeSnapshot(worktree.path, workflowPrompts(input.workflow)))}\n`);
+    const snapshot = Buffer.from(`${JSON.stringify(takeSnapshot(worktree.path, workflowPrompts(route)))}\n`);
     runs.forEach((run, index) => {
       const dir = join(root, run.dir);
       mkdirSync(dir, { recursive: true });
-      const rules = stageRules(input.workflow, stage, worktreeEnabled);
+      const rules = stageRules(route, stage, worktreeEnabled);
       const handoff = handoffs[index]!;
       const system = `${handoff.systemPrompt}\n\n${rules}`;
       writeFileSync(join(dir, "system.md"), system);
@@ -295,7 +297,7 @@ function dependencyProblems(root: string, id: string): string[] {
  */
 export function limitNotice(
   taskId: string,
-  workflow: WorkflowDefinition,
+  workflow: WorkflowRoute,
   record: TaskRecord,
   step: Extract<NextStep, { kind: "limit" }>,
 ): string[] {

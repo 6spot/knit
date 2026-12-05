@@ -26,6 +26,34 @@ const workflowOf = (dir, edit = (text) => text) =>
   parseWorkflow(edit(readFileSync(join(dir, ".knit/workflow.yaml"), "utf8"))).workflow;
 const prepare = (dir, taskId, { model = null, thinking, workflow = workflowOf(dir) } = {}) =>
   prepareRun({ root: dir, taskId, workflow, config: loadConfig(dir).config, model, thinking });
+test("已确认任务的工种被移除时，状态和派发都指出可用工种", (t) => {
+  const dir = runProject(t);
+  const task = readyTask(dir);
+  const file = join(dir, ".knit/workflow.yaml");
+  writeFileSync(file, readFileSync(file, "utf8").replace("feature:", "refactor:"));
+  assert.deepEqual(prepare(dir, task.id).problems, ["工种 feature 不存在，可用工种：refactor"]);
+  const stored = findTask(dir, task.id);
+  const status = buildTaskStatus(dir, task.dir, workflowOf(dir), stored.document, stored.record);
+  assert.ok(status instanceof Error);
+  assert.equal(status.message, "工种 feature 不存在，可用工种：refactor");
+});
+
+test("investigate 首次派发在当前检出只读执行，固定 worktreeEnabled", (t) => {
+  const dir = runProject(t);
+  writeFileSync(join(dir, ".knit/workflow.yaml"), readFileSync(new URL("../assets/templates/workflow.yaml", import.meta.url)));
+  writeFileSync(join(dir, ".knit/agents/investigate.md"), "只读调研");
+  const task = readyTask(dir, { workflow: "investigate", verification: "self" });
+  const before = git(dir, "worktree", "list", "--porcelain");
+  const result = prepareRun({ root: dir, taskId: task.id, workflow: workflowOf(dir),
+    config: { ...loadConfig(dir).config, worktree: { enabled: true } }, model: "fake/model" });
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.run.stage.id, "investigate");
+  assert.deepEqual(result.run.stage.tools, ["read", "exec", "external"]);
+  assert.equal(result.run.worktree.path, dir);
+  assert.equal(recordOf(dir, task).worktreeEnabled, false);
+  assert.equal(git(dir, "worktree", "list", "--porcelain"), before);
+});
+
 const documentOf = (dir, task) => parseTaskDocument(readFileSync(join(dir, task.dir, "task.md"), "utf8")).document;
 const recordOf = (dir, task) => JSON.parse(readFileSync(join(dir, task.dir, "record.json"), "utf8"));
 const filesOf = (dir, task) => ["task.md", "record.json"].map((file) => readFileSync(join(dir, task.dir, file), "utf8"));
@@ -97,7 +125,7 @@ test("能派发时存好交接内容并登记", (t) => {
     root: dir,
     worktree: worktreeOf(dir, task),
     task: { dir: task.dir, document },
-    stage: workflow.stages[0],
+    stage: workflow.stages.implement,
     previous: null,
     limits: loadConfig(dir).config.handoff,
   });
@@ -106,7 +134,7 @@ test("能派发时存好交接内容并登记", (t) => {
   const { run, problems } = prepare(dir, task.id, { workflow, thinking: "high" });
   assert.deepEqual(problems, []);
   assert.match(run.id, /^r-[0-9a-f]{12}$/);
-  assert.deepEqual(run, { id: run.id, dir: `${RUNS_DIR}/${run.id}`, stage: workflow.stages[0], worktree: { path: worktreeOf(dir, task), branch: `knit/${basename(task.dir)}` }, agent: "pi", model: "fake/model", thinking: "high" });
+  assert.deepEqual(run, { id: run.id, dir: `${RUNS_DIR}/${run.id}`, stage: workflow.stages.implement, worktree: { path: worktreeOf(dir, task), branch: `knit/${basename(task.dir)}` }, agent: "pi", model: "fake/model", thinking: "high" });
   assert.deepEqual(readdirSync(join(dir, run.dir)).sort(), ["before.json", "message.md", "system.md"]);
   assert.ok(readFileSync(join(dir, run.dir, "system.md"), "utf8").startsWith(`${expected.systemPrompt}\n\n<rules>\n`));
   assert.equal(readFileSync(join(dir, run.dir, "message.md"), "utf8"), expected.firstMessage);
@@ -146,7 +174,7 @@ test("能派发时存好交接内容并登记", (t) => {
 test("失败续聊准备沿用规范、需求和 fresh 的回退条件，违规后不恢复旧会话", (t) => {
   const root = runProject(t);
   const task = readyTask(root);
-  const workflow = workflowOf(root, (text) => text.replace("  - id: implement", "  - id: implement\n    resume: true"));
+  const workflow = workflowOf(root, (text) => text.replace("  implement:", "  implement:\n    resume: true"));
   const input = { root, taskId: task.id, workflow, config: loadConfig(root).config, model: null, instruction: "继续测试" };
   const first = prepareRun(input).run;
   const resumeId = join(root, first.dir, "session", "native.jsonl");
@@ -195,7 +223,7 @@ test("失败续聊准备沿用规范、需求和 fresh 的回退条件，违规�
 test("同 Agent 并行成员共享预检，启动失败时结算未启动成员", (t) => {
   const root = runProject(t);
   const task = readyTask(root);
-  const workflow = parseWorkflow("version: 1\nmodel: fake/model\nstages:\n  - id: check\n    tools: [read]\n    executors: [{id: a}, {id: b}, {id: c}]\n").workflow;
+  const workflow = parseWorkflow("version: 1\nmodel: fake/model\nworkflows: {feature: {stages: [check]}}\nstages:\n  check:\n    tools: [read]\n    executors: [{id: a}, {id: b}, {id: c}]\n").workflow;
   const calls = [];
   const prepared = prepareRun({ root, taskId: task.id, workflow, model: null, config: { ...loadConfig(root).config, worktree: { setup: ["true"] } },
     checkAgent: (agent) => { calls.push(agent); return null; } }, (run) => { if (run.executor === "b") throw new Error("spawn failed"); });
@@ -210,7 +238,7 @@ test("同 Agent 并行成员共享预检，启动失败时结算未启动成员"
 test("省略 agent 时配置逐字段接受，派发按实际客户端校验", (t) => {
   const root = runProject(t);
   const task = readyTask(root);
-  const { workflow, validation } = parseWorkflow("version: 1\nstages:\n  - id: implement\n    model: agy-id\n    thinking: minimal\n");
+  const { workflow, validation } = parseWorkflow("version: 1\nworkflows: {feature: {stages: [implement]}}\nstages:\n  implement:\n    model: agy-id\n    thinking: minimal\n");
   assert.deepEqual(validation.issues, []);
   const input = { root, taskId: task.id, workflow, config: loadConfig(root).config, model: null };
   assert.deepEqual(prepareRun(input).problems, ["--model 要写成 provider/模型：agy-id"]);
@@ -307,11 +335,11 @@ function workflowWith(review, reviewPrompt = ".knit/agents/review.md") {
   const { workflow, validation } = parseWorkflow(
     [
       "version: 1",
-      "stages:",
-      "  - id: implement",
+      "workflows: {feature: {stages: [implement, review]}}", "stages:",
+      "  implement:",
       "    name: 实现",
       "    prompt: .knit/agents/implement.md",
-      "  - id: review",
+      "  review:",
       "    name: 审查",
       `    prompt: ${reviewPrompt}`,
       ...review,
@@ -338,20 +366,20 @@ const FIXED = [
 test("没有声明报告字段的环节", () => {
   const workflow = workflowWith(REPORT);
 
-  const rules = stageRules(workflow, workflow.stages[0]);
+  const rules = stageRules(workflow.workflows.feature, workflow.stages.implement);
 
   assert.equal(rules, ["<rules>", ...FIXED, "</rules>"].join("\n"));
   // 第二条里有 .knit/config.json，所以核对的是没有要 json 代码块的那一条。
   assert.equal(rules.includes("json 代码块"), false);
   assert.equal(rules.replace(".knit/config.json", "").includes("json"), false);
-  assert.equal(stageRules(workflow, workflow.stages[0]), rules);
+  assert.equal(stageRules(workflow.workflows.feature, workflow.stages.implement), rules);
 });
 
 test("声明了报告字段的环节", () => {
   const workflow = workflowWith(REPORT);
 
   assert.equal(
-    stageRules(workflow, workflow.stages[1]),
+    stageRules(workflow.workflows.feature, workflow.stages.review),
     [
       "<rules>",
       ...FIXED,
@@ -367,12 +395,12 @@ test("声明了报告字段的环节", () => {
 
   const shared = workflowWith(REPORT, ".knit/agents/implement.md");
   assert.equal(
-    stageRules(shared, shared.stages[1]).split("\n")[2],
+    stageRules(shared.workflows.feature, shared.stages.review).split("\n")[2],
     "- 不要修改这些文件，改了这次执行记为失败：.knit/standards/ 下的文件、.knit/workflow.yaml、.knit/config.json、.knit/agents/implement.md。",
   );
 
   assert.equal(
-    stageRules(workflow, workflow.stages[0], false),
+    stageRules(workflow.workflows.feature, workflow.stages.implement, false),
     [
       "<rules>",
       ...FIXED,
@@ -381,7 +409,7 @@ test("声明了报告字段的环节", () => {
     ].join("\n"),
   );
   assert.equal(
-    stageRules(workflow, workflow.stages[1], false),
+    stageRules(workflow.workflows.feature, workflow.stages.review, false),
     [
       "<rules>",
       ...FIXED,
@@ -406,7 +434,7 @@ test("派发时写进系统提示", (t) => {
     root: dir,
     worktree: worktreeOf(dir, task),
     task: { dir: stored.dir, document: stored.document },
-    stage: workflow.stages[0],
+    stage: workflow.stages.implement,
     previous: null,
   });
 
@@ -415,7 +443,7 @@ test("派发时写进系统提示", (t) => {
   assert.deepEqual(problems, []);
   assert.equal(
     readFileSync(join(dir, run.dir, "system.md"), "utf8"),
-    `${expected.systemPrompt}\n\n${stageRules(workflow, workflow.stages[0])}`,
+    `${expected.systemPrompt}\n\n${stageRules(workflow.workflows.feature, workflow.stages.implement)}`,
   );
   assert.equal(readFileSync(join(dir, run.dir, "message.md"), "utf8"), expected.firstMessage);
 });
@@ -600,7 +628,7 @@ function atLimit(t) {
   const file = join(dir, ".knit/workflow.yaml");
   writeFileSync(file, readFileSync(file, "utf8").replace("    name: 实现\n", "    name: 实现\n    maxVisits: 1\n"));
   commitAll(dir, "limit");
-  assert.equal(workflowOf(dir).stages[0].maxVisits, 1);
+  assert.equal(workflowOf(dir).stages.implement.maxVisits, 1);
   const task = readyTask(dir);
   const runs = [
     ["实现", runOnce(dir, task, "implement"), ""],

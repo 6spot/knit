@@ -87,12 +87,12 @@ test("干净普通文件免读内容，受保护路径始终保留字节指纹",
 test("保护大小写变体并保留原路径与原始字节指纹", (t) => {
   const dir = gitProject(t);
   const roles = ["./Roles/Implement.md"];
-  const { workflow } = parseWorkflow(`version: 1\nstages:\n  - id: implement\n    prompt: ${roles[0]}\n`);
+  const { workflow } = parseWorkflow(`version: 1\nworkflows: {feature: {stages: [implement]}}\nstages:\n  implement:\n    prompt: ${roles[0]}\n`);
   const paths = [".knit/Config.json", ".knit/Workflow.yaml", ".knit/Standards/extra.md", "roles/IMPLEMENT.md"].sort();
   const empty = takeSnapshot(dir, roles);
   paths.forEach((path) => write(dir, path, "first\n"));
   const added = changesBetween(empty, takeSnapshot(dir, roles)).changedPaths;
-  assert.deepEqual(protectedChanges(added, workflow), paths);
+  assert.deepEqual(protectedChanges(added, workflow.workflows.feature), paths);
   commitAll(dir, "variants");
   const before = takeSnapshot(dir, roles);
   paths.forEach((path) => {
@@ -100,7 +100,7 @@ test("保护大小写变体并保留原路径与原始字节指纹", (t) => {
     write(dir, path, "second\n");
   });
   const after = takeSnapshot(dir, roles);
-  assert.deepEqual(protectedChanges(changesBetween(before, after).changedPaths, workflow), paths);
+  assert.deepEqual(protectedChanges(changesBetween(before, after).changedPaths, workflow.workflows.feature), paths);
   paths.forEach((path) => assert.equal(after.files[path], fingerprint(dir, path)));
 });
 
@@ -367,19 +367,22 @@ test("HEAD 动了能看出来", (t) => {
 });
 
 test("单执行器覆盖角色时仍保护流程引用的共享路径", () => {
-  const parsed = parseWorkflow("version: 1\nstages:\n  - id: review\n    prompt: roles/shared.md\n    executors: [{prompt: roles/chosen.md}]\n");
+  const parsed = parseWorkflow("version: 1\nworkflows: {feature: {stages: [review]}}\nstages:\n  review:\n    prompt: roles/shared.md\n    executors: [{prompt: roles/chosen.md}]\n");
   const referenced = ["roles/shared.md", "roles/chosen.md"];
-  assert.deepEqual(protectedChanges([...referenced, ".knit/agents/other.md"], parsed.workflow), referenced);
+  assert.deepEqual(protectedChanges([...referenced, ".knit/agents/other.md"], parsed.workflow.workflows.feature), referenced);
 });
 
 test("认出受保护的路径", () => {
   const parsed = parseWorkflow(
     [
       "version: 1",
+      "defaultWorkflow: feature",
+      "workflows: {feature: {stages: [implement, review]}, research: {stages: [other]}}",
       "stages:",
-      "  - id: implement",
+      "  other: {prompt: .knit/agents/other.md}",
+      "  implement:",
       "    prompt: ./.knit/agents/implement.md",
-      "  - id: review",
+      "  review:",
       "    report:",
       "      verdict: [pass, changes_requested]",
       "",
@@ -395,6 +398,7 @@ test("认出受保护的路径", () => {
     ".knit/agents/other.md",
     "src/a.ts",
   ];
-  assert.deepEqual(protectedChanges(changed, parsed.workflow), changed.slice(0, 4));
-  assert.deepEqual(protectedChanges(["src/a.ts", ".knit/standards.md", ".knit/tasks/a/task.md"], parsed.workflow), []);
+  assert.deepEqual(protectedChanges(changed, parsed.workflow.workflows.feature), changed.slice(0, 4));
+  assert.deepEqual(protectedChanges(changed, parsed.workflow.workflows.research), [...changed.slice(0, 3), ".knit/agents/other.md"]);
+  assert.deepEqual(protectedChanges(["src/a.ts", ".knit/standards.md", ".knit/tasks/a/task.md"], parsed.workflow.workflows.feature), []);
 });

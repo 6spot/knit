@@ -18,6 +18,8 @@ export const CORE_TEMPLATES = [
   { template: "workflow.yaml", target: ".knit/workflow.yaml", keepOnUpgrade: true },
   { template: "agents/implement.md", target: ".knit/agents/implement.md", keepOnUpgrade: true },
   { template: "agents/review.md", target: ".knit/agents/review.md", keepOnUpgrade: true },
+  { template: "agents/repro.md", target: ".knit/agents/repro.md", keepOnUpgrade: true },
+  { template: "agents/investigate.md", target: ".knit/agents/investigate.md", keepOnUpgrade: true },
   { template: "config.json", target: CONFIG_PATH },
   // 模板的文件名不带点：npm 打包时不收名叫 .gitignore 的文件。
   { template: "gitignore", target: ".knit/.gitignore" },

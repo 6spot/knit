@@ -37,7 +37,7 @@ Knit 管一个项目的开发周期，只做五件事：
     config.json             交接字节上限、执行模式、Worktree 设置与运行目录保留天数
     workflow.yaml           流程：有哪些环节、顺序，各环节的模型、工具和角色文件，返工上限
     standards/              项目规范，一份一个文件，由项目自己写
-    agents/                 角色文件，Knit 的模板：implement.md、review.md
+    agents/                 角色文件，Knit 的模板：implement.md、review.md、repro.md、investigate.md
     tasks/
       <MM-DD-名称>/
         task.md             需求、状态和结果，人和程序都读它
@@ -74,7 +74,7 @@ Worktree 的项目目录名来自主检出的真实路径（解析符号链接�
 
 `runtime.retainDays` 指定交付成功后保留运行目录、宿主会话状态和闲置任务锁的天数。字段缺省时保留 14 天，正整数按连续的 24 小时计算，`0` 或 `null` 关闭自动清理。负数、小数和其他类型会导致配置校验报错。运行目录按整棵目录树的修改时间判断是否超期；本次交付、活跃任务引用的运行目录和仍有存活进程的目录受保护，清理无需扫描历史归档。清理范围见第 8.2 节。
 
-`worktree.enabled` 是布尔值，缺省 `true`。设为 `false` 时，新任务直接使用项目当前检出和当前分支，能读取其中未提交的文件。首次派发登记时将模式保存为 `record.json` 的 `worktreeEnabled`。返工、审查、交付和取消沿用该模式。旧记录已有执行而缺少此字段时按独立 Worktree 处理。
+`worktree.enabled` 是布尔值，缺省 `true`。首次派发优先取工种的 `worktree`，省略时取项目设置。生效值为 `false` 时，新任务直接使用项目当前检出和当前分支，能读取其中未提交的文件。首次派发登记时将模式保存为 `record.json` 的 `worktreeEnabled`。返工、审查、交付和取消沿用该模式。旧记录已有执行而缺少此字段时按独立 Worktree 处理。
 
 `worktree.autoMerge` 是布尔值，缺省 `false`。开着时，独立 Worktree 的任务交付成功后在主检出里合并进当前分支，并删除任务 Worktree 和分支；没有 Worktree 的任务和不在 Git 仓库里的项目不变。一次交付的授权同时覆盖合并和清理，规则见第 8 节。
 
@@ -99,6 +99,7 @@ id: k-19c962be9fb8
 title: 交接只传需求部分
 status: draft
 stage: null
+workflow: feature                # 任务所属工种
 verification: self
 parent: null
 dependsOn: []
@@ -259,13 +260,27 @@ version: 1
 model: provider/模型          # Pi 环节的流程缺省
 thinking: high               # Pi 环节的流程缺省
 maxRepairRounds: 5            # 返工上限，不写是 5
+defaultWorkflow: feature
 stages:
-  - id: implement
+  repro:
+    name: 复现
+    prompt: .knit/agents/repro.md
+    tools: [read, write, exec, external]
+    report:
+      verdict: [reproduced, not_reproduced, blocked]
+    onVerdict:
+      not_reproduced: deliver
+      blocked: repro
+  investigate:
+    name: 调研
+    prompt: .knit/agents/investigate.md
+    tools: [read, exec, external]
+  implement:
     name: 实现
     prompt: .knit/agents/implement.md
     resume: true
     tools: [read, write, exec]
-  - id: review
+  review:
     name: 审查
     prompt: .knit/agents/review.md
     resume: true
@@ -281,18 +296,32 @@ stages:
     onVerdict:
       changes_requested: implement
       blocked: review
+workflows:
+  feature:
+    name: 功能开发
+    stages: [implement, review]
+  bugfix:
+    name: 缺陷修复
+    stages: [repro, implement, review]
+  refactor:
+    name: 结构重构
+    stages: [implement, review]
+  investigate:
+    name: 只读调研
+    worktree: false
+    stages: [investigate]
 ```
 
-- 两头固定：讨论（需求确认之前）和收尾（交付），都在主会话里。中间有哪些环节、什么顺序，由这个文件决定。默认模板设有实现和审查两个环节，都显式开启 `resume: true`。审查角色先用改动摘要和实现报告的证据逐项核验，优先运行定向测试。需求或项目规范指定全量验证，或改动涉及跨模块行为、高风险路径时，运行全量测试。普通审查建议使用 `high`，高风险改动可用 `max`。
+- 两头固定：讨论（需求确认之前）和收尾（交付），都在主会话里。顶层 `stages` 定义原子环节，各工种的 `stages` 按执行顺序引用环节 ID，同一工种内的引用必须唯一。`stages` 和 `workflows` 都是非空映射，键使用环节 ID 格式，禁止占用 `discuss` 和 `deliver`。工种可以声明名称、说明和 Worktree 设置。只有一个工种时可省略 `defaultWorkflow`。模板中的实现和审查都显式开启 `resume: true`。审查角色先用改动摘要和实现报告的证据逐项核验，优先运行定向测试。需求或项目规范指定全量验证，或改动涉及跨模块行为、高风险路径时，运行全量测试。普通审查建议使用 `high`，高风险改动可用 `max`。
 - 环节的 `agent` 接受 `pi` 和 `antigravity`。省略时取派发入口的客户端。Pi 桥接传入 `pi`，其他调用方可通过 `KNIT_SESSION_AGENT` 传入客户端。普通终端缺省为 `pi`。执行记录写入实际 `agent`。`run status`、`run wait` 和 Pi 的续跑通知显示实际 Agent。
 - Pi 模型写成 `provider/模型`，依次取本次 `--model`、环节、流程顶层、主会话。四处都没有模型时拒绝派发。思考等级按相同顺序取本次 `--thinking`、环节、流程顶层、主会话，允许 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。有值时传给 Pi 的 `--thinking`，Pi 按模型能力收窄。省略时由 Pi 取缺省。
 - Antigravity 模型使用 `agy` 自己的 ID。模型和思考等级依次取本次命令行覆盖和环节值。思考等级允许 `low`、`medium`、`high`、`xhigh`、`max`，传给 `--effort`。缺省参数由 CLI 决定。`knit workflow validate` 给出显式配置的错误行号。省略 `agent` 时，模型格式和思考等级还要在派发时按实际客户端核对。
 - Pi 桥接把 `ctx.model.provider`、`ctx.model.id` 和 `ctx.thinkingLevel` 放进子进程的 `PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`，Pi 的 bash 工具也会注入这些变量。`knit workflow show` 显示各环节的 `resume` 值和首次之后最多再进入的次数。省略 `agent` 时，模型与思考等级的缺省来源随派发入口显示。主会话和命令行覆盖值在派发时取用。
 - 返工上限写在顶层的 `maxRepairRounds`，不写是 5。
-- 每个环节可以写：`id`、`name`、`description`、`agent`、`model`、`thinking`、`prompt`（角色文件）、`resume`（允许返工时续聊，默认 `false`）、`tools`（能力：`read`、`write`、`exec`、`external`、`network`）、`report`（额外的报告字段）、`onVerdict`（按结论跳到哪个环节）、`maxVisits`（第一次之后最多再进入几次，`null` 是不设上限）。
+- 每个环节可以写：`name`、`description`、`agent`、`model`、`thinking`、`prompt`（角色文件）、`resume`（允许返工时续聊，默认 `false`）、`tools`（能力：`read`、`write`、`exec`、`external`、`network`）、`report`（额外的报告字段）、`onVerdict`（按结论跳到哪个环节）、`maxVisits`（第一次之后最多再进入几次，`null` 是不设上限）。
 - `executors` 是非空列表。使用列表时，把 `agent`、`model`、`thinking` 写在成员上。各成员的 `prompt` 缺省沿用环节角色文件。`id` 在环节内唯一，省略时按顺序取 `executor-1`、`executor-2` 等。命令行的模型或思考等级覆盖对每位成员生效。
 - 有两位及以上执行器时，必须显式列出 `tools` 并排除 `write`。上例中的审查者分别验证同一份 Worktree，报告单独保存。单执行器可以继续使用原有环节字段。
-- 报告里带 `verdict` 的环节算审查环节。配置 `onVerdict` 时，`report.verdict` 须为枚举，每个跳转键须出自该枚举。
+- `report.verdict` 枚举包含 `pass` 的环节是独立审查门禁。`bugfix` 的复现环节在所有验证方式下执行，`not_reproduced` 直接收尾。跳转目标须属于该工种或为 `deliver`。配置 `onVerdict` 时，`report.verdict` 须为枚举，每个跳转键须出自该枚举。
 - 文件手工改，`knit workflow validate` 校验并给出行号。没有 `add`／`remove`／`move`／`set-*` 这些修改子命令，也没有 `knit_workflow` 工具。
 - 文件有错时，拒绝派发新的执行并指出哪一行。
 - 单执行器按最近一次正常结束的执行推导下一步。其结论命中 `onVerdict` 时转到指定环节，否则顺序前进。首次派发进入第一个适用环节，最后一个环节之后交回主会话 `task close`。单执行器失败可以原地重试。并行批次在全部成员结束后按第 7.1 节处理。
@@ -301,8 +330,8 @@ stages:
 
 ### 6.2 角色文件
 
-- 角色文件是 Knit 的模板，随 Knit 发布。默认两份：`implement.md`（实现）和 `review.md`（审查）。内容是这个角色在 Knit 里怎么工作：职责、做事的顺序、报告怎么写、返工时怎么回应上一轮的问题（第 7.1 节）。
-- 它和项目规范无关。项目自己的要求写在 `.knit/standards/`，不写进角色文件。Knit 升级后角色文件按模板重新生成，覆盖前备份。
+- 角色文件是 Knit 的模板，随 Knit 发布。默认四份：`implement.md`（实现）、`review.md`（审查）、`repro.md`（复现）和 `investigate.md`（只读调研）。内容是这个角色在 Knit 里怎么工作：职责、做事的顺序、报告怎么写、返工时怎么回应上一轮的问题（第 7.1 节）。
+- 它和项目规范无关。项目自己的要求写在 `.knit/standards/`，不写进角色文件。`knit upgrade` 保留已有角色文件，补齐缺失模板。
 - 项目在流程里加了自己的环节时，自己写那个环节的角色文件。
 - 对所有环节都成立的硬规则由程序给，不写在角色文件里：不能提交、不能改受保护的路径、报告的格式。
 - 位置：只有 `.knit/agents/` 这一份，由 `workflow.yaml` 的 `prompt` 指向。`knit init` 不往 `.pi/agents/` 或其它客户端的目录里生成：以后接入别的客户端时，各客户端共用这一份，由 Knit 拼进交接内容。
@@ -324,7 +353,7 @@ Pi 和 Antigravity 按 Agent 名在 `src/adapters/agents.ts` 登记。派发读�
 - 默认情况下，执行者在任务自己的 Worktree 和 `knit/<任务目录名>` 分支里执行，主检出不变。同一任务一次派发一个环节。多执行器共用一份派发前快照和一个 `batchId`，每位成员有自己的执行 id、后台进程和报告目录。不同任务可以同时派发，各自结束时桥接各发一条通知。主会话直接做的任务不建 Worktree。
 - 各任务只写自己的 `task.md` 和 `record.json`，写入时仍核对版本；运行资料在各自的 `.knit/.runtime/runs/<执行 id>/` 里。`knit run status`、`knit run wait` 和 `knit run cancel` 只针对指定任务，取消一个任务的执行不影响其它任务。会改同一批文件的任务用 `dependsOn` 排先后，合并冲突由交付处理。
 - 单执行器和并行批次共用 `.knit/.runtime/<任务 id>.lock`。派发先确认任务存在、任务 ID 可用作锁文件名且目录在 Git 仓库内。若锁已被占用，立即提示稍后重试。取得锁后重新读取任务，检查状态和依赖，选择环节，准备 Worktree 和交接，登记执行并启动后台进程。执行已登记、`worker.json` 尚未发布且任务仍持锁时，状态显示「正在启动」，等待和取消命令会等待进程登记或锁释放。结算写回时每次最多等锁 5 秒，取得锁后重新读取任务。遇到版本冲突时重新读取并重试，结算总共最多尝试三次。
-- 独立 Worktree 模式下，第一次派发时，非交接的派发条件通过之后、读取交接资料之前，从主检出当时的 `HEAD` 建 Worktree；主检出没提交的改动和被忽略的目录（如 `node_modules`）不会带过去。返工、审查复用同一个 Worktree，复用前核对当前分支。分支切偏或处于 detached HEAD 时，派发返回恢复到任务分支的命令。目录不在而任务分支还在时，先 `git worktree prune`，再按原分支检出。Worktree 的 Git 元数据目录保存准备命令列表的 SHA-256 摘要。新建、重建、缺少完成标记或命令列表变化时，派发重新运行准备命令。不自动合并或清理。
+- 首次派发按照任务的工种选择环节及 Worktree 策略（第 2 节）。独立 Worktree 模式下，第一次派发时，非交接的派发条件通过之后、读取交接资料之前，从主检出当时的 `HEAD` 建 Worktree；主检出没提交的改动和被忽略的目录（如 `node_modules`）不会带过去。返工、审查复用同一个 Worktree，复用前核对当前分支。分支切偏或处于 detached HEAD 时，派发返回恢复到任务分支的命令。目录不在而任务分支还在时，先 `git worktree prune`，再按原分支检出。Worktree 的 Git 元数据目录保存准备命令列表的 SHA-256 摘要。新建、重建、缺少完成标记或命令列表变化时，派发重新运行准备命令。不自动合并或清理。
 - Knit 读取的流程、项目规范、配置、角色文件、任务目录和运行资料来自主检出。`knit run start`、`knit run status` 和每轮任务状态在 Worktree 存在时都显示它的位置和分支；任务状态不变时这一行逐字不变。
 - 在项目当前检出执行时，跳过 Worktree 创建和准备命令。主会话补改动、审查和交付均沿用任务的执行目录。
 - 后台 Pi 使用 `--mode rpc`，后台 `agy` 使用双向 stream JSON。`knit run start` 在准备命令完成并派发执行者后返回。自动模式在 Rex 中优先使用原生交互窗格（第 7.2 节）。
@@ -551,7 +580,7 @@ knit workflow validate [--env]
 
 CLI 和宿主钩子从当前目录往上查找最近的项目 `.knit/`，到 Git 工作树边界为止。尚未初始化时，`init` 在 Git 工作树根目录生成文件，非 Git 项目在指定目录生成文件。
 
-`knit workflow validate` 校验流程文件，错误按行号列出。加 `--env` 时，流程有效后再逐项检查 Node ≥ 24、`.knit/config.json`、Git 工作区与初始提交，以及各环节和并行执行器用到的客户端。预检也会逐一核对流程引用的角色文件，路径相对项目根目录解析。缺失或非普通文件的路径会一并列出，提示补齐角色文件，默认角色文件可用 `knit init` 补齐。省略 `agent` 时按当前派发入口选择，普通终端默认用 Pi。预检按实际 Agent 核对生效的模型格式和思考等级，并指出不兼容的环节或执行器。Pi 检查可执行文件和模型来源，模型可取执行器、流程顶层或 Pi 主会话的设置。Antigravity 按不同 `tools` 组合检查 `agy` 版本和 macOS 隔离条件，以当前 `HEAD` 预检新任务。整个检查只读，无需创建工作树或调用模型。全部通过时输出环境就绪并返回 0，有阻碍派发的问题时列出原因及修复建议并返回 1。
+`knit workflow validate` 校验流程文件，错误按行号列出。加 `--env` 时，流程有效后再逐项检查 Node ≥ 24、`.knit/config.json`、Git 工作区与初始提交，以及各环节和并行执行器用到的客户端。预检也会逐一核对流程引用的角色文件，路径相对项目根目录解析。缺失或非普通文件的路径会一并列出，提示补齐角色文件，默认角色文件可用 `knit init` 补齐。省略 `agent` 时按当前派发入口选择，普通终端默认用 Pi。预检按实际 Agent 核对生效的模型格式和思考等级，并指出不兼容的环节或执行器。Pi 检查可执行文件和模型来源，模型可取执行器、流程顶层或 Pi 主会话的设置。Antigravity 按工种生效的 Worktree 模式和不同 `tools` 组合检查 `agy` 版本和 macOS 隔离条件，以当前 `HEAD` 预检新任务。整个检查只读，无需创建工作树或调用模型。全部通过时输出环境就绪并返回 0，有阻碍派发的问题时列出原因及修复建议并返回 1。
 
 `knit init` 默认只生成 `.knit/`。首次初始化或以后补装时，`--pi`、`--agy`、`--workbuddy`、`--qoder` 可以任意组合。初始化结束时，若没有配齐任何主会话桥接，输出会列出各客户端的安装命令，提示 Pi 和 Antigravity 检查派发环境，Qoder 和 WorkBuddy 使用原生工具与子 Agent。本次创建了初始化任务时，引导和第 10 节的桌面钩子告警都在 `初始化任务:` 行之前。
 
@@ -599,7 +628,7 @@ Pi 桥接有 3 个工具：
 - 并行审查每批启动一次等待，全员入账后列出各成员的结论或失败原因及已有报告路径。若剩余 worker 都已意外退出，`wait` 返回异常状态和 `run cancel` 提示。通过 Pi 工具或 Shell 成功取消整批时停止等待，单成员取消或取消失败时继续等待。会话关闭或重载时终止等待进程并清空待确认通知，之后可从任务上下文或 `status` 查看结果。
 - `task.md` 正文、`plan.md`、`design.md`、项目规范和 `workflow.yaml` 都是普通文本，主会话用普通的读写工具直接改；格式在 `task ready`、`standards list` 和 `workflow validate` 时校验。
 - 用户可以全程在会话里讨论。什么时候问用户要不要建任务、建了之后怎么确认和开始实施，只写在内置讨论规范里；工具说明和注入的结尾提示不重复这些规则。`knit_task` 的说明只写每个动作做什么、要什么参数、返回什么：`new` 建一份草稿，返回标题、编号、`task.md` 路径、`draft` 状态及当前会话是否选中，不改变当前任务选择，失败时返回原因。主会话随后用普通读写工具把已讨论清楚的需求写入 `task.md`。Knit 不解析用户消息来自动建任务。
-- 每次成功调用 `task new` 都创建一份独立的草稿，包括同一轮中分别创建的多份草稿。Pi、Antigravity、WorkBuddy 和 Qoder 的建草稿入口向 CLI 传入宿主与会话标识，CLI 逐份返回标题、编号、`task.md` 链接、`draft` 状态及选择情况。
+- `task new --workflow <名称>` 指定工种，省略时记录当前 `defaultWorkflow`，没有流程文件时记录 `feature`。已有任务和归档缺少 `workflow` 时按当前默认工种读取。每次成功调用 `task new` 都创建一份独立的草稿，包括同一轮中分别创建的多份草稿。Pi、Antigravity、WorkBuddy 和 Qoder 的建草稿入口向 CLI 传入宿主与会话标识，CLI 逐份返回标题、编号、`task.md` 链接、`draft` 状态及选择情况。
 - 通过 Pi 的 `knit_run` 工具派发时，`start` 动作传递宿主与模型环境。通过 `knit_deliver` 或 `bash` 交付时，主会话按第 8 节记录用户授权。预览可直接执行。
 - 桥接用 `knit context [任务] --json` 更新第 5 节的系统段与动态消息。未选中任务时，状态块提示用 `knit_task` 查看和选中。任务读取失败时保留选择，通过状态块给出原因。若 CLI 自身运行失败或返回无效分块，桥接从当前可见的系统消息恢复上次讨论规范，并在动态消息中说明故障。成功返回的空讨论块会清除该系统段。`knit.context` 的 `details` 记录版本和该条消息提供的动态块摘要。同一分支内容仍可见且摘要相同时，桥接跳过追加。
 
@@ -644,7 +673,7 @@ Pi 会话中的 Knit 通知使用下列英文标题，保留大写和方括号�
 
    - 已安装或指定的宿主取得新版桥接。共享 `settings.json` 只更新或补齐上述三个事件中 Knit 自己的命令。其他顶层设置、权限和事件均保留。Knit 条目需要更换 matcher 时，同组用户钩子仍按原顺序使用各自的 matcher。
    - `.knit/config.json` 按现行配置 schema 逐字段保留合法值，补齐模板中的缺省值，清理未知字段，用模板缺省替代无效字段。摘要列出新增、清理、替换的键路径和备份原件的位置。`.knit/.gitignore` 保留用户原有行，按模板顺序追加缺少的忽略条目。
-   - `.knit/workflow.yaml` 和两份角色文件保留项目原文，缺失时从模板补齐。最后校验流程。校验失败时已完成的升级仍生效，命令逐行报告问题并返回退出码 1。按行号修正后可用 `knit workflow validate` 核对。再次升级时，内容已符合要求的文件保留原文。
+   - `.knit/workflow.yaml` 和四份角色文件保留项目原文，缺失时从模板补齐。最后校验流程。校验失败时已完成的升级仍生效，命令逐行报告问题并返回退出码 1。按行号修正后可用 `knit workflow validate` 核对。再次升级时，内容已符合要求的文件保留原文。
 
 8. `knit init --force` 先按同一路径规则备份所有待改写的原件，再将全部核心模板及已启用或显式指定的宿主模板恢复出厂，包括项目配置、`.knit/.gitignore`、工作流、角色文件和整份共享宿主设置。项目规范和已有任务保留原文。
 

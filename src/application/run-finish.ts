@@ -8,7 +8,7 @@ import type { AgentRegistry } from "../contracts/agent.js";
 import { projectRelative } from "../infrastructure/paths.js";
 import { reportedPaths } from "../domain/report.js";
 import { batchOf } from "../domain/progress.js";
-import { workflowPrompts, type WorkflowDefinition } from "../domain/workflow.js";
+import { selectWorkflow, workflowPrompts, type WorkflowDefinition } from "../domain/workflow.js";
 import { atomicWrite } from "../infrastructure/fs.js";
 import { withTaskRunLock } from "./run-control.js";
 import { RUNS_DIR } from "./run-prepare.js";
@@ -45,6 +45,8 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
   if (stored == null || stored.document === null || stored.record === null || run === undefined) {
     return [`执行 ${runId} 不在任务 ${taskId} 的记录里，或者已经结束`];
   }
+  const route = selectWorkflow(input.workflow, stored.document.frontmatter.workflow);
+  const stages = route instanceof Error ? [] : route.stages;
   const cwd = taskCheckout(root, stored.dir, stored.record?.worktreeEnabled).path;
   const dir = join(root, RUNS_DIR, runId);
   const cleanupFailure = previousCleanupFailure === undefined
@@ -52,7 +54,7 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
     : previousCleanupFailure;
   const before = readBeforeSnapshot(join(dir, "before.json"));
   const snapshotFailure = before instanceof Error ? before.message : null;
-  const after = before instanceof Error ? null : takeSnapshot(cwd, workflowPrompts(input.workflow), before);
+  const after = before instanceof Error ? null : takeSnapshot(cwd, workflowPrompts({ stages }), before);
   if (after && run.batchId) {
     for (const member of batchOf(stored.record, run)) {
       const memberDir = join(root, RUNS_DIR, member.id);
@@ -71,7 +73,7 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
   const claimed = stored.record.worktreeEnabled === false
     ? new Set(existsSync(reportFile) ? reportedPaths(readFileSync(reportFile, "utf8")).map(projectRelative) : [])
     : null;
-  const guarded = protectedChanges(changes.changedPaths, input.workflow);
+  const guarded = protectedChanges(changes.changedPaths, { stages });
   const violation = changes.head !== null
     ? `执行者提交了改动：HEAD 从 ${changes.head.before?.slice(0, 7) ?? "没有提交"} 变成 ${changes.head.after?.slice(0, 7) ?? "没有提交"}`
     : guarded.length > 0
@@ -86,8 +88,8 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
     }
   })();
   const usage = collectRunUsage(root, dir, run, session.file, input.model);
-  const failure = [input.failure, snapshotFailure, violation, cleanupFailure, session.error].filter(Boolean).join("；") || null;
-  const declared = input.workflow.stages.find((stage) => stage.id === run.stage)?.report;
+  const failure = [input.failure ?? (route instanceof Error ? route.message : null), snapshotFailure, violation, cleanupFailure, session.error].filter(Boolean).join("；") || null;
+  const declared = stages.find((stage) => stage.id === run.stage)?.report;
   const verdict = failure === null && input.verdict && declared && Object.hasOwn(declared, "verdict") ? input.verdict : null;
   const persist = () => {
     const latest = findTask(root, taskId);

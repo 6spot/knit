@@ -135,12 +135,13 @@ test("首次记录按普通目录权限创建，拒绝无效分区和缺少闭�
 
 /** 和 workflow-cli.test.mjs 里的示例流程相同：implement、review 两个环节。 */
 const SAMPLE_WORKFLOW_YAML = `version: 1
+workflows: {feature: {stages: [implement, review]}}
 stages:
-  - id: implement
+  implement:
     name: 实现
     prompt: .knit/agents/implement.md
     tools: [read, write, exec]
-  - id: review
+  review:
     name: 审查
     prompt: .knit/agents/review.md
     tools: [read, write, exec]

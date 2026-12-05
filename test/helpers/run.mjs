@@ -17,12 +17,13 @@ export const agents = {
 
 const WORKFLOW = `version: 1
 model: fake/model
+workflows: {feature: {stages: [implement, review]}}
 stages:
-  - id: implement
+  implement:
     name: 实现
     prompt: .knit/agents/implement.md
     tools: [read, write, exec]
-  - id: review
+  review:
     name: 审查
     prompt: .knit/agents/review.md
     tools: [read, write, exec]
@@ -73,10 +74,11 @@ export const worktreeLine = (root, task) => {
 };
 
 /** 建一个任务，写上带一个场景的需求并确认；返回任务的 id 和目录（相对项目根）。 */
-function makeReadyTask(dir, { verification = "independent", dependsOn = [], parent = null } = {}) {
+function makeReadyTask(dir, { workflow, verification = "independent", dependsOn = [], parent = null } = {}) {
   const created = createTask(dir, {
     title: "加问候语",
     slug: "task",
+    workflow,
     verification,
     priority: "P2",
     parent,

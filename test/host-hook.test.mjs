@@ -497,8 +497,9 @@ test("原生宿主汇总并行裁决报告，任务损坏仍收到首次规范�
   const cwd = runProject(t);
   writeFileSync(join(cwd, ".knit/workflow.yaml"), `version: 1
 model: p/a
+workflows: {feature: {stages: [review]}}
 stages:
-  - id: review
+  review:
     tools: [read]
     executors: [{id: first}, {id: second}]
     report: {verdict: [pass, changes_requested]}

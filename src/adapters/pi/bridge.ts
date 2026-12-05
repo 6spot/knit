@@ -141,6 +141,7 @@ interface TaskParams {
   taskId?: string;
   title?: string;
   slug?: string;
+  workflow?: string;
   verification?: string;
   priority?: string;
   parent?: string;
@@ -249,6 +250,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
         taskId: { type: "string" },
         title: { type: "string" },
         slug: { type: "string" },
+        workflow: { type: "string" },
         verification: { type: "string", enum: ["none", "self", "independent"] },
         priority: { type: "string", enum: ["P0", "P1", "P2", "P3"] },
         parent: { type: "string" },
@@ -582,6 +584,7 @@ async function task(root: string, pi: Pi, params: TaskParams, ctx: Context): Pro
         "new",
         `--title=${params.title}`,
         ...single("--slug", params.slug),
+        ...single("--workflow", params.workflow),
         ...single("--verification", params.verification),
         ...single("--priority", params.priority),
         ...single("--parent", params.parent),

@@ -6,7 +6,7 @@ import { inspect } from "node:util";
 import type { AgentAdapter, AgentLaunch, AgentRegistry, AgentSession, PaneHost, PaneOptions } from "../contracts/agent.js";
 import type { ReportFieldType } from "../contracts/workflow.js";
 import { reportOutcome, reportRetryMessage, type ReportOutcome } from "../domain/report.js";
-import { workflowPrompts, type WorkflowDefinition } from "../domain/workflow.js";
+import { selectWorkflow, workflowPrompts, type WorkflowDefinition } from "../domain/workflow.js";
 import { recordedProcess } from "../infrastructure/process.js";
 import { atomicWrite } from "../infrastructure/fs.js";
 import { PANE_FILE, registerPane, stopPaneProcesses } from "./run-control.js";
@@ -41,7 +41,9 @@ export async function executeRun<Pane>(input: ExecuteRunInput<Pane>): Promise<st
 async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): Promise<SessionOutcome> {
   const stored = findTask(input.root, input.taskId);
   const run = stored?.record?.runs.find((item) => item.id === input.runId && item.endedAt === null);
-  const stage = input.workflow.stages.find((item) => item.id === run?.stage);
+  const route = selectWorkflow(input.workflow, stored?.document?.frontmatter.workflow);
+  if (route instanceof Error) return { verdict: null, failure: route.message, sessionFile: null, resumeId: null };
+  const stage = route.stages.find((item) => item.id === run?.stage);
   if (stage === undefined || stored === null || run === undefined) {
     return { verdict: null, failure: "执行的环节不在流程里", sessionFile: null, resumeId: null };
   }
@@ -56,7 +58,7 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
     dir,
     capabilities: stage.tools,
     report: stage.report,
-    protectedPaths: workflowPrompts(input.workflow),
+    protectedPaths: workflowPrompts(route),
   };
   const agent = input.agents[run.agent].createAdapter();
   const execute = async (attempt: AgentLaunch) =>

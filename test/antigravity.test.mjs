@@ -60,7 +60,7 @@ function agyTempDir() {
 
 function agyFixture(t, projectLifetime, { tools = "[read, write, exec]", agent = "    agent: antigravity\n", options = "", stage = "review", extraStages = "", rex = false, failure = false, environment = {} } = {}) {
   const report = stage === "review" ? "    report:\n      verdict: [pass, changes_requested, blocked]\n" : "";
-  const workflowText = `version: 1\nmodel: pi/default\nthinking: off\nstages:\n  - id: ${stage}\n${agent}${options}${tools === null ? "" : `    tools: ${tools}\n`}${report}${extraStages}`;
+  const workflowText = `version: 1\nmodel: pi/default\nthinking: off\nworkflows: {feature: {stages: [${stage}${extraStages ? ", review" : ""}]}}\nstages:\n  ${stage}:\n${agent}${options}${tools === null ? "" : `    tools: ${tools}\n`}${report}${extraStages}`;
   // node:test 按登记顺序运行 after。先回收执行者，再释放仓库和 KNIT_HOME。
   const runtime = new AsyncDisposableStack();
   t.after(() => runtime.disposeAsync());
@@ -69,7 +69,7 @@ function agyFixture(t, projectLifetime, { tools = "[read, write, exec]", agent =
     mkdirSync(join(template, ".knit/agents"), { recursive: true });
     writeFileSync(join(template, ".knit/agents/implement.md"), "你是实现环节的执行者。\n");
     writeFileSync(join(template, ".knit/agents/review.md"), "你是审查环节的执行者。\n");
-    writeFileSync(join(template, ".knit/workflow.yaml"), "version: 1\nstages:\n  - id: review\n    agent: antigravity\n    tools: [read, write, exec]\n");
+    writeFileSync(join(template, ".knit/workflow.yaml"), "version: 1\nworkflows: {feature: {stages: [review]}}\nstages:\n  review:\n    agent: antigravity\n    tools: [read, write, exec]\n");
     commitAll(template, "agy workflow");
     readyTask(template);
   });
@@ -192,7 +192,7 @@ test("工作树写保护覆盖所有登记的宿主目录并去重", () => {
 });
 
 test("显式 agent、模型和 effort 配置报告各自的行号", () => {
-  const parsed = parseWorkflow(`version: 1\nstages:\n  - id: a\n    agent: other\n  - id: b\n    agent: antigravity\n    model: pi/model\n    thinking: minimal\n  - id: c\n    agent: pi\n    model: gemini-3\n`);
+  const parsed = parseWorkflow(`version: 1\nstages:\n  a:\n    agent: other\n  b:\n    agent: antigravity\n    model: pi/model\n    thinking: minimal\n  c:\n    agent: pi\n    model: gemini-3\nworkflows: {feature: {stages: [a, b, c]}}\n`);
   assert.equal(parsed.workflow, null);
   assert.deepEqual(parsed.validation.issues.map((issue) => issue.line), [4, 7, 8, 11]);
   const messages = parsed.validation.issues.map((issue) => issue.message);
@@ -787,7 +787,7 @@ async function independentRuns(suite) {
     check(`Antigravity 沙箱内返工会话 ${mode}`, isolated, async (t) => {
       const pane = mode === "pane" || mode === "incompatible";
       const f = fixture(t, { stage: "implement", tools: "[]", options: "    resume: true\n    prompt: .knit/agents/implement.md\n",
-        rex: pane, extraStages: "  - id: review\n    agent: antigravity\n    tools: []\n    report: {verdict: [changes_requested, pass]}\n    onVerdict: {changes_requested: implement}\n" });
+        rex: pane, extraStages: "  review:\n    agent: antigravity\n    tools: []\n    report: {verdict: [changes_requested, pass]}\n    onVerdict: {changes_requested: implement}\n" });
       // 窗格要核对 run start 登记的 worker 身份，两个窗格场景都走完整派发。
       const usage = mode === "stream" || mode === "pane" ? { input_tokens: 2194, output_tokens: 611, cache_read_tokens: 7015 } : undefined;
       if (pane) await f.start({ usage });

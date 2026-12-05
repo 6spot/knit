@@ -9,7 +9,7 @@ import { taskBranch, taskCheckout } from "../application/worktree.js";
 import type { RequirementProblems } from "../application/task-lifecycle.js";
 import { RUNS_DIR, TASK_PRIORITIES, TASK_VERIFICATIONS, type TaskFrontmatter, type TaskRecord } from "../contracts/task.js";
 import { nextStep } from "../domain/progress.js";
-import type { WorkflowDefinition } from "../domain/workflow.js";
+import { selectWorkflow, type WorkflowDefinition } from "../domain/workflow.js";
 import { gitSync, processIdentities, readProcessRegistration, registeredPid, shellQuote } from "../infrastructure/process.js";
 import { clarifyStateOf, SCENARIO_FORMAT_EXAMPLE, scenarioStateOf } from "../domain/task-requirements.js";
 import { cleanupLines, fail, knitRoot, loadTask, parentClosureHint, taskLabel } from "./shared.js";
@@ -115,8 +115,10 @@ function runLabels(root: string, row: TaskRow, workflow: WorkflowDefinition | nu
   const runs = row.record.runs.filter((run) => run.endedAt === null);
   if (!runs.length) {
     const status = row.frontmatter.status;
-    return workflow !== null && !row.stale && (status === "ready" || status === "active") &&
-      nextStep(workflow, row.frontmatter.verification, row.record).kind === "arbitrate" ? ["待裁决"] : [];
+    if (workflow === null || row.stale || (status !== "ready" && status !== "active")) return [];
+    const route = selectWorkflow(workflow, row.frontmatter.workflow);
+    if (route instanceof Error) return [route.message];
+    return nextStep(route, row.frontmatter.verification, row.record).kind === "arbitrate" ? ["待裁决"] : [];
   }
   return runs.map((run) => {
     const member = runs.length > 1 ? `${run.executor ?? run.id}:` : "";
@@ -135,6 +137,7 @@ export function registerTaskCommands(program: Command): void {
     .description("创建一个任务")
     .requiredOption("--title <标题>", "任务标题")
     .option("--slug <名称>", "目录名里的名称", "task")
+    .option("--workflow <名称>", "任务使用的工种")
     .addOption(new Option("--verification <方式>", "验证方式").choices(TASK_VERIFICATIONS).default("self"))
     .addOption(new Option("--priority <优先级>", "优先级").choices(TASK_PRIORITIES).default("P2"))
     .option("--parent <id>", "上级任务")
@@ -144,6 +147,7 @@ export function registerTaskCommands(program: Command): void {
       (options: {
         title: string;
         slug: string;
+        workflow?: string;
         verification: TaskFrontmatter["verification"];
         priority: TaskFrontmatter["priority"];
         parent?: string;
@@ -156,6 +160,7 @@ export function registerTaskCommands(program: Command): void {
         const result = createTask(root, {
           title: options.title.trim(),
           slug: options.slug,
+          workflow: options.workflow,
           verification: options.verification,
           priority: options.priority,
           parent: options.parent ?? null,
@@ -195,6 +200,9 @@ export function registerTaskCommands(program: Command): void {
       const loaded = loadTask(options.dir, id);
       if (loaded === null) return;
       const frontmatter = loaded.document.frontmatter;
+      const definition = readWorkflow(loaded.root).workflow;
+      const workflowId = frontmatter.workflow ?? definition?.defaultWorkflow ?? "feature";
+      const name = definition?.workflows[workflowId]?.name;
       const status = shownStatus(loaded.document, loaded.record);
       const scenarios = status.draft?.scenarios ?? scenarioStateOf(loaded.document.requirement);
       const clarify = status.draft?.clarify ?? clarifyStateOf(loaded.document.requirement);
@@ -207,6 +215,7 @@ export function registerTaskCommands(program: Command): void {
         `ID: ${frontmatter.id}`,
         `状态: ${status.text}`,
         ...(status.draft === null ? [] : [`下一步: ${draftNextAction(status.draft, id)}`]),
+        `工种: ${workflowId}${name ? `（${name}）` : ""}`,
         `验证: ${frontmatter.verification}`,
         `优先级: ${frontmatter.priority}`,
         `父任务: ${frontmatter.parent ?? "无"}`,

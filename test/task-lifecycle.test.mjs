@@ -74,7 +74,7 @@ test("创建一个任务：文件能解析，输出 id 和路径", (t) => {
   assert.match(document.frontmatter.id, /^k-[0-9a-f]{12}$/);
   assert.deepEqual(
     { ...document.frontmatter, id: null, createdAt: null },
-    { id: null, title: "交接只传需求部分", status: "draft", stage: null, verification: "self", parent: null, dependsOn: [], priority: "P2", createdAt: null },
+    { id: null, title: "交接只传需求部分", workflow: "feature", status: "draft", stage: null, verification: "self", parent: null, dependsOn: [], priority: "P2", createdAt: null },
   );
   assert.equal(new Date(document.frontmatter.createdAt).toISOString(), document.frontmatter.createdAt);
   assert.equal(document.requirement, "## 目标与范围\n\n## 完成条件\n\n## 待澄清\n\n## 相关资料");
@@ -91,10 +91,36 @@ test("创建一个任务：文件能解析，输出 id 和路径", (t) => {
   assert.deepEqual(
     { ...childDocument.frontmatter, id: null, createdAt: null },
     {
-      id: null, title: "子任务: 含冒号", status: "draft", stage: null, verification: "independent",
+      id: null, title: "子任务: 含冒号", workflow: "feature", status: "draft", stage: null, verification: "independent",
       parent: document.frontmatter.id, dependsOn: [document.frontmatter.id, "k-0123456789ab"], priority: "P0", createdAt: null,
     },
   );
+});
+
+test("task new 记录所选工种，旧归档按当前默认工种展示", (t) => {
+  const dir = project(t);
+  const file = join(dir, ".knit/workflow.yaml");
+  writeFileSync(file, readFileSync(new URL("../assets/templates/workflow.yaml", import.meta.url)));
+  const created = knit(dir, "task", "new", "--title", "修复边界", "--workflow", "bugfix");
+  assert.equal(created.code, 0, created.stderr);
+  const task = readCreated(dir, created.stdout.trim().split("\n")[1]);
+  assert.equal(task.frontmatter.workflow, "bugfix");
+  assert.match(knit(dir, "task", "show", task.frontmatter.id).stdout, /工种: bugfix（缺陷修复）/);
+  const invalid = knit(dir, "task", "new", "--title", "无效", "--workflow", "unknown");
+  assert.equal(invalid.code, 1);
+  assert.match(invalid.stderr, /unknown.*feature、bugfix、refactor、investigate/);
+  const legacy = knit(dir, "task", "new", "--title", "归档");
+  const path = join(dir, legacy.stdout.trim().split("\n")[1]);
+  const original = readFileSync(path, "utf8");
+  assert.match(original, /^workflow: feature$/m);
+  writeFileSync(path, original.replace("workflow: feature\n", "").replace("status: draft", "status: delivered"));
+  const archive = join(dir, ".knit/tasks/archive/2026-12");
+  mkdirSync(archive, { recursive: true });
+  renameSync(dirname(path), join(archive, basename(dirname(path))));
+  writeFileSync(file, readFileSync(file, "utf8").replace("defaultWorkflow: feature", "defaultWorkflow: refactor"));
+  const shown = knit(dir, "task", "show", parseTaskDocument(original).document.frontmatter.id);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.match(shown.stdout, /工种: refactor（结构重构）/);
 });
 
 test("多引用只扫描一次，识别活跃、主检出归档和 Worktree 交付并保留报错顺序", (t) => {
@@ -1047,6 +1073,7 @@ test("task show：标题、状态、场景数、待澄清数和改动文件", (t
       `ID: ${task.id}`,
       "状态: draft（待完善）",
       `下一步: 缺少目标与范围、还有 2 项 [blocking]。请先补齐需求，用户确认后运行 knit task ready ${task.id}`,
+      "工种: feature",
       "验证: self",
       "优先级: P2",
       `父任务: ${parent.id}`,

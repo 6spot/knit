@@ -126,7 +126,7 @@ function stagesColumn(standard: Standard, known: readonly string[]): string {
 
 function knownStages(dir: string): string[] | null {
   const workflow = loadWorkflow(dir);
-  return workflow && [...WORKFLOW_ANCHORS, ...workflow.stages.map((stage) => stage.id)];
+  return workflow && [...WORKFLOW_ANCHORS, ...Object.keys(workflow.stages)];
 }
 
 export function registerStandardsCommands(program: Command): void {
@@ -184,8 +184,11 @@ export function registerStandardsCommands(program: Command): void {
 }
 
 function chainLine(workflow: WorkflowDefinition): string {
-  const names = [WORKFLOW_ANCHOR_NAMES.discuss, ...workflow.stages.map((stage) => stage.name), WORKFLOW_ANCHOR_NAMES.deliver];
-  return `流程: ${names.join(" → ")}`;
+  return Object.values(workflow.workflows).map((route) => {
+    const names = [WORKFLOW_ANCHOR_NAMES.discuss, ...route.stages.map((stage) => stage.name), WORKFLOW_ANCHOR_NAMES.deliver];
+    const policy = route.worktree === undefined ? "" : ` worktree=${route.worktree}`;
+    return `工种 ${route.id}${route.name ? `（${route.name}）` : ""}${route.id === workflow.defaultWorkflow ? " [默认]" : ""}${policy} 流程: ${names.join(" → ")}`;
+  }).join("\n");
 }
 
 function executorLines(executor: WorkflowExecutor, workflow: WorkflowDefinition, parallel: boolean): string[] {
@@ -233,8 +236,10 @@ async function reportEnvironment(root: string, workflow: WorkflowDefinition): Pr
   check(`Node ${process.version}`, () => Number.parseInt(process.versions.node, 10) >= 24 ? null : "需要 Node ≥ 24", "请升级 Node 后重试");
   const config = loadConfig(root);
   check(CONFIG_PATH, () => config.problems.join("\n") || null, `请修正 ${CONFIG_PATH} 后重试`);
+  const routes = Object.values(workflow.workflows);
+  const stages = [...new Set(routes.flatMap((route) => route.stages))];
   check("角色文件", () => {
-    const invalid = workflowPrompts(workflow).filter((path) => !statSync(join(root, path), { throwIfNoEntry: false })?.isFile());
+    const invalid = workflowPrompts({ stages }).filter((path) => !statSync(join(root, path), { throwIfNoEntry: false })?.isFile());
     return invalid.length ? `缺失或非普通文件：${invalid.join("、")}` : null;
   }, "请补齐角色文件，默认角色文件可运行 knit init 补齐");
   check("Git 仓库与 HEAD", () => {
@@ -246,7 +251,7 @@ async function reportEnvironment(root: string, workflow: WorkflowDefinition): Pr
 
   const session = sessionAgentName();
   const sessionDefaults = builtinAgents[session].sessionDefaults();
-  const targets = workflow.stages.flatMap((stage) => stage.executors.map((executor) => {
+  const targets = stages.flatMap((stage) => stage.executors.map((executor) => {
     const agent = executor.agent ?? session;
     const defaults = AGENT_SPECS[agent].inheritsWorkflowDefaults ? workflow : null;
     const inherited = defaults && agent === session ? sessionDefaults : null;
@@ -257,7 +262,7 @@ async function reportEnvironment(root: string, workflow: WorkflowDefinition): Pr
     const target = validateAgentTarget({ agent, model: effectiveModel, thinking });
     if (target.modelProblem) check(`${location} ${agent} 模型`, () => `${effectiveModel} ${target.modelProblem}`, "请修正 model");
     if (target.thinkingProblem) check(`${location} ${agent} 思考等级`, () => `${thinking} ${target.thinkingProblem}`, "请修正 thinking");
-    return { agent, model, location, tools: TOOL_CAPABILITIES.filter((tool) => stage.tools === null || stage.tools.includes(tool)) };
+    return { stage, agent, model, location, tools: TOOL_CAPABILITIES.filter((tool) => stage.tools === null || stage.tools.includes(tool)) };
   }));
   if (targets.some((target) => target.agent === "pi")) {
     check("Pi 客户端", () => findExecutable(piCommand()) === null ? `找不到可执行文件 ${piCommand()}` : null, "请安装 Pi 并检查 PATH");
@@ -266,9 +271,14 @@ async function reportEnvironment(root: string, workflow: WorkflowDefinition): Pr
   for (const [label, group] of groups) {
     const target = group[0]!;
     if (target.agent === "antigravity") {
-      const tree = taskCheckout(root, `env-${randomUUID()}`, config.config?.worktree?.enabled);
-      check(label, () => builtinAgents.antigravity.checkDispatch!(root, tree.path, tree.branch, target.tools),
-        "请在 macOS 配置 agy ≥ 1.5.13 并修正所列隔离条件，或在流程中改用 Pi");
+      const modes = new Set(routes.filter((route) => route.stages.some((stage) => group.some((item) => item.stage === stage)))
+        .map((route) => route.worktree ?? config.config?.worktree?.enabled ?? true));
+      for (const enabled of modes) {
+        const tree = taskCheckout(root, `env-${randomUUID()}`, enabled);
+        check(modes.size === 1 ? label : `${label} worktree=${enabled}`,
+          () => builtinAgents.antigravity.checkDispatch!(root, tree.path, tree.branch, target.tools),
+          "请在 macOS 配置 agy ≥ 1.5.13 并修正所列隔离条件，或在流程中改用 Pi");
+      }
       continue;
     }
     const missing = group.filter((item) => item.model === null).map((item) => item.location);
@@ -294,7 +304,8 @@ export function registerWorkflowCommands(program: Command): void {
     .action((options: { dir: string }) => {
       const loaded = loadWorkflow(projectRoot(options.dir));
       if (loaded === null) return;
-      const lines = [chainLine(loaded), `环节（${loaded.stages.length}）：`, ...loaded.stages.flatMap((stage, index) => stageLines(stage, index, loaded))];
+      const stages = Object.values(loaded.stages);
+      const lines = [chainLine(loaded), `环节（${stages.length}）：`, ...stages.flatMap((stage, index) => stageLines(stage, index, loaded))];
       process.stdout.write(`${lines.join("\n")}\n`);
     });
 

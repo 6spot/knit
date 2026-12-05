@@ -74,13 +74,31 @@ export interface WorkflowDefinition {
   version: typeof WORKFLOW_CONFIG_VERSION;
   /** 内置锚点：流程固定从 discuss 开始、到 deliver 结束。 */
   anchors: readonly WorkflowAnchor[];
-  /** 有序阶段；顺序即流转顺序。 */
-  stages: readonly WorkflowStage[];
+  stages: Readonly<Record<string, WorkflowStage>>;
+  workflows: Readonly<Record<string, WorkflowRoute>>;
+  defaultWorkflow: string;
   /** Pi 环节的流程缺省。 */
   model: string | null;
   thinking: ThinkingLevel | null;
   /** 阶段缺省访问上限：文件顶层的 maxRepairRounds，没写时是 DEFAULT_MAX_REPAIR_ROUNDS。 */
   defaultMaxVisits: number;
+}
+
+export interface WorkflowRoute {
+  id: string;
+  name?: string;
+  description?: string;
+  worktree?: boolean;
+  stages: readonly WorkflowStage[];
+}
+
+export function selectWorkflow(definition: WorkflowDefinition, id = definition.defaultWorkflow): WorkflowRoute | Error {
+  if (Object.hasOwn(definition.workflows, id)) return definition.workflows[id]!;
+  return new Error(unknownWorkflowMessage(id, Object.keys(definition.workflows)));
+}
+
+export function unknownWorkflowMessage(id: string, available: string[]): string {
+  return `工种 ${id} 不存在，可用工种：${available.join("、")}`;
 }
 
 /** 内置锚点显示名；配置阶段仍用各自声明的 name。 */
@@ -89,7 +107,7 @@ export const WORKFLOW_ANCHOR_NAMES: Readonly<Record<WorkflowAnchor, string>> = {
   deliver: "收尾",
 };
 
-export function workflowPrompts(workflow: WorkflowDefinition): string[] {
+export function workflowPrompts(workflow: Pick<WorkflowRoute, "stages">): string[] {
   return [...new Set(workflow.stages.flatMap((stage) => [stage.sharedPrompt ?? stage.prompt, ...stage.executors.map((executor) => executor.prompt)]
     .filter((path) => path !== null)))];
 }
@@ -143,27 +161,27 @@ export function parseWorkflow(source: string): WorkflowLoadResult {
     ]);
   }
 
-  if (!Array.isArray(raw.stages)) {
-    const code: WorkflowIssueCode = raw.stages === undefined ? "empty_stages" : "invalid_structure";
-    return invalidResult([
-      makeIssue(
-        code,
-        positions.at("/stages"),
-        "/stages",
-        raw.stages === undefined ? "缺少 stages；至少需要声明一个阶段" : "stages 必须是有序数组",
-      ),
-    ]);
-  }
-  if (raw.stages.length === 0) {
-    return invalidResult([
-      makeIssue("empty_stages", positions.at("/stages"), "/stages", "stages 不能为空；至少需要声明一个阶段"),
-    ]);
+  for (const field of ["stages", "workflows"] as const) {
+    const value = raw[field];
+    if (!isRecord(value) || Object.keys(value).length === 0) {
+      const path = `/${field}`;
+      const code = field === "stages" && (value === undefined || isRecord(value)) ? "empty_stages" : "invalid_structure";
+      return invalidResult([makeIssue(code, positions.key(path), path, `${field} 必须是非空映射`)]);
+    }
   }
 
-  const fieldProblems = [
+  const fieldProblems: WorkflowIssue[] = [
     ...schemaErrors(WorkflowConfigSchema, raw).map((error) => schemaIssue(error, positions, raw)),
-    ...raw.stages.flatMap((stage: unknown, index) => stageExecutorIssues(stage, `/stages/${index}`, positions)),
+    ...Object.entries(raw.stages as Record<string, unknown>).flatMap(([id, stage]) => stageExecutorIssues(stage, joinPointer("/stages", id), positions)),
   ];
+  for (const field of ["stages", "workflows"] as const) {
+    for (const id of Object.keys(raw[field] as Record<string, unknown>)) {
+      if (WORKFLOW_STAGE_ID_REGEX.test(id) && !isWorkflowAnchor(id)) continue;
+      const path = joinPointer(`/${field}`, id);
+      const code = field === "workflows" ? "invalid_workflow_id" : isWorkflowAnchor(id) ? "reserved_stage_id" : "invalid_stage_id";
+      fieldProblems.push(makeIssue(code, positions.key(path), path, `${field} 标识 "${id}" 无效，须符合 ${WORKFLOW_STAGE_ID_REGEX.source} 且不能是内置锚点`));
+    }
+  }
   if (fieldProblems.length > 0) return invalidResult(fieldProblems);
 
   const config = raw as unknown as WorkflowConfig;
@@ -270,6 +288,12 @@ interface SourcePosition {
 class SourcePositions {
   private readonly positions = new Map<string, SourcePosition>();
 
+  private readonly keys = new Map<string, SourcePosition>();
+
+  key(pointer: string): SourcePosition {
+    return this.keys.get(pointer) ?? this.at(pointer);
+  }
+
   constructor(private readonly lineCounter: LineCounter) {}
 
   index(node: Node, pointer = "", inherited: SourcePosition = { line: 1, column: 1 }): void {
@@ -280,6 +304,7 @@ class SourcePositions {
         const key = isScalar(pair.key) ? String(pair.key.value) : "";
         const child = joinPointer(pointer, key);
         const keyPosition = this.positionOf(pair.key, position);
+        this.keys.set(child, keyPosition);
         this.positions.set(child, keyPosition);
         if (isNode(pair.value)) this.index(pair.value, child, keyPosition);
       }
@@ -295,7 +320,7 @@ class SourcePositions {
   at(pointer: string): SourcePosition {
     let current = pointer;
     while (true) {
-      const found = this.positions.get(current);
+      const found = current === pointer ? this.positions.get(current) : this.keys.get(current) ?? this.positions.get(current);
       if (found !== undefined) return found;
       if (current === "") return { line: 1, column: 1 };
       const cut = current.lastIndexOf("/");
@@ -314,11 +339,13 @@ class SourcePositions {
 
 function validateSemantics(config: WorkflowConfig, positions: SourcePositions): WorkflowIssue[] {
   const issues: WorkflowIssue[] = [];
-  const stageIndexById = new Map<string, number>();
-  const duplicateIds = new Set<string>();
-
-  config.stages.forEach((stage, index) => {
-    const stagePointer = `/stages/${index}`;
+  const ids = Object.keys(config.workflows);
+  if (config.defaultWorkflow === undefined ? ids.length !== 1 : !Object.hasOwn(config.workflows, config.defaultWorkflow)) {
+    issues.push(makeIssue("unknown_workflow", positions.at("/defaultWorkflow"), "/defaultWorkflow",
+      config.defaultWorkflow === undefined ? "多个工种须指定 defaultWorkflow" : unknownWorkflowMessage(config.defaultWorkflow, ids)));
+  }
+  Object.entries(config.stages).forEach(([id, stage]) => {
+    const stagePointer = joinPointer("/stages", id);
     const checkPrompt = (prompt: string | undefined, owner: string) => {
       if (prompt === undefined || projectRelative(prompt) !== null) return;
       const path = `${owner}/prompt`;
@@ -326,47 +353,7 @@ function validateSemantics(config: WorkflowConfig, positions: SourcePositions): 
     };
     checkPrompt(stage.prompt, stagePointer);
     stage.executors?.forEach((executor, i) => checkPrompt(executor.prompt, `${stagePointer}/executors/${i}`));
-    const idPointer = `${stagePointer}/id`;
-    if (!WORKFLOW_STAGE_ID_REGEX.test(stage.id)) {
-      // schema 已覆盖，保留兜底以免未来放宽 schema 时漏检。
-      issues.push(
-        makeIssue(
-          "invalid_stage_id",
-          positions.at(idPointer),
-          idPointer,
-          `阶段 id "${stage.id}" 不符合规则 ^[a-z][a-z0-9-]{0,31}$`,
-        ),
-      );
-    }
-    if (isWorkflowAnchor(stage.id)) {
-      issues.push(
-        makeIssue(
-          "reserved_stage_id",
-          positions.at(idPointer),
-          idPointer,
-          `阶段 id "${stage.id}" 是内置锚点，不能作为阶段 id`,
-        ),
-      );
-    }
-    const existing = stageIndexById.get(stage.id);
-    if (existing === undefined) {
-      stageIndexById.set(stage.id, index);
-    } else {
-      duplicateIds.add(stage.id);
-      issues.push(
-        makeIssue(
-          "duplicate_stage_id",
-          positions.at(idPointer),
-          idPointer,
-          `阶段 id "${stage.id}" 重复（首次出现在第 ${existing + 1} 个阶段）`,
-        ),
-      );
-    }
-  });
-
-  // 目标存在性必须在全部 id 收集完后判断，允许前向引用。
-  config.stages.forEach((stage, index) => {
-    const reportPointer = `/stages/${index}/report`;
+    const reportPointer = stagePointer + "/report";
     for (const [field, type] of Object.entries(stage.report ?? {})) {
       if (!isReportEnum(type)) continue;
       const pointer = joinPointer(reportPointer, field);
@@ -397,11 +384,11 @@ function validateSemantics(config: WorkflowConfig, positions: SourcePositions): 
     const verdict = stage.report?.verdict;
     const declaredVerdicts = Array.isArray(verdict) ? verdict : [];
     if (stage.onVerdict && Object.keys(stage.onVerdict).length === 0 && !Array.isArray(verdict)) {
-      const pointer = `/stages/${index}/onVerdict`;
+      const pointer = `${stagePointer}/onVerdict`;
       issues.push(makeIssue("undeclared_verdict_value", positions.at(pointer), pointer, "onVerdict 要求 report.verdict 为枚举字段"));
     }
-    for (const [value, target] of Object.entries(stage.onVerdict ?? {})) {
-      const pointer = joinPointer(`/stages/${index}/onVerdict`, value);
+    for (const value of Object.keys(stage.onVerdict ?? {})) {
+      const pointer = joinPointer(`${stagePointer}/onVerdict`, value);
       const position = positions.at(pointer);
       if (!declaredVerdicts.includes(value)) {
         issues.push(
@@ -413,33 +400,35 @@ function validateSemantics(config: WorkflowConfig, positions: SourcePositions): 
           ),
         );
       }
-      if (target !== WORKFLOW_VERDICT_ANCHOR && !stageIndexById.has(target)) {
-        issues.push(
-          makeIssue(
-            "unknown_on_verdict_target",
-            position,
-            pointer,
-            `onVerdict 目标 "${target}" 不存在；只能是已声明阶段 id 或 ${WORKFLOW_VERDICT_ANCHOR}`,
-          ),
-        );
-      }
     }
   });
 
-  if (duplicateIds.size === 0) {
-    // 只有“无上限”阶段之间成环才真正无法停止；环上只要有一个有限上限节点，
-    // 转移层到点后会停下。没写 maxVisits 的环节用返工上限，总是有限的。
-    const unlimited = new Set(config.stages.filter((stage) => stage.maxVisits === null).map((stage) => stage.id));
-    for (const id of cyclicStageIds(config.stages, unlimited)) {
-      const pointer = `/stages/${stageIndexById.get(id)}/maxVisits`;
-      issues.push(
-        makeIssue(
-          "unbounded_repair_cycle",
-          positions.at(pointer),
-          pointer,
-          `阶段 "${id}" 所在回退环上每个环节的 maxVisits 都是 null，返工停不下来`,
-        ),
-      );
+  for (const [workflowId, route] of Object.entries(config.workflows)) {
+    const seen = new Set<string>();
+    const stages = route.stages.flatMap((id, index) => {
+      const path = `${joinPointer("/workflows", workflowId)}/stages/${index}`;
+      if (!Object.hasOwn(config.stages, id) || seen.has(id)) {
+        const duplicate = seen.has(id);
+        issues.push(makeIssue(duplicate ? "duplicate_stage_id" : "unknown_stage", positions.at(path), path,
+          `工种 ${workflowId} 的阶段 "${id}"${duplicate ? "重复" : "不存在"}`));
+        return [];
+      }
+      seen.add(id);
+      return [{ ...config.stages[id]!, id }];
+    });
+    for (const stage of stages) {
+      for (const [value, target] of Object.entries(stage.onVerdict ?? {})) {
+        if (target === WORKFLOW_VERDICT_ANCHOR || seen.has(target)) continue;
+        const path = joinPointer(`/stages/${stage.id}/onVerdict`, value);
+        issues.push(makeIssue("unknown_on_verdict_target", positions.at(path), path,
+          `onVerdict 目标 "${target}" 不属于工种 ${workflowId}，只能跳到本工种阶段或 deliver`));
+      }
+    }
+    const unlimited = new Set(stages.filter((stage) => stage.maxVisits === null).map((stage) => stage.id));
+    for (const id of cyclicStageIds(stages, unlimited)) {
+      const path = `/stages/${id}/maxVisits`;
+      issues.push(makeIssue("unbounded_repair_cycle", positions.at(path), path,
+        `工种 ${workflowId} 的阶段 "${id}" 所在回退环上每个环节的 maxVisits 都是 null，返工停不下来`));
     }
   }
 
@@ -451,7 +440,7 @@ function validateSemantics(config: WorkflowConfig, positions: SourcePositions): 
  * `only` 非空时只保留这些节点，用来检查“无上限阶段”子图是否仍有环。
  */
 function cyclicStageIds(
-  stages: readonly WorkflowStageConfig[],
+  stages: readonly (WorkflowStageConfig & { id: string })[],
   only?: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const known = new Set(stages.map((stage) => stage.id));
@@ -512,17 +501,21 @@ function cyclicStageIds(
 
 function workflowFromConfig(config: WorkflowConfig): WorkflowDefinition {
   const defaultMaxVisits = config.maxRepairRounds ?? DEFAULT_MAX_REPAIR_ROUNDS;
+  const stages = Object.fromEntries(Object.entries(config.stages).map(([id, stage]) => [id, normalizeStage({ ...stage, id }, defaultMaxVisits)]));
   return {
     version: WORKFLOW_CONFIG_VERSION,
     anchors: WORKFLOW_ANCHORS,
-    stages: config.stages.map((stage) => normalizeStage(stage, defaultMaxVisits)),
+    stages,
+    defaultWorkflow: config.defaultWorkflow ?? Object.keys(config.workflows)[0]!,
+    workflows: Object.fromEntries(Object.entries(config.workflows).map(([id, route]) =>
+      [id, { ...route, id, stages: route.stages.map((stage) => stages[stage]!) }])),
     model: config.model ?? null,
     thinking: config.thinking ?? null,
     defaultMaxVisits,
   };
 }
 
-function normalizeStage(stage: WorkflowStageConfig, defaultMaxVisits: number): WorkflowStage {
+function normalizeStage(stage: WorkflowStageConfig & { id: string }, defaultMaxVisits: number): WorkflowStage {
   const executors = (stage.executors ?? [{ ...stage, id: undefined }]).map((executor, index) => ({
     id: executorId(executor.id, index),
     agent: executor.agent ?? null,
@@ -635,7 +628,7 @@ function schemaIssueCode(pointer: string): WorkflowIssueCode {
     const executorField = segments[2] === "executors";
     if (executorField && segments.length <= 4) return "invalid_executors";
     const field = executorField ? segments[4] : segments[2];
-    if (field === "id") return executorField ? "invalid_executor_id" : "invalid_stage_id";
+    if (executorField && field === "id") return "invalid_executor_id";
     if (field === "agent") return "invalid_agent";
     if (field === "model") return "invalid_model";
     if (field === "thinking") return "invalid_thinking";
@@ -663,8 +656,6 @@ function schemaIssueMessage(code: WorkflowIssueCode, error: ValidationError, raw
       return `${path} 配置无效，executors 必须是非空数组，每项为执行器配置映射`;
     case "invalid_executor_id":
       return `${path} 不符合执行器 id 规则 ${WORKFLOW_STAGE_ID_REGEX.source}`;
-    case "invalid_stage_id":
-      return `${path} 缺失或不符合阶段 id 规则 ^[a-z][a-z0-9-]{0,31}$`;
     case "invalid_report":
       return `${path} 含无效报告类型；只允许 string／string[]／paths／bool 或非空字符串枚举数组`;
     case "invalid_on_verdict":

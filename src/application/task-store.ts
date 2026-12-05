@@ -20,6 +20,9 @@ import {
 } from "../domain/task.js";
 import { atomicWrite, InfrastructureError, moveDirectory, readWithVersion } from "../infrastructure/fs.js";
 import { gitSync } from "../infrastructure/process.js";
+import { WORKFLOW_CONFIG_PATH } from "../contracts/workflow.js";
+import { unknownWorkflowMessage } from "../domain/workflow.js";
+import { readWorkflow } from "./project-config.js";
 import { projectWorktreeRoot, taskWorktree } from "./worktree.js";
 
 export const TASKS_DIR = ".knit/tasks";
@@ -45,6 +48,7 @@ export interface StoredTask {
 export interface NewTask {
   readonly title: string;
   readonly slug: string;
+  readonly workflow?: string;
   readonly verification: TaskFrontmatter["verification"];
   readonly priority: TaskFrontmatter["priority"];
   readonly parent: string | null;
@@ -236,6 +240,11 @@ export function readTask(root: string, id: string): { kind: "loaded"; task: Load
 
 /** 建目录并写入 task.md；record.json 等第一次有内容要记时再建。 */
 export function createTask(root: string, input: NewTask): CreateTaskResult {
+  const loaded = existsSync(join(root, WORKFLOW_CONFIG_PATH)) ? readWorkflow(root) : null;
+  if (loaded?.workflow === null) return { created: null, problems: loaded.problems };
+  const workflow = input.workflow ?? loaded?.workflow.defaultWorkflow ?? "feature";
+  const available = loaded ? Object.keys(loaded.workflow.workflows) : ["feature"];
+  if (!available.includes(workflow)) return { created: null, problems: [unknownWorkflowMessage(workflow, available)] };
   const references = input.parent === null ? input.dependsOn : [input.parent, ...input.dependsOn];
   const known = new Set([...findTasks(root, references)].flatMap((task) => task.document?.frontmatter.id ?? []));
   const problems = [
@@ -264,6 +273,7 @@ export function createTask(root: string, input: NewTask): CreateTaskResult {
           title: input.title,
           status: "draft",
           stage: null,
+          workflow,
           verification: input.verification,
           parent: input.parent,
           dependsOn: [...input.dependsOn],

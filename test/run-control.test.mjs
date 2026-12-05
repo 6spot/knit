@@ -258,18 +258,18 @@ test("没派发过时给出下一步", (t) => {
 
   assert.equal(
     status(dir, draft),
-    `任务: 还没确认（${draft}）\n状态: draft（待完善）\n还没有派发过\n下一步: 缺少目标与范围、缺少完成条件。请先补齐需求，用户确认后运行 knit task ready ${draft}\n`,
+    `任务: 还没确认（${draft}）\n工种: feature\n状态: draft（待完善）\n还没有派发过\n下一步: 缺少目标与范围、缺少完成条件。请先补齐需求，用户确认后运行 knit task ready ${draft}\n`,
   );
   assert.equal(
     status(dir, ready.id),
-    `任务: 加问候语（${ready.id}）\n状态: ready\n还没有派发过\n下一步: 派发实现环节（knit run start ${ready.id}）\n`,
+    `任务: 加问候语（${ready.id}）\n工种: feature\n状态: ready\n还没有派发过\n下一步: 派发实现环节（knit run start ${ready.id}）\n`,
   );
 });
 
 test("结束之后显示结果和下一步", (t) => {
   const dir = runProject(t);
   const task = readyTask(dir);
-  const head = `任务: 加问候语（${task.id}）\n`;
+  const head = `任务: 加问候语（${task.id}）\n工种: feature\n`;
   const worktree = worktreeLine(dir, task);
 
   const implement = prepare(dir, task);
@@ -299,7 +299,7 @@ test("结束之后显示结果和下一步", (t) => {
   write(dir, `${failed.dir}/worker.log`, "执行者中途退出\n");
   assert.equal(
     status(dir, other.id),
-    `任务: 加问候语（${other.id}）\n状态: active(implement)\n${worktreeLine(dir, other)}上一次: 实现（${failed.id}）\n失败: 执行者中途退出\n` +
+    `任务: 加问候语（${other.id}）\n工种: feature\n状态: active(implement)\n${worktreeLine(dir, other)}上一次: 实现（${failed.id}）\n失败: 执行者中途退出\n` +
       `日志: ${failed.dir}/worker.log\n改动文件: 0 个\nAgent: pi\n下一步: 派发实现环节（knit run start ${other.id}）\n`,
   );
 });
@@ -310,7 +310,7 @@ const processesOf = (runId) => spawnSync("pgrep", ["-f", runId], { encoding: "ut
 for (const count of [1, 2]) test(`${count} 个执行器刚入账时的 status、wait 和 cancel 会等 worker 登记进程身份`, async (t) => {
   const root = runProject(t);
   const task = readyTask(root);
-  const source = "version: 1\nmodel: fake/model\nstages:\n  - id: check\n    tools: [read]\n" +
+  const source = "version: 1\nmodel: fake/model\nworkflows: {feature: {stages: [check]}}\nstages:\n  check:\n    tools: [read]\n" +
     (count === 2 ? "    executors: [{id: a}, {id: b}]\n" : "");
   writeFileSync(join(root, ".knit/workflow.yaml"), source);
   const input = { root, taskId: task.id, workflow: parseWorkflow(source).workflow, config: loadConfig(root).config, model: null };
@@ -356,7 +356,7 @@ test("缺失的只读任务锁视为未持有，损坏锁给出恢复位置", (t
 test("批次取消分别报告自然结束和被取消的成员，损坏快照仍可结算", async (t) => {
   const root = runProject(t);
   const task = readyTask(root);
-  const source = "version: 1\nmodel: fake/model\nstages:\n  - id: check\n    tools: [read]\n    executors: [{id: a}, {id: b}]\n";
+  const source = "version: 1\nmodel: fake/model\nworkflows: {feature: {stages: [check]}}\nstages:\n  check:\n    tools: [read]\n    executors: [{id: a}, {id: b}]\n";
   writeFileSync(join(root, ".knit/workflow.yaml"), source);
   const input = { root, taskId: task.id, workflow: parseWorkflow(source).workflow, config: loadConfig(root).config, model: null };
   const result = startRun({ ...input, workerCommand: (run) => run.executor === "a" ? ["/bin/sh", "-c", "exit 0"] : [process.execPath, "-e", "setTimeout(() => {}, 10000)"] });
@@ -373,7 +373,7 @@ test("批次取消分别报告自然结束和被取消的成员，损坏快照�
 
 test("两次轮询之间派发下一环节，原等待返回所等批次的全部报告", async (t) => {
   const root = runProject(t);
-  const source = "version: 1\nmodel: fake/model\nstages:\n  - id: check\n    tools: [read]\n    executors: [{id: a}, {id: b}]\n  - id: implement\n";
+  const source = "version: 1\nmodel: fake/model\nworkflows: {feature: {stages: [check, implement]}}\nstages:\n  check:\n    tools: [read]\n    executors: [{id: a}, {id: b}]\n  implement: {}\n";
   writeFileSync(join(root, ".knit/workflow.yaml"), source);
   const task = readyTask(root);
   const input = { root, taskId: task.id, workflow: parseWorkflow(source).workflow, config: loadConfig(root).config, model: null };
@@ -422,7 +422,7 @@ test("没有执行在跑时立即返回", async (t) => {
 test("只读检出仅有批次记录时可以查看和等待，运行目录按原状保留", (t) => {
   const root = runProject(t);
   const task = readyTask(root);
-  const source = "version: 1\nmodel: fake/model\nstages:\n  - id: review\n    tools: [read]\n    executors: [{id: a}, {id: b}]\n";
+  const source = "version: 1\nmodel: fake/model\nworkflows: {feature: {stages: [review]}}\nstages:\n  review:\n    tools: [read]\n    executors: [{id: a}, {id: b}]\n";
   writeFileSync(join(root, ".knit/workflow.yaml"), source);
   const prepared = prepareRun({ root, taskId: task.id, workflow: parseWorkflow(source).workflow, config: loadConfig(root).config, model: null });
   assert.deepEqual(prepared.problems, []);
@@ -681,7 +681,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
 
     assert.equal(
       status(running, first.id),
-      `任务: 加问候语（${first.id}）\n状态: active(implement)\n${worktreeLine(running, first)}` +
+      `任务: 加问候语（${first.id}）\n工种: feature\n状态: active(implement)\n${worktreeLine(running, first)}` +
         `正在跑: 实现（${run.id}），开始于 ${run.startedAt}\n会话记录: ${RUNS_DIR}/${run.id}/session/\nAgent: pi\n`,
     );
 
@@ -690,7 +690,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     const lost = prepare(gone, second);
     assert.equal(
       status(gone, second.id),
-      `任务: 加问候语（${second.id}）\n状态: active(implement)\n${worktreeLine(gone, second)}` +
+      `任务: 加问候语（${second.id}）\n工种: feature\n状态: active(implement)\n${worktreeLine(gone, second)}` +
         `执行 ${lost.id} 的进程已经不在了，没有正常结束；运行 knit run cancel ${second.id} 记为失败\nAgent: pi\n`,
     );
 
@@ -988,7 +988,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
 
   check("并行批次准备期间重复 start，已创建的 Worktree 只由取得派发权的一次使用", async (t) => {
     const root = runProject(suite);
-    writeFileSync(join(root, ".knit/workflow.yaml"), "version: 1\nmodel: fake/model\nstages:\n  - id: check\n    tools: [read]\n    executors: [{id: a}, {id: b}]\n");
+    writeFileSync(join(root, ".knit/workflow.yaml"), "version: 1\nmodel: fake/model\nworkflows: {feature: {stages: [check]}}\nstages:\n  check:\n    tools: [read]\n    executors: [{id: a}, {id: b}]\n");
     const task = readyTask(root);
     const marker = join(process.env.KNIT_HOME, "setup-started");
     const release = join(process.env.KNIT_HOME, "finish-setup");

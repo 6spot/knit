@@ -115,6 +115,7 @@ test("任务工具转交创建、列表、确认、完成和路径补录", async
 
   const created = await bridge.tool("knit_task", {
     action: "new",
+    workflow: "bugfix",
     title: "- 以横线开头",
     verification: "independent",
     priority: "P1",
@@ -127,8 +128,8 @@ test("任务工具转交创建、列表、确认、完成和路径补录", async
   assert.deepEqual(rest, [`- 以横线开头（${id}） · draft · 当前会话未选中新草稿`, `[task.md](${file})`]);
   const { frontmatter } = parseTaskDocument(readFileSync(join(dir, file), "utf8")).document;
   assert.deepEqual(
-    [frontmatter.title, frontmatter.verification, frontmatter.priority],
-    ["- 以横线开头", "independent", "P1"],
+    [frontmatter.title, frontmatter.workflow, frontmatter.verification, frontmatter.priority],
+    ["- 以横线开头", "bugfix", "independent", "P1"],
   );
 
   const invalidDeps = await bridge.tool("knit_task", { action: "new", title: "验证依赖", dependsOn: ["-first", "-second"] });

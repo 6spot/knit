@@ -17,6 +17,10 @@ async function waitForRun(dir: string, id: string, timeout?: number, piNotice = 
     return null;
   }
   const status = buildTaskStatus(root, waited.task.dir, waited.workflow, waited.task.document, waited.task.record, waited.batchId);
+  if (status instanceof Error) {
+    fail([status.message]);
+    return null;
+  }
   if (piNotice) return piNoticeLines(root, status);
   const lines = statusLines(status, cliDispatchMode());
   return waited.timedOut ? [...lines, `等待 ${timeout} 秒后批次仍在运行，可再次运行 knit run wait ${id}`] : lines;
@@ -78,7 +82,9 @@ export function registerRunCommands(program: Command): void {
       if (loaded === null) return;
       const workflow = loadWorkflow(loaded.root);
       if (workflow === null) return;
-      const lines = statusLines(buildTaskStatus(loaded.root, loaded.stored.dir, workflow, loaded.document, loaded.record), cliDispatchMode());
+      const status = buildTaskStatus(loaded.root, loaded.stored.dir, workflow, loaded.document, loaded.record);
+      if (status instanceof Error) return fail([status.message]);
+      const lines = statusLines(status, cliDispatchMode());
       process.stdout.write(lines.map((line) => `${line}\n`).join(""));
     });
 
