@@ -160,7 +160,7 @@ function agyFixture(t, projectLifetime, { tools = "[read, write, exec]", agent =
   return { root, dir, home, brain, state, task, configure, preflight, complete, env: childEnv, command, run,
     start: (script, ...args) => {
       childEnv.KNIT_FAKE_AGY = JSON.stringify(script);
-      return run("run", "start", task.id, ...args);
+      return run("run", "start", task.id, "--step", ...args);
     },
     ended: () => until(() => {
       const run = lastRun(root, task);

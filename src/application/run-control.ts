@@ -11,6 +11,7 @@ import type { WorkflowDefinition } from "../domain/workflow.js";
 import { atomicWrite } from "../infrastructure/fs.js";
 import { pidAlive, processIdentities, processTable, processTreePids, procStartTicks, readProcessRegistration, recordedProcess, registeredPid, sameProcessStart, signalProcessGroup, signalProcessTree, withFileLock, type WorkerProcess } from "../infrastructure/process.js";
 import { readWorkflow } from "./project-config.js";
+import { currentRound, liveCoordinator, readRound, writeRound, type RunRound } from "./run-coordinator.js";
 import { finishRun } from "./run-finish.js";
 import { prepareRun, type PreparedRun, type PrepareRunInput, type PrepareRunResult } from "./run-prepare.js";
 import { findTask, readTask, RECORD_FILE, type TaskRefusal } from "./task-store.js";
@@ -36,8 +37,14 @@ function workerEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return env;
 }
 
-export function startRun(input: PrepareRunInput & {
+export interface DispatchCommands {
   readonly workerCommand: (run: PreparedRun) => readonly string[];
+  readonly checkAgent?: PrepareRunInput["checkAgent"];
+}
+
+export function startRun(input: PrepareRunInput & DispatchCommands & {
+  readonly coordinatorCommand?: (firstId: string) => readonly string[];
+  readonly continuing?: RunRound;
 }): PrepareRunResult {
   return prepareRun(input, (run) => {
     const command = input.workerCommand(run);
@@ -58,7 +65,20 @@ export function startRun(input: PrepareRunInput & {
         throw error;
       }
     } finally { closeSync(log); }
-  });
+  }, { continuing: input.continuing?.runIds[0], register(runs) {
+    const runIds = runs.map((run) => run.id);
+    if (input.continuing) {
+      writeRound(input.root, { ...input.continuing, runIds: [...input.continuing.runIds, ...runIds] });
+      return;
+    }
+    if (!input.coordinatorCommand) return;
+    const command = input.coordinatorCommand(runIds[0]!);
+    const child = spawn(command[0]!, command.slice(1), { detached: true, stdio: "ignore", env: workerEnv() });
+    child.on("error", () => {});
+    child.unref();
+    if (!child.pid) throw new Error("无法启动连续推进进程");
+    writeRound(input.root, { pid: child.pid, start: procStartTicks(child.pid), sessionDefaults: input.sessionDefaults, runIds, stop: null });
+  } });
 }
 
 interface RunTaskResult {
@@ -69,6 +89,7 @@ interface RunTaskResult {
 const WAIT_POLL_MS = [50, 100, 200, 500, 1000] as const;
 
 type WaitRunResult = RunTaskResult & {
+  readonly round?: RunRound | null;
   readonly timedOut?: boolean;
   readonly workflow: WorkflowDefinition | null;
   readonly batchId?: string;
@@ -80,12 +101,13 @@ export async function waitRun(
   taskId: string,
   batchId?: string,
   deadline?: number,
-  options?: { readonly pollMs?: number },
+  options?: { readonly pollMs?: number; readonly batchOnly?: boolean },
 ): Promise<WaitRunResult> {
   const workflowPath = join(root, WORKFLOW_CONFIG_PATH);
   let loaded = readRunTask(root, taskId);
   let cachedWorkflow: { stamp: string; workflow: WorkflowDefinition } | null = null;
   let watchedBatch = batchId;
+  let firstId: string | undefined;
   const started = Date.now();
   const workers = new Map<string, { stamp: string; registration: WorkerProcess; checkedAt: number }>();
   for (let attempt = 0; ; attempt++) {
@@ -96,8 +118,10 @@ export async function waitRun(
       : readWorkflow(root);
     if (workflow.workflow === null) return { task: null, ...workflow };
     cachedWorkflow = stamp === null ? null : { stamp, workflow: workflow.workflow };
+    const round = options?.batchOnly || batchId !== undefined ? null : firstId ? readRound(root, firstId) : currentRound(root, loaded.task.record);
+    firstId = round?.runIds[0];
     const running = loaded.task.record.runs.filter((run) => run.endedAt === null &&
-      (watchedBatch === undefined || run.batchId === watchedBatch));
+      (!round || round.runIds.includes(run.id)) && (watchedBatch === undefined || run.batchId === watchedBatch));
     const watched = { workflow: workflow.workflow, batchId: watchedBatch ?? running[0]?.batchId };
     const finished = running.every((run) => {
       const file = join(root, RUNS_DIR, run.id, "worker.json");
@@ -112,16 +136,26 @@ export async function waitRun(
       return false;
     });
     const remaining = deadline === undefined ? Infinity : deadline - Date.now();
-    if (finished || remaining <= 0) {
-      const { task, problems } = attempt === 0 && !running.length ? loaded : readRunTask(root, taskId);
+    const advancing = finished && liveCoordinator(round) !== null;
+    if ((finished && !advancing) || remaining <= 0) {
+      const latest = round && readRound(root, round.runIds[0]!);
+      const refreshed = attempt === 0 && !running.length && !round ? loaded : readRunTask(root, taskId);
+      const { task, problems } = refreshed;
       if (task === null) return { task, problems, workflow: null };
-      return { task, problems, ...watched, ...(!finished && { timedOut: true }) };
+      if (finished && !advancing && remaining > 0 && latest &&
+        task.record.runs.some((run) => run.endedAt === null && latest.runIds.includes(run.id) && !running.some((seen) => seen.id === run.id))) {
+        loaded = refreshed;
+        watchedBatch = undefined;
+        continue;
+      }
+      const ended = latest?.stop === null && finished && !advancing ? { ...latest, stop: "协调进程意外退出" } : latest;
+      return { task, problems, ...watched, ...(ended && { batchId: ended.runIds.at(-1) }), round: ended, ...((!finished || advancing) && { timedOut: true }) };
     }
     const interval = options?.pollMs ?? WAIT_POLL_MS[Math.min(attempt, WAIT_POLL_MS.length - 1)]!;
     await sleep(Math.min(interval, remaining));
     const record = readPollingRecord(loaded.recordPath);
     loaded = record === null ? readRunTask(root, taskId) : { ...loaded, task: { ...loaded.task, record } };
-    watchedBatch = watched.batchId;
+    watchedBatch = round ? undefined : watched.batchId;
   }
 }
 
@@ -144,11 +178,29 @@ export async function cancelRun(input: {
   readonly runId?: string;
   readonly graceMs?: number;
 }) {
-  const loaded = readRunTask(input.root, input.taskId);
+  const before = readRunTask(input.root, input.taskId);
+  if (!before.task) return { cancelled: null, problems: before.problems };
+  const deadline = Date.now() + 5000;
+  const stopCoordinator = () => withTaskRunLock(input.root, input.taskId, 0, () => {
+    const loaded = readRunTask(input.root, input.taskId);
+    const round = loaded.task && currentRound(input.root, loaded.task.record);
+    if (!round || round.stop !== null || (input.runId && !loaded.task?.record.runs.some((r) => r.id === input.runId && !r.endedAt))) return { loaded, stopped: false };
+    const pid = liveCoordinator(round);
+    writeRound(input.root, { ...round, stop: "已取消" });
+    if (pid) signalProcessGroup(pid, "SIGTERM", { exited: false });
+    return { loaded, stopped: true };
+  }, () => null);
+  let stoppedRound = stopCoordinator();
+  while (!stoppedRound && Date.now() < deadline) {
+    await sleep(50);
+    stoppedRound = stopCoordinator();
+  }
+  if (!stoppedRound) return { cancelled: null, problems: ["等待派发或结算超时，请重试取消"] };
+  const { loaded } = stoppedRound;
   if (loaded.task === null) return { cancelled: null, problems: loaded.problems };
   const running = loaded.task.record.runs.filter((run) => run.endedAt === null && (input.runId === undefined || run.id === input.runId));
+  if (!running.length && stoppedRound.stopped) return { cancelled: true, runs: [], problems: [] };
   if (running.length === 0) return { cancelled: null, problems: [`任务 ${input.taskId} 没有正在跑的执行${input.runId ? ` ${input.runId}` : ""}`] };
-  const deadline = Date.now() + 5000;
   while (running.some((run) => startingWorker(input.root, input.taskId, run))) {
     if (Date.now() >= deadline) return { cancelled: null, problems: ["等待执行者登记超时，请稍后重试取消"] };
     await sleep(100);
@@ -290,7 +342,13 @@ export function withTaskWriteLock<T>(root: string, id: string, action: () => T):
     const loaded = readTask(root, id);
     if (loaded.kind === "refused") return loaded;
   }
-  return withTaskRunLock<T | TaskRefusal>(root, id, 0, action,
+  return withTaskRunLock<T | TaskRefusal>(root, id, 0, () => {
+    const record = findTask(root, id, { includeWorktrees: false })?.record;
+    if (record && liveCoordinator(currentRound(root, record)) !== null) return {
+      kind: "refused", problems: [`任务 ${id} 正在连续推进；等它结束，或运行 knit run cancel ${id}`],
+    };
+    return action();
+  },
     () => ({ kind: "refused", problems: [`任务 ${id} 正在写入，请稍后重试`] }));
 }
 

@@ -14,6 +14,7 @@ import { loadStandards, readWorkflow } from "./project-config.js";
 import { atomicWrite, readWithVersion } from "../infrastructure/fs.js";
 import { gitSync, processIdentities, readProcessRegistration, registeredPid } from "../infrastructure/process.js";
 import { PANE_FILE, startingWorker } from "./run-control.js";
+import { liveCoordinator, type RunRound } from "./run-coordinator.js";
 import { readSessionFile, readSessionNotice } from "./run-execute.js";
 import { arbitrationNotice, limitNotice, RUNS_DIR } from "./run-prepare.js";
 import { readTask, shownTaskDirectory, taskCommit, type LoadedTask, type TaskRefusal } from "./task-store.js";
@@ -42,7 +43,7 @@ export function buildTaskStatus(root: string, dir: string | null, definition: Wo
   const display = shownStatus(document, record);
   const status = display.status;
   const active = record.runs.find((run) => run.endedAt === null);
-  const member = batchId === undefined ? active ?? record.runs.at(-1) : record.runs.find((run) => run.batchId === batchId);
+  const member = batchId === undefined ? active ?? record.runs.at(-1) : record.runs.find((run) => run.batchId === batchId || run.id === batchId);
   const batch = batchOf(record, member).map((run) => {
     const runDir = join(root, RUNS_DIR, run.id);
     return { run, runDir,
@@ -186,6 +187,22 @@ function nextActions(task: SessionTaskStatus, dispatchMode?: DispatchMode): stri
     return [`使用当前宿主自身工具与原生子 Agent 完成${step.stage.name}环节。${finish}`];
   }
   return [`派发${step.stage.name}环节（${tools ? `knit_run action=start taskId=${id}` : `knit run start ${id}`}）`];
+}
+
+export function roundLines(task: SessionTaskStatus, round?: RunRound | null) {
+  if (!round) return [];
+  const batches = Map.groupBy(task.record.runs.filter((run) => round.runIds.includes(run.id)), (run) => run.batchId ?? run.id);
+  const chain = [...batches.values()].map((batch) => {
+    const stage = batch[0]!.stage;
+    const name = task.workflow.stages.find((item) => item.id === stage)?.name ?? stage;
+    const results = [...new Set(batch.flatMap((run) => run.failure ? ["失败"] : run.verdict ?? []))];
+    return name + (results.length ? `(${results.join("/")})` : "");
+  });
+  const lines = chain.length > 1 ? [`环节链: ${chain.join(" → ")}`] : [];
+  if (round.stop === null) return [...lines, liveCoordinator(round) === null ? "推进停止: 协调进程意外退出" : `连续推进: 第 ${chain.length} 个环节`];
+  if (["close", "limit", "arbitrate", "blocked"].includes(round.stop)) return lines;
+  if (chain.length === 1 && (task.members.some(({ run }) => run.failure === round.stop) || round.stop === "执行尚未结算")) return lines;
+  return [...lines, `推进停止: ${round.stop}`];
 }
 
 export function statusLines(task: SessionTaskStatus, dispatchMode?: DispatchMode): string[] {

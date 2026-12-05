@@ -6,6 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { canSkipHostCommand } from "../../application/host-command.js";
+import { readRound } from "../../application/run-coordinator.js";
 import { findTask } from "../../application/task-store.js";
 import type { RunUsage, TaskRun } from "../../contracts/task.js";
 import { batchOf } from "../../domain/progress.js";
@@ -161,6 +162,7 @@ interface RunParams {
   thinking?: string;
   instruction?: string;
   stage?: string;
+  step?: boolean;
   fresh?: boolean;
   runId?: string;
 }
@@ -203,7 +205,13 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
   const session = { closed: false, checkAfterCompaction: false };
   const widget: { observed?: ObservedTask; timer?: NodeJS.Timeout } = {};
   const refreshStatus = (ui: Context["ui"]) => {
-    const tasks: RunningTask[] = [...waiting.values()];
+    const tasks: RunningTask[] = [...waiting.values()].map((wait) => {
+      const round = wait.firstId && readRound(root, wait.firstId);
+      if (!round || round.runIds.length < 2) return wait;
+      const runs = findTask(root, wait.taskId, { includeWorktrees: false })?.record?.runs.filter((run) => round.runIds.includes(run.id)) ?? [];
+      const count = new Set(runs.map((run) => run.batchId ?? run.id)).size;
+      return count > 1 ? { ...wait, stage: `${runs.at(-1)!.stage} · 第 ${count} 个环节` } : wait;
+    });
     if (widget.observed) tasks.push(widget.observed);
     const status = runningStatus(tasks);
     if (status && ui?.setWidget) {
@@ -271,7 +279,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
     name: "knit_run",
     label: "Knit run",
     description:
-      `派发和查看执行者。start 派发任务的下一个环节，立即返回。${waitingHint}并行审查全部结束后，按通知里的报告和结论裁决，用 instruction 把修改清单交给下一次 start，可用 stage 指定裁决目标环节；fresh 为 true 时强制新会话；status 看上一次或正在跑的执行和下一步；cancel 停掉正在跑的执行并记为失败，可用 runId 指定单个执行。`,
+      `派发和查看执行者。start 从下一个环节开始连续推进，首轮准备完成后返回，step 为 true 时只执行一个环节。${waitingHint}并行审查全部结束后，按通知里的报告和结论裁决，用 instruction 把修改清单交给下一次 start，可用 stage 指定裁决目标环节；fresh 为 true 时强制新会话；status 看上一次或正在跑的执行和下一步；cancel 停掉正在跑的执行并记为失败，可用 runId 指定单个执行。`,
     parameters: {
       type: "object",
       properties: {
@@ -281,6 +289,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
         model: { type: "string" },
         instruction: { type: "string", description: "start 时交给执行者的裁决或修改清单" },
         stage: { type: "string", description: "并行审查裁决时指定 start 的目标环节" },
+        step: { type: "boolean", description: "start 时只执行下一个环节" },
         fresh: { type: "boolean", description: "start 时强制用完整交接新开会话" },
         thinking: { type: "string", enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
       },
@@ -397,7 +406,7 @@ export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTu
     const started = calls.map(({ run, finish }) => {
       const success = !event.isError && (!run.needsReceipt || lines.some((line) => run.action === "start"
         ? line.startsWith("已派发 ") && line.includes(`（${run.taskId}）：`)
-        : line.includes(`（${run.taskId}）的执行 `)));
+        : line.includes(`（${run.taskId}）的执行 `) || line.includes(`（${run.taskId}）的连续推进`)));
       finish(success, lines, ctx);
       return success && run.action === "start";
     });
@@ -642,6 +651,7 @@ function runningStatus(tasks: RunningTask[]): string | undefined {
 }
 
 interface BatchWait extends RunningTask {
+  firstId?: string;
   child: ChildProcess;
   cancel?: Promise<unknown>;
 }
@@ -657,6 +667,7 @@ async function run(root: string, params: RunParams, ctx: Context): Promise<ToolR
         ...single("--thinking", params.thinking),
         ...single("--stage", params.stage),
         ...(params.instruction === undefined ? [] : [`--instruction=${params.instruction}`]),
+        ...(params.step ? ["--step"] : []),
         ...(params.fresh ? ["--fresh"] : []),
       ] : []),
     ],
@@ -673,7 +684,8 @@ function notifyWhenEnded(root: string, pi: Pi, waiting: Map<string, BatchWait>, 
   stopWaiting(waiting, taskId);
   const wait = startKnit(root, ["run", "wait", taskId, "--pi-notice"]);
   const stage = receipt?.split(`（${taskId}）：`).at(-1)?.replace(/（r-[^（）]+）.*$/, "");
-  const batch: BatchWait = { taskId, stage, startedAt: Date.now(), child: wait.child };
+  const firstId = receipt?.match(/（(r-[0-9a-f]{12})）/)?.[1];
+  const batch: BatchWait = { taskId, firstId, stage, startedAt: Date.now(), child: wait.child };
   waiting.set(taskId, batch);
   refreshStatus();
   void wait.result.then(async (ended) => {
@@ -707,7 +719,8 @@ function usageForDispatch(root: string, pi: Pi, ctx: Context, taskId: string, re
     if (manager.getSessionId() !== owner) return true;
     const task = record();
     if (!task) return false;
-    const members = batchOf(task, task.runs.find((run) => run.id === runId));
+    const round = readRound(root, runId);
+    const members = round ? task.runs.filter((run) => round.runIds.includes(run.id)) : batchOf(task, task.runs.find((run) => run.id === runId));
     appendBatchUsage(pi, manager, taskId, members);
     // worker 消失时，wait 可以先于 run cancel 的最终结算返回。
     return members.every((run) => run.endedAt !== null);

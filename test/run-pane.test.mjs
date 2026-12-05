@@ -84,7 +84,7 @@ function status(root, task) {
 
 /** 派发并返回这次执行。 */
 async function start(rex, dir, task, ...args) {
-  const started = await rex.knit("run", "start", task.id, ...args);
+  const started = await rex.knit("run", "start", task.id, "--step", ...args);
   assert.equal(started.code, 0, started.stderr);
   return lastRun(dir, task);
 }
@@ -538,7 +538,7 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
       const rex = inRex(t, root, mode === "pane" ? {} : { REX_BLOCK: "" });
       const dispatch = async (script, ...args) => {
         rex.script({ nativeSession: true, ...script });
-        const started = await rex.knit("run", "start", task.id, ...args);
+        const started = await rex.knit("run", "start", task.id, "--step", ...args);
         assert.equal(started.code, 0, started.stderr);
         if (script.waitFor) {
           try {

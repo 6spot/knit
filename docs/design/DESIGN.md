@@ -371,6 +371,9 @@ Pi 和 Antigravity 按 Agent 名在 `src/adapters/agents.ts` 登记。派发读�
 - 校验报告字段时，只解析最后一个顶层代码块。开围栏须位于行首，可用反引号或波浪号。尾块未闭合、JSON 无效、字段不符或报告正文为空时，在原会话要求补报一次。补报仍读不出就记为失败，保留补报原文。
 - 模型请求出错、Pi 自己重试之后仍然失败时，记为失败 `执行者出错：<模型服务给的原因>`，不要求补报，不存报告。后台执行和窗格里执行记的一样。
 - 模型、工具或报告失败后由主会话决定是否重新派发。会话选择见第 7.1 节。
+- `knit run start` 默认连续推进工种流程。首环节通过校验、完成工作树准备并登记后，命令返回。协调子进程在首个执行目录的 `coordinator.json` 保存进程身份、发起会话默认值、本轮运行 ID 和停机原因，随执行目录一同清理。
+- 每批结算后，协调器重读任务、流程和配置。下一步为环节时自动派发，包括尚有返工次数的 `changes_requested`。单执行器失败或返回 `blocked`、下一步是收尾、裁决、次数上限或已有执行在跑时，协调器停止。续派准备失败时，停机记录保留具体原因。
+- `run wait` 跨过环节切换间隙，直到停机或超时。协调器异常退出且执行者已停止时，等待返回诊断。`run cancel` 先终止后续推进，再取消并结算执行者。任务确认、关闭和取消归档须等推进结束。
 - 执行进程意外退出时不自动恢复：`run status` 会指出，`run cancel` 把这次执行记为失败，之后才能再派发。
 - 执行目录的进程登记和工作区快照损坏时按第 7.3 节处理。
 - 执行过程可通过会话记录和 `knit run status` 查看。执行者在 Rex 窗格中运行时，也可以直接查看窗格（第 7.2 节）。
@@ -562,7 +565,7 @@ knit task close <id> --paths <path...>        给 done 任务补录改动文件�
 knit task list [--archive] [--grep <关键词>] [--limit <数量>]
 knit task show <id>                       查看任务详情和执行历史
 knit task cancel <任务> --reason <原因>       取消并归档；使用独立 Worktree 的任务强制清理其 Worktree 和分支
-knit run start <任务> [--model <模型>] [--thinking <等级>] [--instruction <修改清单> | --instruction-file <文件>] [--stage <裁决目标环节>] [--fresh]
+knit run start <任务> [--step] [--model <模型>] [--thinking <等级>] [--instruction <修改清单> | --instruction-file <文件>] [--stage <裁决目标环节>] [--fresh]
 knit run status | wait | cancel 都按任务 id
 knit context [任务] [--json]              讨论规范、任务信息和补充规范，可按块输出 JSON
 knit context --use <任务> | --unuse       选中或清除当前宿主会话的任务
@@ -594,6 +597,8 @@ CLI 和宿主钩子从当前目录往上查找最近的项目 `.knit/`，到 Git
 
 执行期间，任务行显示 `正在启动`、`运行中 3m`（不足一分钟为 `运行中 <1m`）或 `进程已退出`。并行批次需要主会话裁决时显示 `待裁决`。流程文件缺失或无效时仍可查看层级、依赖和进程状态。在 Git 仓库中，列表末尾列出不属于活跃任务且尚未合并进 `HEAD` 的本地 `knit/*` 分支及 `git merge --no-edit <分支>` 命令。
 
+`run start --step` 仅运行下一个环节。模型、思考等级、修改指令（包括指令文件）、`--fresh` 和裁决目标 `--stage` 仅作用于首环节。续派沿用工作流配置和正常续聊策略。
+
 `knit run status`、`knit run wait` 和 `knit context <任务>` 共用任务状态。并行成员结束且 `report.md` 存在时显示报告路径。执行已记为失败，或启动阶段已过、进程退出而执行尚未结算时，若执行目录中有 `worker.log`，状态中会显示日志的项目相对路径。状态块在草稿的齐备提示后用「确认后改过需求」标出确认失效。已交付和已取消任务在 Pi 中提示使用 `knit_task` 的 `use` 动作并省略 `taskId`，命令型宿主提示 `knit context --unuse`。
 
 `knit context [任务]` 默认输出完整纯文本。`--json` 返回 `discussion`、`status`、`supplement` 和 `pitfalls` 四个字符串，空块为空字符串。指定任务无法读取时仍返回讨论规范和讨论环节的避坑分区，`status` 说明任务 ID 和错误详情。Pi 用该命令取得分块。在工具模式中，JSON 和纯文本入口共用已交付任务的提交摘要缓存。Pi 会话的上下文摘要随自定义消息保存在当前分支。Antigravity、WorkBuddy 和 Qoder 则由钩子按第 5 节做增量注入。`knit context --use <任务>` 和 `--unuse` 在钩子宿主中只刷新动态状态摘要，不清除已发送的规范或指引摘要。选中任务无法读取时，钩子保留选择，报告错误并附上尚未发送或有变化的讨论规范、避坑分区和宿主指引；错误未变时不再注入。
@@ -604,7 +609,7 @@ WorkBuddy 作为桌面 GUI 主会话宿主，全程降级使用自身工具与�
 
 Qoder 桌面主会话使用自身工具与原生子 Agent 完成实现和检查，通过 Bash 调用 Knit 管理任务与交付。`PreToolUse` 拒绝 `knit run start`，需要外部执行者时提示用户在普通终端、Pi 或 Antigravity 中派发。
 
-Antigravity 主会话通过 `run_command` 调用 Knit CLI。`knit run start <任务>` 成功后，主会话立即用后台 `run_command` 运行 `knit run wait <任务>`，由后台命令完成通知唤醒会话并读取整批结果。
+Antigravity 主会话通过 `run_command` 调用 Knit CLI。`knit run start <任务>` 成功后，主会话立即用后台 `run_command` 运行 `knit run wait <任务>`，本轮推进停止后，后台命令唤醒会话并给出最终结果。
 
 `knit init --pi` 生成项目入口 `.pi/extensions/knit.ts`。Pi 加载扩展时，入口先检查 `KNIT_PI_EXECUTOR=1`，执行者直接返回。主会话沿 `PATH` 上的 `knit` 符号链接找到同包的 `dist/adapters/pi/bridge.js`；遇到包装脚本时，通过 `knit --pi-bridge-path` 查询其安装路径。入口将项目根目录传给包内桥接，工具、上下文缓存、运行提示与通知都在该项目的会话中工作。
 
@@ -613,19 +618,19 @@ Pi 桥接有 3 个工具：
 | 工具 | 动作 |
 | --- | --- |
 | `knit_task` | new、use、ready、close、show（传 `taskId` 查看详情）、cancel（传 `taskId` 与非空 `reason` 取消并归档）、list（可选 `archive`、`grep` 和 `limit`） |
-| `knit_run` | start（派发任务下一个环节，可选 `model`、`thinking`、`instruction`、`stage` 和 `fresh`。并行审查裁决时，`instruction` 给出修改清单，`stage` 对应 CLI 的 `--stage`，指定裁决目标环节）、status、cancel（可选 `runId`，对应 `--run=<执行 ID>`） |
+| `knit_run` | start（连续推进任务，`step: true` 仅派发下一个环节。首环节可选 `model`、`thinking`、`instruction`、`stage` 和 `fresh`。并行审查裁决时，`instruction` 给出修改清单，`stage` 对应 CLI 的 `--stage`，指定裁决目标环节）、status、cancel（可选 `runId`，对应 `--run=<执行 ID>`） |
 | `knit_deliver` | 预览、交付 |
 
 - 工具的声明不随流程配置变化。
 - 桥接通过 `PATH` 上的 `knit` 执行各工具动作，并返回命令输出。Pi 的 `knit_run` 工具说明和派发成功回执都要求主会话只继续派发本批已确定的其余独立任务，本批派完即结束当前轮。已派发的实现、验证等工作由对应执行者完成。主会话收到完成通知或用户新消息后再继续，等待期间不轮询 `wait` 或 `status`。
 - 工具的每个动作都要写明任务 id，不从“当前任务”里取。Pi 的 `use` 把选中的任务写在 Pi 会话记录里，只决定每轮注入显示哪个任务。用 `new` 建的任务不自动选中，选中哪个只由 `use` 决定：一次建一批任务时，选中的不会被新建的换掉。
 - `knit_run` 派发成功后，发起会话启动 `knit run wait <任务>`。通过 Pi `bash` 派发时，桥接从 Shell 语法树识别任务 ID（支持环境变量赋值和 `env` 前缀），按 `toolCallId` 关联调用与成功回执。同一机制也覆盖 `codemode` 内的 `tools.bash`。外部终端和用户手动 `!` 命令没有这对工具事件。
-- 派发成功后，桥接调用 `ctx.ui.setWidget("knit", lines, { placement: "aboveEditor" })`，在 Pi 输入框上方固定显示任务 ID、回执中的环节和从派发成功起算的分钟数，例如 `Knit: 执行中 k-9f53fcd7cbe6 审查（<1m）`。后台执行和 Rex 窗格使用同一格式。多个任务并发时，单行显示总数和各任务的 ID、时长。等待结束或成功取消整批时立即移除对应任务。最后一个任务移除或会话关闭时，桥接调用 `ctx.ui.setWidget("knit", undefined)` 清除提示并停止计时。宿主缺少 `ui` 或 `setWidget` 时跳过展示。
+- 派发成功后，桥接调用 `ctx.ui.setWidget("knit", lines, { placement: "aboveEditor" })`，在 Pi 输入框上方固定显示任务 ID、当前环节和从派发成功起算的分钟数，续派时同时显示累计环节数，例如 `Knit: 执行中 k-9f53fcd7cbe6 审查（<1m）`。后台执行和 Rex 窗格使用同一格式。多个任务并发时，单行显示总数和各任务的 ID、时长。等待结束或成功取消整批时立即移除对应任务。最后一个任务移除或会话关闭时，桥接调用 `ctx.ui.setWidget("knit", undefined)` 清除提示并停止计时。宿主缺少 `ui` 或 `setWidget` 时跳过展示。
 - 会话重开后，首次读取已选任务上下文时，桥接复用状态块中的 `正在跑:` 或 `正在启动:` 行恢复显示。运行时长从行内的开始时间起算，启动中缺少时间时从首次看到该执行起算。后续上下文刷新会更新或移除这项显示。本会话正在等待的任务始终只显示一次。时钟刷新使用不阻止进程退出的定时器，只在显示任务期间每 15 秒刷新一次，无需轮询 CLI。
 - 等待返回后，桥接以 `deliverAs: "steer"` 和 `triggerTurn: true` 把 `knit.run-ended` 发回原会话。空闲时开启新一轮，忙时由 Pi 在当前工具批次结果全部返回后消费。通知的 `details` 含任务 ID 和唯一通知 ID。桥接在内存中保留消息，收到对应的 `message_end` 即移除。中止或压缩清空队列后，桥接检查当前分支，仅对缺失的通知补发一次。Pi 自动压缩会继续消费原队列，此时等当次运行结束再核对。
-- Pi 1.8.0 的发起会话在批次结束或整批取消时，通过 `pi.appendUsage()` 登记各成员的用量。`kind` 为 `knit`，`note` 依次写任务 ID、环节 ID 和运行 ID。Pi 执行者保留原生模型及费用，工具和摘要使用 `Tools/summaries` 分组。Antigravity 使用 `antigravity` 和实际模型名，模型未知时使用 `default`，费用各项填 `0` 表示缺少美元报价。输入、缓存和输出各计一次，思考 token 归入输出明细。
+- Pi 1.8.0 的发起会话在本轮推进结束或取消时，通过 `pi.appendUsage()` 登记所有已结束执行的用量，包括前置环节。`kind` 为 `knit`，`note` 依次写任务 ID、环节 ID 和运行 ID。Pi 执行者保留原生模型及费用，工具和摘要使用 `Tools/summaries` 分组。Antigravity 使用 `antigravity` 和实际模型名，模型未知时使用 `default`，费用各项填 `0` 表示缺少美元报价。输入、缓存和输出各计一次，思考 token 归入输出明细。
 - 用量进入 Pi 会话统计、`/session` 的模型分组及底部费用栏。桥接按运行和模型核对会话中已有的记录。压缩或中断后补发通知沿用原消息，缺少 `appendUsage` 或可用日志时仍正常发送唤醒卡。
-- 并行审查每批启动一次等待，全员入账后列出各成员的结论或失败原因及已有报告路径。若剩余 worker 都已意外退出，`wait` 返回异常状态和 `run cancel` 提示。通过 Pi 工具或 Shell 成功取消整批时停止等待，单成员取消或取消失败时继续等待。会话关闭或重载时终止等待进程并清空待确认通知，之后可从任务上下文或 `status` 查看结果。
+- 一次派发启动一次等待。跨越多个环节时，等待结果和唤醒通知展示经过的环节链、最终结论、可用报告路径及下一步。并行审查全员入账后列出各成员的结论或失败原因及已有报告路径。若剩余 worker 都已意外退出，`wait` 返回异常状态和 `run cancel` 提示。通过 Pi 工具或 Shell 成功取消整批时停止等待，单成员取消或取消失败时继续等待。会话关闭或重载时终止等待进程并清空待确认通知，之后可从任务上下文或 `status` 查看结果。
 - `task.md` 正文、`plan.md`、`design.md`、项目规范和 `workflow.yaml` 都是普通文本，主会话用普通的读写工具直接改；格式在 `task ready`、`standards list` 和 `workflow validate` 时校验。
 - 用户可以全程在会话里讨论。什么时候问用户要不要建任务、建了之后怎么确认和开始实施，只写在内置讨论规范里；工具说明和注入的结尾提示不重复这些规则。`knit_task` 的说明只写每个动作做什么、要什么参数、返回什么：`new` 建一份草稿，返回标题、编号、`task.md` 路径、`draft` 状态及当前会话是否选中，不改变当前任务选择，失败时返回原因。主会话随后用普通读写工具把已讨论清楚的需求写入 `task.md`。Knit 不解析用户消息来自动建任务。
 - `task new --workflow <名称>` 指定工种，省略时记录当前 `defaultWorkflow`，没有流程文件时记录 `feature`。已有任务和归档缺少 `workflow` 时按当前默认工种读取。每次成功调用 `task new` 都创建一份独立的草稿，包括同一轮中分别创建的多份草稿。Pi、Antigravity、WorkBuddy 和 Qoder 的建草稿入口向 CLI 传入宿主与会话标识，CLI 逐份返回标题、编号、`task.md` 链接、`draft` 状态及选择情况。

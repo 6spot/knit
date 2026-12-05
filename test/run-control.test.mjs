@@ -127,7 +127,7 @@ test("项目当前检出经实现、审查和授权交付，保留用户分支�
     texts: [report({ changedPaths: ["./a.ts", "user.txt"] })] });
   const start = async () => {
     rmSync(gate, { force: true });
-    const started = await pi.knit("run", "start", task.id);
+    const started = await pi.knit("run", "start", task.id, "--step");
     assert.equal(started.code, 0, started.stderr);
     assert.match(started.stdout, /项目当前检出: .*（user\/feature）/);
     writeFileSync(join(root, "other.txt"), startedRunId(started.stdout));
@@ -211,7 +211,7 @@ function prepare(dir, task) {
 }
 async function dispatchDefaults(dir, task, pi, sessionDefaults, overrides) {
   if (overrides.length) {
-    const started = await pi.knit("run", "start", task.id, ...overrides);
+    const started = await pi.knit("run", "start", task.id, "--step", ...overrides);
     assert.equal(started.code, 0, started.stderr);
     assert.equal((await finished(dir, task, startedRunId(started.stdout))).failure, null);
     return;
@@ -621,7 +621,7 @@ function parallelProject(t, root) {
         waitFor: join(process.env.KNIT_HOME, `${task.id}.go`),
         texts: [`${task.id} 做完了。`],
       }));
-      const result = spawnSync(process.execPath, [CLI, "run", "start", task.id, "--dir", root], {
+      const result = spawnSync(process.execPath, [CLI, "run", "start", task.id, "--step", "--dir", root], {
         encoding: "utf8",
         env: { ...process.env, KNIT_PI_BIN: FAKE_PI, KNIT_FAKE_PI: script },
       });
@@ -665,6 +665,97 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
   const cases = [];
   const check = (...args) => cases.push(suite.test(...args));
 
+  check("环节切换间隙继续等待，协调器崩溃后返回并可重新派发", async (t) => {
+    const root = runProject(suite);
+    const task = readyTask(root);
+    const pi = fakePi(t, root);
+    const gate = join(pi.outside, "go");
+    pi.script({ waitFor: gate });
+    const started = await pi.knit("run", "start", task.id);
+    assert.equal(started.code, 0, started.stderr);
+    const id = startedRunId(started.stdout);
+    const { pid } = JSON.parse(readFileSync(join(root, RUNS_DIR, id, "coordinator.json"), "utf8"));
+    process.kill(pid, "SIGSTOP");
+    try {
+      writeFileSync(gate, "go");
+      await finished(root, task, id);
+      const waiting = pi.knit("run", "wait", task.id);
+      const timeout = await pi.knit("run", "wait", task.id, "--timeout", "1");
+      assert.match(timeout.stdout, /等待 1 秒/);
+      for (const args of [["ready"], ["cancel", "--reason", "测试"], ["close", "--result", "测试"]]) {
+        const refused = await pi.knit("task", args[0], task.id, ...args.slice(1));
+        assert.equal(refused.code, 1);
+        assert.match(refused.stderr, /正在连续推进/);
+      }
+      process.kill(pid, "SIGKILL");
+      const result = await waiting;
+      assert.equal(result.code, 0, result.stderr);
+      assert.match(result.stdout, /协调进程意外退出/);
+      assert.equal(lastRun(root, task).id, id);
+      pi.script({ texts: ['```json\n{"verdict":"pass"}\n```'] });
+      assert.equal((await pi.knit("run", "start", task.id)).code, 0);
+      assert.match((await pi.knit("run", "wait", task.id)).stdout, /结论: pass/);
+    } finally {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+
+  for (const [verdict, expectedStop] of [["blocked", "blocked"], ["not_reproduced", "close"], ["changes_requested", "limit"]]) {
+    check(`连续推进在 ${expectedStop} 停机`, async (t) => {
+      const root = runProject(suite);
+      const pi = fakePi(t, root);
+      const workflow = join(root, ".knit/workflow.yaml");
+      if (expectedStop === "limit") {
+        writeFileSync(workflow, readFileSync(workflow, "utf8").replace("  implement:\n", "  implement:\n    maxVisits: 0\n"));
+      } else {
+        writeFileSync(workflow, "version: 1\nmodel: fake/model\nworkflows: {feature: {stages: [repro, implement]}}\nstages:\n  repro:\n    report: {verdict: [blocked, not_reproduced]}\n    onVerdict: {not_reproduced: deliver, blocked: repro}\n  implement: {}\n");
+      }
+      const task = readyTask(root);
+      pi.script({ texts: [`\`\`\`json\n${JSON.stringify({ verdict })}\n\`\`\``] });
+      const started = await pi.knit("run", "start", task.id);
+      assert.equal(started.code, 0, started.stderr);
+      const result = await pi.knit("run", "wait", task.id, "--timeout", "15");
+      const round = JSON.parse(readFileSync(join(root, RUNS_DIR, startedRunId(started.stdout), "coordinator.json"), "utf8"));
+      assert.equal(round.stop, expectedStop, result.stdout);
+      assert.equal(round.runIds.length, expectedStop === "limit" ? 2 : 1);
+      assert.match(result.stdout, /下一步:/);
+      await waitUntil(() => !alive(round.pid), "协调器退出");
+    });
+  }
+
+  check("复现成功后自动实现并审查", async (t) => {
+    const root = runProject(suite);
+    const workflow = join(root, ".knit/workflow.yaml");
+    writeFileSync(workflow, readFileSync(workflow, "utf8").replace("[implement, review]", "[repro, implement, review]")
+      .replace("  implement:\n", "  repro:\n    name: 复现\n    report: {verdict: [reproduced, not_reproduced]}\n  implement:\n"));
+    const task = readyTask(root);
+    const pi = fakePi(t, root);
+    const next = join(pi.outside, "next.json");
+    writeFileSync(next, JSON.stringify({ texts: ['```json\n{"verdict":"pass"}\n```'] }));
+    pi.script({ commands: [["cp", next, join(pi.outside, "script.json")]], texts: ['```json\n{"verdict":"reproduced"}\n```'] });
+    const started = await pi.knit("run", "start", task.id);
+    assert.equal(started.code, 0, started.stderr);
+    const waited = await pi.knit("run", "wait", task.id);
+    assert.equal(waited.code, 0, waited.stderr);
+    assert.match(waited.stdout, /复现\(reproduced\) → 实现 → 审查\(pass\)/);
+    assert.match(waited.stdout, /task close/);
+  });
+
+  check("续派准备失败保存原因且不再登记新执行", async (t) => {
+    const root = runProject(suite);
+    const pi = fakePi(t, root);
+    const task = readyTask(root);
+    const gate = join(pi.outside, "go");
+    pi.script({ waitFor: gate });
+    const started = await pi.knit("run", "start", task.id);
+    assert.equal(started.code, 0, started.stderr);
+    rmSync(join(root, ".knit/agents/review.md"));
+    writeFileSync(gate, "go");
+    const result = await pi.knit("run", "wait", task.id, "--timeout", "15");
+    assert.match(result.stdout, /续派失败：.*review\.md/);
+    assert.equal(lastRun(root, task).id, startedRunId(started.stdout));
+  });
+
   check("正在跑和进程不在了分得出来", async (t) => {
     const running = runProject(suite);
     const first = readyTask(running);
@@ -672,7 +763,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     t.after(() => rmSync(outside, { recursive: true, force: true }));
     const gate = join(outside, "go");
     writeFileSync(join(outside, "script.json"), JSON.stringify({ waitFor: gate }));
-    const started = await cliCommand(["run", "start", first.id, "--dir", running], {
+    const started = await cliCommand(["run", "start", first.id, "--step", "--dir", running], {
       encoding: "utf8",
       env: { ...process.env, KNIT_PI_BIN: FAKE_PI, KNIT_FAKE_PI: join(outside, "script.json") },
     });
@@ -712,7 +803,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     const gate = join(process.env.KNIT_HOME, `${task.id}.go`);
     const log = join(process.env.KNIT_HOME, `${task.id}.jsonl`);
     writeFileSync(script, JSON.stringify({ waitFor: gate }));
-    const started = await cliCommand(["run", "start", task.id, "--dir", dir], {
+    const started = await cliCommand(["run", "start", task.id, "--step", "--dir", dir], {
       encoding: "utf8", env: { ...process.env, KNIT_PI_BIN: FAKE_PI, KNIT_FAKE_PI: script, KNIT_FAKE_PI_LOG: log },
     });
     assert.equal(started.code, 0, started.stderr);
@@ -741,7 +832,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     t.after(() => rmSync(outside, { recursive: true, force: true }));
     const env = { ...process.env, KNIT_PI_BIN: FAKE_PI, KNIT_FAKE_PI: join(outside, "script.json") };
     writeFileSync(env.KNIT_FAKE_PI, JSON.stringify({ waitFor: join(outside, "go") }));
-    const started = await cliCommand(["run", "start", task.id, "--dir", dir], { encoding: "utf8", env });
+    const started = await cliCommand(["run", "start", task.id, "--step", "--dir", dir], { encoding: "utf8", env });
     assert.equal(started.code, 0, started.stderr);
     const runId = lastRun(dir, task).id;
 
@@ -788,8 +879,8 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     const outside = mkdtempSync(join(tmpdir(), "knit-fake-pi-"));
     t.after(() => rmSync(outside, { recursive: true, force: true }));
     const script = join(outside, "script.json");
-    const start = () =>
-      cliCommand(["run", "start", task.id, "--dir", dir], {
+    const start = (...options) =>
+      cliCommand(["run", "start", task.id, ...options, "--dir", dir], {
         encoding: "utf8",
         env: { ...process.env, KNIT_PI_BIN: FAKE_PI, KNIT_FAKE_PI: script },
       });
@@ -800,7 +891,9 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     const run = lastRun(dir, task);
     await waitUntil(() => existsSync(join(worktreeOf(dir, task), "src/a.ts")), "假 Pi 写出 src/a.ts");
     const { pid } = JSON.parse(readFileSync(join(dir, RUNS_DIR, run.id, "worker.json"), "utf8"));
-    assert.equal(processesOf(run.id).length, 2);
+    const coordinatorFile = join(dir, RUNS_DIR, run.id, "coordinator.json");
+    const coordinator = JSON.parse(readFileSync(coordinatorFile, "utf8"));
+    assert.ok(alive(coordinator.pid));
 
     const cancelled = await cliCommand(["run", "cancel", task.id, "--dir", dir]);
 
@@ -813,6 +906,10 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
       { id: run.id, verdict: null, failure: "已取消", changedPaths: ["src/a.ts"] },
     );
     assert.equal(alive(pid), false);
+    await waitUntil(() => !alive(coordinator.pid), "连续推进协调器退出");
+    const stopped = JSON.parse(readFileSync(coordinatorFile, "utf8"));
+    assert.equal(stopped.stop, "已取消");
+    assert.deepEqual(stopped.runIds, [run.id]);
     // 命令返回时后台进程和假 Pi 都已经不在了，不需要再等。
     assert.equal(processesOf(run.id).length, 0);
     assert.ok(existsSync(join(worktreeOf(dir, task), "src/a.ts")));
@@ -820,7 +917,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
 
     // 再派发时做的还是这个环节；这一次让它做完，不留后台进程。
     writeFileSync(script, JSON.stringify({}));
-    const again = await start();
+    const again = await start("--step");
     assert.equal(again.code, 0, again.stderr);
     assert.match(again.stdout, /：实现（r-[0-9a-f]{12}）\n/);
     await waitUntil(() => lastRun(dir, task).endedAt !== null, "第二次执行结束");
@@ -835,7 +932,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     const task = readyTask(dir);
     const script = join(process.env.KNIT_HOME, `${task.id}.json`);
     writeFileSync(script, JSON.stringify({ child: true, waitFor: join(process.env.KNIT_HOME, "never") }));
-    const started = await cliCommand(["run", "start", task.id, "--dir", dir], {
+    const started = await cliCommand(["run", "start", task.id, "--step", "--dir", dir], {
       encoding: "utf8", env: { ...process.env, KNIT_PI_BIN: FAKE_PI, KNIT_FAKE_PI: script },
     });
     assert.equal(started.code, 0, started.stderr);
@@ -864,7 +961,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
       waitFor: join(outside, "never"),
     };
     writeFileSync(script, JSON.stringify(stuck));
-    const started = await cliCommand(["run", "start", task.id, "--dir", dir], {
+    const started = await cliCommand(["run", "start", task.id, "--step", "--dir", dir], {
       encoding: "utf8",
       env: { ...process.env, KNIT_PI_BIN: FAKE_PI, KNIT_FAKE_PI: script, KNIT_FAKE_PI_LOG: log },
     });
@@ -899,7 +996,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     t.after(() => rmSync(outside, { recursive: true, force: true }));
     const env = { ...process.env, KNIT_PI_BIN: FAKE_PI, KNIT_FAKE_PI: join(outside, "script.json") };
     writeFileSync(env.KNIT_FAKE_PI, JSON.stringify({ waitFor: join(outside, "go") }));
-    const started = await cliCommand(["run", "start", task.id, "--dir", dir], { encoding: "utf8", env });
+    const started = await cliCommand(["run", "start", task.id, "--step", "--dir", dir], { encoding: "utf8", env });
     assert.equal(started.code, 0, started.stderr);
     const runId = lastRun(dir, task).id;
 
@@ -934,7 +1031,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     const pi = fakePi(t, dir);
     pi.script({ writes: [{ path: "src/a.ts", content: "export const a = 1;\n" }] });
 
-    const started = await pi.knit("run", "start", task.id);
+    const started = await pi.knit("run", "start", task.id, "--step");
     assert.equal(started.code, 0, started.stderr);
     const runId = lastRun(dir, task).id;
     const runDir = `${RUNS_DIR}/${runId}`;
@@ -961,7 +1058,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     ]);
     const pi = fakePi(t, dir, { KNIT_SETUP_TEST: "inherited" });
     pi.script({ writes: [{ path: "worker.txt", content: "worker" }] });
-    const started = await pi.knit("run", "start", task.id);
+    const started = await pi.knit("run", "start", task.id, "--step");
     assert.equal(started.code, 0, started.stderr);
     const first = lastRun(dir, task);
     const setupText = existsSync(join(worktreeOf(dir, task), "setup.txt")) ? readFileSync(join(worktreeOf(dir, task), "setup.txt"), "utf8") : null;
@@ -974,12 +1071,12 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     assert.ok(started.stderr.startsWith("P".repeat(65536)));
     assert.ok(Buffer.byteLength(started.stderr) < 65700);
     pi.script({ texts: ['```json\n{"verdict":"changes_requested"}\n```'] });
-    const review = await pi.knit("run", "start", task.id);
+    const review = await pi.knit("run", "start", task.id, "--step");
     assert.equal(review.code, 0, review.stderr);
     assert.doesNotMatch(review.stdout, /已运行准备命令/);
     assert.equal((await finished(dir, task, startedRunId(review.stdout))).verdict, "changes_requested");
     pi.script({});
-    const repair = await pi.knit("run", "start", task.id);
+    const repair = await pi.knit("run", "start", task.id, "--step");
     assert.equal(repair.code, 0, repair.stderr);
     assert.doesNotMatch(repair.stdout, /已运行准备命令/);
     assert.equal((await finished(dir, task, startedRunId(repair.stdout))).failure, null);
@@ -1049,7 +1146,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     assert.deepEqual(["task.md", "record.json"].map((file) => readFileSync(join(dir, task.dir, file), "utf8")), before);
 
     setupConfig(dir, [nodeCommand("require('node:fs').writeFileSync('untracked.txt', 'ready')")]);
-    const retried = await pi.knit("run", "start", task.id);
+    const retried = await pi.knit("run", "start", task.id, "--step");
     assert.equal(retried.code, 0, retried.stderr);
     assert.match(retried.stdout, /已运行准备命令：1 条/);
     assert.equal(readFileSync(join(worktreeOf(dir, task), "untracked.txt"), "utf8"), "ready");
@@ -1118,7 +1215,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
     const gate = join(pi.outside, "go");
     pi.script({ waitFor: gate });
 
-    const started = await pi.knit("run", "start", first.id);
+    const started = await pi.knit("run", "start", first.id, "--step");
     assert.equal(started.code, 0, started.stderr);
     const runId = startedRunId(started.stdout);
     const before = ["task.md", "record.json"].map((file) => readFileSync(join(dir, first.dir, file), "utf8"));
@@ -1135,7 +1232,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
 
     writeFileSync(gate, "");
     assert.equal((await finished(dir, first, runId)).failure, null);
-    const next = await pi.knit("run", "start", second.id);
+    const next = await pi.knit("run", "start", second.id, "--step");
     assert.equal(next.code, 0, next.stderr);
     assert.equal((await finished(dir, second, startedRunId(next.stdout))).failure, null);
   });
@@ -1160,7 +1257,7 @@ test("独立仓库中的后台派发", { concurrency: 6 }, async (suite) => {
         dump,
       ]],
     });
-    const started = await pi.knit("run", "start", task.id);
+    const started = await pi.knit("run", "start", task.id, "--step");
     assert.equal(started.code, 0, started.stderr);
     const runId = startedRunId(started.stdout);
     const done = await finished(dir, task, runId);

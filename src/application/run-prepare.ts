@@ -19,6 +19,7 @@ import { gitSync, shellQuote } from "../infrastructure/process.js";
 import type { ProjectConfig } from "./project-config.js";
 import { appendReviewChanges, loadHandoffSources, prepareHandoff, resumeMessage, reviewChanges, type HandoffReport } from "./handoff.js";
 import { logSessionMode } from "./run-execute.js";
+import { currentRound, liveCoordinator } from "./run-coordinator.js";
 import { withTaskRunLock } from "./run-control.js";
 import { findTask, saveTask, type LoadedTask } from "./task-store.js";
 import { takeSnapshot } from "./workspace.js";
@@ -69,7 +70,10 @@ function refuse(...problems: string[]): PrepareRunResult {
   return { run: null, problems };
 }
 
-export function prepareRun(input: PrepareRunInput, startWorker?: (run: PreparedRun) => void): PrepareRunResult {
+export function prepareRun(input: PrepareRunInput, startWorker?: (run: PreparedRun) => void, round?: {
+  readonly continuing?: string;
+  readonly register: (runs: readonly PreparedRun[]) => void;
+}): PrepareRunResult {
   const { root, taskId } = input;
   const missing = () => refuse(`没有任务 ${taskId}；用 knit task list 查看现有任务`);
   const initial = findTask(root, taskId, { includeWorktrees: false });
@@ -79,15 +83,22 @@ export function prepareRun(input: PrepareRunInput, startWorker?: (run: PreparedR
   if (gitSync(["rev-parse", "--is-inside-work-tree"], root).code !== 0) {
     return refuse("这个目录不在 Git 仓库里，不能派发执行者");
   }
-  return withTaskRunLock(root, taskId, 0, () => {
+  return withTaskRunLock(root, taskId, round?.continuing ? 5000 : 0, () => {
     const stored = findTask(root, taskId, { includeWorktrees: false });
     if (stored === null) return missing();
     const { document, record } = stored;
     if (document === null || record === null) return refuse(...stored.problems);
+    const current = currentRound(root, record);
+    if (round?.continuing !== undefined) {
+      if (current?.runIds[0] !== round.continuing || current.stop !== null || current.pid !== process.pid) return refuse("本轮连续推进已停止");
+    } else if (liveCoordinator(current) !== null) return refuse(`任务 ${taskId} 正在连续推进；等它结束，或运行 knit run cancel ${taskId}`);
     const prepared = prepareStage(input, { root, stored, document, record });
     if (!prepared.run || !startWorker) return prepared;
     for (const [index, run] of prepared.runs.entries()) {
-      try { startWorker(run); }
+      try {
+        if (index === 0) round?.register(prepared.runs);
+        startWorker(run);
+      }
       catch (error) {
         const failure = `执行者启动失败：${String(error)}`;
         const pending = new Set(prepared.runs.slice(index).map((member) => member.id));
