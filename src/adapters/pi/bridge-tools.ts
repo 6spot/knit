@@ -65,14 +65,14 @@ export function registerTools(pi: Pi, root: string, trackRun: RunMonitor["trackR
     name: "knit_task",
     label: "Knit task",
     description:
-      "管理 Knit 任务。new 建一份草稿（要有 title），返回任务标题、编号、task.md 的路径、draft 状态和当前会话是否选中了它；new 不改变当前的任务选择，创建失败时返回原因，选择不变。use 选中一个任务（之后每一轮都能看到它的状态、下一步及补充的环节规范；不带 taskId 是取消选中），ready 确认需求，close 把任务记为完成并写下结果（要有 result），对 done 任务仅传 paths 可补录改动文件，show 按 taskId 查看任务详情，cancel 按 taskId 取消并归档任务（要有非空 reason），list 列出任务（默认只列当前未归档的活跃任务；仅在需要回溯历史任务时传 archive 为 true 改列已归档任务，可配 grep 匹配 ID 或标题、limit 限制条数）。task.md 的正文用普通的读写工具直接改。",
+      "管理 Knit 任务。new 建一份草稿（要有 title），建议同时提供简短英文 kebab-case 的 slug（如 fix-login-timeout）用于目录和任务分支名，返回任务标题、编号、task.md 的路径、draft 状态和当前会话是否选中了它；new 不改变当前的任务选择，创建失败时返回原因，选择不变。use 选中一个任务（之后每一轮都能看到它的状态、下一步及补充的环节规范；不带 taskId 是取消选中），ready 确认需求，close 把任务记为完成并写下结果（要有 result），对 done 任务仅传 paths 可补录改动文件，show 按 taskId 查看任务详情，cancel 按 taskId 取消并归档任务（要有非空 reason），list 列出任务（默认只列当前未归档的活跃任务；仅在需要回溯历史任务时传 archive 为 true 改列已归档任务，可配 grep 匹配 ID 或标题、limit 限制条数）。task.md 的正文用普通的读写工具直接改。",
     parameters: {
       type: "object",
       properties: {
         action: { type: "string", enum: ["new", "use", "ready", "close", "show", "cancel", "list"] },
         taskId: { type: "string" },
         title: { type: "string" },
-        slug: { type: "string" },
+        slug: { type: "string", description: "用于任务目录名和任务分支的简短英文短名（kebab-case，如 fix-login-timeout）" },
         workflow: { type: "string" },
         verification: { type: "string", enum: [...TASK_VERIFICATIONS] },
         priority: { type: "string", enum: [...TASK_PRIORITIES] },

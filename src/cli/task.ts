@@ -149,7 +149,7 @@ export function registerTaskCommands(program: Command): void {
     .command("new")
     .description("创建一个任务")
     .requiredOption("--title <标题>", "任务标题")
-    .option("--slug <名称>", "目录名里的名称", "task")
+    .option("--slug <名称>", "目录与任务分支用的简短英文短名（kebab-case，如 fix-login-timeout）")
     .option("--workflow <名称>", "任务使用的工种")
     .addOption(new Option("--verification <方式>", "验证方式").choices(TASK_VERIFICATIONS).default("self"))
     .addOption(new Option("--priority <优先级>", "优先级").choices(TASK_PRIORITIES).default("P2"))
@@ -158,7 +158,7 @@ export function registerTaskCommands(program: Command): void {
     .action(
       (options: {
         title: string;
-        slug: string;
+        slug?: string;
         workflow?: string;
         verification: TaskFrontmatter["verification"];
         priority: TaskFrontmatter["priority"];

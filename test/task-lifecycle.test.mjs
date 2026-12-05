@@ -165,6 +165,32 @@ test("同名目录加序号，归档里的同名目录也算；名称里的其�
   ]);
 });
 
+test("省略 --slug 时优先从含英文词的标题提取短名，纯中文退回 task，显式 --slug 保持原样", (t) => {
+  const dir = project(t);
+  const english = knit(dir, "task", "new", "--title", "Fix login timeout");
+  assert.equal(english.code, 0, english.stderr);
+  assert.equal(english.stdout.trim().split("\n")[1], `.knit/tasks/${TODAY}-fix-login-timeout/task.md`);
+
+  const mixed = createTask(dir, { title: "修复 Pi 桥接 timeout 问题", verification: "self", priority: "P2", parent: null, dependsOn: [] });
+  assert.equal(mixed.created.file, `.knit/tasks/${TODAY}-pi-timeout/task.md`);
+
+  const longTitle = createTask(dir, {
+    title: "Refactor very long workflow validation pipeline with extra descriptive words",
+    verification: "self", priority: "P2", parent: null, dependsOn: [],
+  });
+  const longSlug = basename(dirname(longTitle.created.file)).slice(`${TODAY}-`.length);
+  assert.ok(longSlug.length <= 48 && !longSlug.endsWith("-"), `unexpected long slug: ${longSlug}`);
+  assert.equal(longSlug, "refactor-very-long-workflow-validation-pipeline");
+
+  const chinese = knit(dir, "task", "new", "--title", "修复登录超时");
+  assert.equal(chinese.code, 0, chinese.stderr);
+  assert.equal(chinese.stdout.trim().split("\n")[1], `.knit/tasks/${TODAY}-task/task.md`);
+
+  const explicit = knit(dir, "task", "new", "--title", "任意标题", "--slug", "CustomName");
+  assert.equal(explicit.code, 0, explicit.stderr);
+  assert.equal(explicit.stdout.trim().split("\n")[1], `.knit/tasks/${TODAY}-CustomName/task.md`);
+});
+
 test("参数不对时不创建，说明是哪个参数", (t) => {
   const dir = project(t);
   const existing = draft(dir).id;

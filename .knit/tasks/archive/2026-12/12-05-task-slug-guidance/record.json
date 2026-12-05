@@ -1,0 +1,14 @@
+{
+  "confirmedDigest": "826d385094ffab0d8b72e107c2f8115b424b544edfc5ef9549bed0cf9adbbed6",
+  "changedPaths": [
+    ".agents/plugins/knit/rules/AGENTS.md",
+    "assets/standards/discussion.md",
+    "assets/templates/agents/plugins/knit/rules/AGENTS.md",
+    "src/adapters/pi/bridge-tools.ts",
+    "src/application/task-store.ts",
+    "src/cli/task.ts",
+    "test/task-lifecycle.test.mjs"
+  ],
+  "runs": [],
+  "authorization": "用户回复：你直接干吧，干完之后就交付然后全局安装推送"
+}

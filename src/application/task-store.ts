@@ -46,7 +46,7 @@ export interface StoredTask {
 
 export interface NewTask {
   readonly title: string;
-  readonly slug: string;
+  readonly slug?: string;
   readonly workflow?: string;
   readonly requirement?: string;
   readonly verification: TaskFrontmatter["verification"];
@@ -259,7 +259,7 @@ export function createTask(root: string, input: NewTask): CreateTaskResult {
   if (problems.length > 0) return { created: null, problems };
 
   const now = new Date();
-  const slug = input.slug.replace(/[^0-9A-Za-z_-]+/g, "-").replace(/^-+|-+$/g, "") || "task";
+  const slug = slugOf(input.title, input.slug);
   const base = [now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, "0")).join("-") + `-${slug}`;
   const refs = gitSync(["for-each-ref", "--format=%(refname:lstrip=3)", "refs/heads/knit/"], root);
   if (refs.code !== 0 && (existsSync(join(root, ".git")) || gitCommonDirectory(root) !== null)) {
@@ -293,6 +293,11 @@ export function createTask(root: string, input: NewTask): CreateTaskResult {
     mode: 0o644,
   });
   return { created: { id, title: input.title, file: `${dir}/${TASK_FILE}` }, problems: [] };
+}
+
+function slugOf(title: string, slug?: string): string {
+  if (slug !== undefined) return slug.replace(/[^0-9A-Za-z_-]+/g, "-").replace(/^-+|-+$/g, "") || "task";
+  return title.toLowerCase().replace(/[^0-9a-z_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/g, "") || "task";
 }
 
 function claimTaskName(root: string, base: string, refs: readonly string[]) {
