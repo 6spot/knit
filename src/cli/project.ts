@@ -12,8 +12,8 @@ import { HOST_SPECS, MIN_NODE_MAJOR, type HostOptions } from "../contracts/host.
 import { AGENT_SPECS, DEFAULT_AGENT, TOOL_CAPABILITIES, WORKFLOW_ANCHORS, WORKFLOW_CONFIG_PATH, isReportEnum } from "../contracts/workflow.js";
 import { PITFALLS_PATH, pitfallScope, pitfallSections } from "../domain/pitfalls.js";
 import { standardsForStage, type Standard } from "../domain/standards.js";
-import { WORKFLOW_ANCHOR_NAMES, validateAgentTarget, workflowPrompts, type WorkflowDefinition, type WorkflowExecutor, type WorkflowStage } from "../domain/workflow.js";
-import { findExecutable, gitSync } from "../infrastructure/process.js";
+import { WORKFLOW_ANCHOR_NAMES, resolveExecutor, workflowPrompts, type WorkflowDefinition, type WorkflowExecutor, type WorkflowStage } from "../domain/workflow.js";
+import { gitSync } from "../infrastructure/process.js";
 import { withDirOption, fail, knitRoot, loadWorkflow, projectRoot, taskLabel } from "./shared.js";
 
 function withHostOptions(command: Command): Command {
@@ -225,7 +225,7 @@ function stageLines(stage: WorkflowStage, index: number, workflow: WorkflowDefin
 }
 
 async function reportEnvironment(root: string, workflow: WorkflowDefinition): Promise<void> {
-  const { builtinAgents, piCommand, sessionAgentName } = await import("../adapters/agents.js");
+  const { builtinAgents, sessionAgentName } = await import("../adapters/agents.js");
   const checks: { label: string; problem: string | null }[] = [];
   const check = (label: string, inspect: () => string | null, remedy: string) => {
     try {
@@ -251,23 +251,17 @@ async function reportEnvironment(root: string, workflow: WorkflowDefinition): Pr
     return gitSync(["rev-parse", "--verify", "--quiet", "HEAD"], root).code === 0 ? null : "Git 仓库没有初始提交，先提交一次再派发";
   }, "派发需要可用的 Git 和有初始提交的工作区");
 
-  const session = sessionAgentName();
-  const sessionDefaults = builtinAgents[session].sessionDefaults();
+  const agent = sessionAgentName();
+  const sessionDefaults = { agent, ...builtinAgents[agent].sessionDefaults() };
   const targets = stages.flatMap((stage) => stage.executors.map((executor) => {
-    const agent = executor.agent ?? session;
-    const defaults = AGENT_SPECS[agent].inheritsWorkflowDefaults ? workflow : null;
-    const inherited = defaults && agent === session ? sessionDefaults : null;
-    const model = executor.model ?? defaults?.model ?? null;
-    const thinking = executor.thinking ?? defaults?.thinking ?? inherited?.thinking ?? null;
+    const target = resolveExecutor({ workflow, sessionDefaults }, executor);
     const location = stage.executors.length === 1 ? stage.id : `${stage.id}/${executor.id}`;
-    const effectiveModel = model ?? inherited?.model ?? null;
-    const target = validateAgentTarget({ agent, model: effectiveModel, thinking });
-    if (target.modelProblem) check(`${location} ${agent} 模型`, () => `${effectiveModel} ${target.modelProblem}`, "请修正 model");
-    if (target.thinkingProblem) check(`${location} ${agent} 思考等级`, () => `${thinking} ${target.thinkingProblem}`, "请修正 thinking");
-    return { stage, agent, model, location, tools: TOOL_CAPABILITIES.filter((tool) => stage.tools === null || stage.tools.includes(tool)) };
+    if (target.modelProblem) check(`${location} ${target.agent} 模型`, () => `${target.model} ${target.modelProblem}`, "请修正 model");
+    if (target.thinkingProblem) check(`${location} ${target.agent} 思考等级`, () => `${target.requestedThinking} ${target.thinkingProblem}`, "请修正 thinking");
+    return { ...target, stage, location, tools: TOOL_CAPABILITIES.filter((tool) => stage.tools === null || stage.tools.includes(tool)) };
   }));
   if (targets.some((target) => target.agent === "pi")) {
-    check("Pi 客户端", () => findExecutable(piCommand()) === null ? `找不到可执行文件 ${piCommand()}` : null, "请安装 Pi 并检查 PATH");
+    check("Pi 客户端", () => builtinAgents.pi.checkDispatch(), "请安装 Pi 并检查 PATH");
   }
   const groups = Map.groupBy(targets, (target) => `${target.agent} tools=[${target.tools.join(", ")}]`);
   for (const [label, group] of groups) {
@@ -278,16 +272,16 @@ async function reportEnvironment(root: string, workflow: WorkflowDefinition): Pr
       for (const enabled of modes) {
         const tree = taskCheckout(root, `env-${randomUUID()}`, enabled);
         check(modes.size === 1 ? label : `${label} worktree=${enabled}`,
-          () => builtinAgents.antigravity.checkDispatch!(root, tree.path, tree.branch, target.tools),
+          () => builtinAgents.antigravity.checkDispatch(root, tree.path, tree.branch, target.tools),
           `请在 macOS 配置 agy ≥ ${MIN_AGY_VERSION_TEXT} 并修正所列隔离条件，或在流程中改用 Pi`);
       }
       continue;
     }
-    const missing = group.filter((item) => item.model === null).map((item) => item.location);
+    const missing = group.filter((item) => item.missingModel).map((item) => item.location);
     const hint = "不在 Pi 主会话里派发时，需在 workflow.yaml 写 model 或传 --model";
-    const inherits = missing.length > 0 && session === "pi" && sessionDefaults.model !== null;
-    check(`${label} 模型${inherits ? `（${missing.join("、")} 使用主会话模型。${hint}）` : ""}`,
-      () => missing.length && !inherits ? `${missing.join("、")} 未配置模型` : null, hint);
+    const inherited = group.filter((item) => item.usesSessionModel).map((item) => item.location);
+    check(`${label} 模型${inherited.length ? `（${inherited.join("、")} 使用主会话模型。${hint}）` : ""}`,
+      () => missing.length ? `${missing.join("、")} 未配置模型` : null, hint);
   }
   const ready = checks.every((item) => item.problem === null);
   process.stdout.write(checks.map(({ label, problem }) => problem === null ? `通过  ${label}\n` : `失败  ${label}：${problem}\n`).join(""));

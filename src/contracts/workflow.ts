@@ -10,7 +10,7 @@
  *   非空数组是白名单，列表里不能混入 `all`。多执行器并行时必须显式列出能力且不得包含 `write`。
  * - `report` 的值可以是 string／string[]／paths／bool，或非空字符串枚举数组。
  */
-import { arr, bool, int, lit, map, obj, opt, str, union, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, int, lit, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 
 export const WORKFLOW_CONFIG_PATH = ".knit/workflow.yaml";
 
@@ -29,36 +29,21 @@ export function isWorkflowAnchor(value: string): value is WorkflowAnchor {
 }
 
 /** 阶段能力白名单；对应 Pi 的只读、写文件、执行、扩展与网络开关。 */
-export const ToolCapabilitySchema = union([
-  lit("read"),
-  lit("write"),
-  lit("exec"),
-  lit("external"),
-  lit("network"),
-]);
-export type ToolCapability = Static<typeof ToolCapabilitySchema>;
+export const TOOL_CAPABILITIES = ["read", "write", "exec", "external", "network"] as const;
+export type ToolCapability = (typeof TOOL_CAPABILITIES)[number];
 
 /** `tools: all` 的标量写法；大小写不敏感（`ALL` 等同），只接受标量，不接受 `[all]`。 */
-export const TOOLS_ALL_PATTERN = "^[Aa][Ll][Ll]$";
+const TOOLS_ALL_PATTERN = "^[Aa][Ll][Ll]$";
 export const TOOLS_ALL_REGEX = /^all$/i;
 
 /** 阶段 `tools` 原始写法：标量 `all`（全部放开）或能力数组（空数组 = 全部禁用）。 */
-export const StageToolsSchema = union([str({ pattern: TOOLS_ALL_PATTERN }), arr(ToolCapabilitySchema)]);
-export type StageTools = Static<typeof StageToolsSchema>;
-
-export const TOOL_CAPABILITIES: readonly ToolCapability[] = [
-  "read",
-  "write",
-  "exec",
-  "external",
-  "network",
-];
+const StageToolsSchema = union([str({ pattern: TOOLS_ALL_PATTERN }), arr(oneOf(TOOL_CAPABILITIES))]);
 
 /**
  * 额外报告字段类型；字符串枚举用数组表示（如 [pass, changes_requested]）。
  * 空数组与重复值由 domain 校验给出可读原因，schema 只负责形状。
  */
-export const ReportFieldTypeSchema = union([
+const ReportFieldTypeSchema = union([
   lit("string"),
   lit("string[]"),
   lit("paths"),
@@ -81,10 +66,9 @@ export const DEFAULT_AGENT = "pi";
 
 const effortLevels = ["low", "medium", "high", "xhigh", "max"] as const;
 export const THINKING_LEVELS = ["off", "minimal", ...effortLevels] as const;
-export const ThinkingLevelSchema = union(THINKING_LEVELS.map((level) => lit(level)));
-export type ThinkingLevel = Static<typeof ThinkingLevelSchema>;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
-export type AgentSpec = {
+type AgentSpec = {
   readonly modelPattern: RegExp;
   readonly modelFormat: string;
   readonly thinkingLevels: readonly ThinkingLevel[];
@@ -120,19 +104,19 @@ export const AGENT_SPECS: Readonly<Record<AgentName, AgentSpec>> = {
 
 const executorTargetFields = {
   agent: opt(AgentNameSchema),
-  model: opt(str()),
-  thinking: opt(ThinkingLevelSchema),
+  model: opt(unknown()),
+  thinking: opt(unknown()),
   /** 项目相对路径；文件是否存在不在这里判断。 */
   prompt: opt(str({ minLength: 1 })),
 };
 
-export const WorkflowExecutorConfigSchema = obj({
+const WorkflowExecutorConfigSchema = obj({
   id: opt(str({ pattern: WORKFLOW_STAGE_ID_PATTERN })),
   ...executorTargetFields,
 });
 
 /** 单个阶段；未知字段视为拼写错误，整体判为非法配置。 */
-export const WorkflowStageConfigSchema = obj({
+const WorkflowStageConfigSchema = obj({
   name: opt(str()),
   description: opt(str()),
   resume: opt(bool()),
@@ -147,15 +131,19 @@ export const WorkflowStageConfigSchema = obj({
   /** 回退环访问上限；缺省用顶层的 maxRepairRounds，null 表示无上限。 */
   maxVisits: opt(union([int({ minimum: 0 }), lit(null)])),
 });
-export type WorkflowStageConfig = Static<typeof WorkflowStageConfigSchema>;
+/** validateAgentTarget 校验后可用的参数。 */
+type ValidatedTarget = { model?: string; thinking?: ThinkingLevel };
+export type WorkflowStageConfig = Omit<Static<typeof WorkflowStageConfigSchema>, "executors"> & ValidatedTarget & {
+  executors?: (Static<typeof WorkflowExecutorConfigSchema> & ValidatedTarget)[];
+};
 
 /** 完整配置文件；version 先由 domain 预检，能用更稳定的原因码区分版本问题。 */
 export const WorkflowConfigSchema = obj({
   version: lit(WORKFLOW_CONFIG_VERSION),
   /** 供继承流程缺省的 Agent 使用的模型。 */
-  model: opt(str({ pattern: AGENT_SPECS[DEFAULT_AGENT].modelPattern.source })),
+  model: opt(unknown()),
   /** 供继承流程缺省的 Agent 使用的思考等级。 */
-  thinking: opt(ThinkingLevelSchema),
+  thinking: opt(unknown()),
   /** 返工上限：没写 maxVisits 的环节用它；不写是 DEFAULT_MAX_REPAIR_ROUNDS。 */
   maxRepairRounds: opt(int({ minimum: 0 })),
   stages: map(WorkflowStageConfigSchema),
@@ -167,14 +155,16 @@ export const WorkflowConfigSchema = obj({
   })),
   defaultWorkflow: opt(str({ minLength: 1 })),
 });
-export type WorkflowConfig = Static<typeof WorkflowConfigSchema>;
+export type WorkflowConfig = Omit<Static<typeof WorkflowConfigSchema>, "stages"> & ValidatedTarget & {
+  stages: Record<string, WorkflowStageConfig>;
+};
 
 /**
  * 问题码：
  * - 任一问题都使整份配置不可用，reason 取问题清单中的首个问题码。
  * - 问题码保持稳定，供命令行展示。
  */
-export const WORKFLOW_ISSUE_CODES = [
+const WORKFLOW_ISSUE_CODES = [
   "yaml_parse_error",
   "invalid_structure",
   "unsupported_version",
@@ -205,9 +195,7 @@ export const WORKFLOW_ISSUE_CODES = [
 ] as const;
 export type WorkflowIssueCode = (typeof WORKFLOW_ISSUE_CODES)[number];
 
-export const WorkflowIssueCodeSchema = union(
-  WORKFLOW_ISSUE_CODES.map((code) => lit(code)),
-);
+const WorkflowIssueCodeSchema = oneOf(WORKFLOW_ISSUE_CODES);
 
 export const WorkflowIssueSchema = obj({
   code: WorkflowIssueCodeSchema,

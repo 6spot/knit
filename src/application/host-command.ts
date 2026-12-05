@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import type { CallExpr, Node, Word, WordPart } from "sh-syntax";
 import { shellQuote } from "../infrastructure/process.js";
 
-type RunAction = { action: "start" | "cancel"; taskId: string; needsReceipt?: true };
+export type RunAction = { action: "start" | "cancel"; taskId: string; needsReceipt?: true };
 
 type HostCommand =
   | { kind: "session"; offset: number }

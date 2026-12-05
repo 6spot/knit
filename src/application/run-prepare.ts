@@ -7,11 +7,11 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { RUNS_DIR, TASK_ID_PATTERN, type TaskRecord, type TaskRun } from "../contracts/task.js";
-import { AGENT_SPECS, DEFAULT_AGENT, type AgentName, type ThinkingLevel, type ToolCapability } from "../contracts/workflow.js";
+import { type AgentName, type ThinkingLevel, type ToolCapability } from "../contracts/workflow.js";
 import { completedBatches, dispatchLimit, nextStep, resumeDecision, type NextStep } from "../domain/progress.js";
 import { stageRules } from "../domain/report.js";
 import { currentStatus, parseTaskDocument, recordedPaths, requirementDigest } from "../domain/task.js";
-import { selectWorkflow, type WorkflowRoute, validateAgentTarget, workflowPrompts, type WorkflowDefinition, type WorkflowExecutor, type WorkflowStage } from "../domain/workflow.js";
+import { resolveExecutor, selectWorkflow, type WorkflowRoute, workflowPrompts, type WorkflowDefinition, type WorkflowStage } from "../domain/workflow.js";
 import { atomicWrite } from "../infrastructure/fs.js";
 import { fileURLToPath } from "node:url";
 import { sha256Text } from "../contracts/primitives.js";
@@ -145,7 +145,12 @@ function prepareStage(input: PrepareRunInput, task: LoadedTask): PrepareRunResul
     if (limit) return refuse(...limitNotice(taskId, route, record, limit));
   }
   const targets = stage.executors.map((executor) => resolveExecutor(input, executor));
-  const problems = targets.flatMap((target) => target.problem ? [target.problem] : []);
+  const problems = targets.flatMap((target) => {
+    if (target.missingModel) return [target.missingModel];
+    if (target.modelProblem) return [`--model ${target.modelProblem}：${target.model}`];
+    if (target.thinkingProblem) return [`思考等级${target.thinkingProblem}：${target.requestedThinking}`];
+    return [];
+  });
   if (problems.length) return refuse(...problems);
 
   if (gitSync(["rev-parse", "--verify", "--quiet", "HEAD"], root).code !== 0) {
@@ -253,21 +258,6 @@ function prepareResumeHandoff(dir: string, input: PrepareRunInput, record: TaskR
     return;
   }
   if (decision.reason) logSessionMode(dir, `已自动回退新会话（${decision.reason}）`);
-}
-
-function resolveExecutor(input: PrepareRunInput, executor: WorkflowExecutor) {
-  const sessionAgent = input.sessionDefaults?.agent ?? DEFAULT_AGENT;
-  const agent = executor.agent ?? sessionAgent;
-  const spec = AGENT_SPECS[agent];
-  const workflowDefaults = spec.inheritsWorkflowDefaults ? input.workflow : null;
-  const session = spec.inheritsWorkflowDefaults && agent === sessionAgent ? input.sessionDefaults : null;
-  const model = input.model ?? executor.model ?? workflowDefaults?.model ?? session?.model ?? null;
-  const thinking = input.thinking ?? executor.thinking ?? workflowDefaults?.thinking ?? session?.thinking ?? null;
-  const target = validateAgentTarget({ agent, model, thinking });
-  const problem = model === null && spec.modelRequired ? spec.missingModelMessage
-    : target.modelProblem ? `--model ${target.modelProblem}：${model}`
-    : target.thinkingProblem ? `思考等级${target.thinkingProblem}：${thinking}` : null;
-  return { executor, agent, model, thinking: target.thinking, problem };
 }
 
 export function arbitrationNotice(id: string, step: Extract<NextStep, { kind: "arbitrate" }>): string[] {

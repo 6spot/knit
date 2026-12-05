@@ -15,7 +15,7 @@ export function piCommand() {
   return process.env.KNIT_PI_BIN ?? "pi";
 }
 
-export const builtinAgents: AgentRegistry = {
+export const builtinAgents = {
   pi: {
     checkDispatch: () => findExecutable(piCommand()) ? null : `找不到 Pi 可执行文件：${piCommand()}`,
     createAdapter: () => new PiExecutionAdapter(findExecutable(piCommand()) ?? piCommand()),
@@ -28,4 +28,4 @@ export const builtinAgents: AgentRegistry = {
     cleanRun: cleanAgyRuntime,
     workspaceCopies: agyWorkspaceCopies,
   },
-};
+} satisfies AgentRegistry;

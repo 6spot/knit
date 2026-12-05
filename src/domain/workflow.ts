@@ -20,6 +20,7 @@ import {
   WORKFLOW_CONFIG_VERSION,
   WORKFLOW_STAGE_ID_REGEX,
   WORKFLOW_VERDICT_ANCHOR,
+  TOOL_CAPABILITIES,
   TOOLS_ALL_REGEX,
   AGENT_SPECS,
   AgentNameSchema,
@@ -172,6 +173,7 @@ export function parseWorkflow(source: string): WorkflowLoadResult {
 
   const fieldProblems: WorkflowIssue[] = [
     ...schemaErrors(WorkflowConfigSchema, raw).map((error) => schemaIssue(error, positions, raw)),
+    ...targetParameterIssues(raw, "", positions),
     ...Object.entries(raw.stages as Record<string, unknown>).flatMap(([id, stage]) => stageExecutorIssues(stage, joinPointer("/stages", id), positions)),
   ];
   for (const field of ["stages", "workflows"] as const) {
@@ -200,12 +202,13 @@ function stageExecutorIssues(stage: unknown, pointer: string, positions: SourceP
   if (!isRecord(stage)) return [];
   if (stage.executors === undefined) return targetParameterIssues(stage, pointer, positions);
 
-  const issues = ["agent", "model", "thinking"].flatMap((field) => {
+  const conflicts = ["agent", "model", "thinking"].flatMap((field) => {
     if (stage[field] === undefined) return [];
     const path = `${pointer}/${field}`;
     return [makeIssue("conflicting_executor_fields", positions.at(path), path,
       `${readablePath(path)} 与 executors 互斥，请把 ${field} 写在对应的执行器中`)];
   });
+  const issues = [...conflicts, ...targetParameterIssues(stage, pointer, positions)];
   if (!Array.isArray(stage.executors)) return issues;
 
   const seen = new Set<string>();
@@ -242,10 +245,10 @@ function parallelToolsMessage(path: string): string {
 
 function targetParameterIssues(fields: Record<string, unknown>, pointer: string, positions: SourcePositions): WorkflowIssue[] {
   const target = validateAgentTarget({
-    agent: checkSchema(AgentNameSchema, fields.agent) ? fields.agent : null,
-    model: typeof fields.model === "string" ? fields.model : null,
-    thinking: typeof fields.thinking === "string" ? fields.thinking : null,
-  });
+    agent: !pointer ? DEFAULT_AGENT : checkSchema(AgentNameSchema, fields.agent) ? fields.agent : null,
+    model: fields.model,
+    thinking: fields.thinking,
+  }, pointer === "");
   const issues: WorkflowIssue[] = [];
   if (target.modelProblem !== null) {
     const path = `${pointer}/model`;
@@ -258,12 +261,32 @@ function targetParameterIssues(fields: Record<string, unknown>, pointer: string,
   return issues;
 }
 
+export function resolveExecutor(input: {
+  workflow: Pick<WorkflowDefinition, "model" | "thinking">;
+  model?: string | null;
+  thinking?: string | null;
+  sessionDefaults?: { agent?: AgentName; model: string | null; thinking: string | null };
+}, executor: WorkflowExecutor) {
+  const sessionAgent = input.sessionDefaults?.agent ?? DEFAULT_AGENT;
+  const agent = executor.agent ?? sessionAgent;
+  const spec = AGENT_SPECS[agent];
+  const defaults = spec.inheritsWorkflowDefaults ? input.workflow : null;
+  const session = defaults && agent === sessionAgent ? input.sessionDefaults : null;
+  const configuredModel = input.model ?? executor.model ?? defaults?.model ?? null;
+  const model = configuredModel ?? session?.model ?? null;
+  const thinking = input.thinking ?? executor.thinking ?? defaults?.thinking ?? session?.thinking;
+  const validation = validateAgentTarget({ agent, model: model ?? undefined, thinking: thinking ?? undefined });
+  return { executor, agent, model, thinking: validation.thinking, usesSessionModel: configuredModel === null && model !== null,
+    missingModel: model === null && spec.modelRequired ? spec.missingModelMessage : null,
+    modelProblem: validation.modelProblem, thinkingProblem: validation.thinkingProblem, requestedThinking: thinking };
+}
+
 /** 配置省略 agent 时逐字段接受任一规格，派发时传入实际 agent 和生效的参数。 */
-export function validateAgentTarget(target: {
+function validateAgentTarget(target: {
   readonly agent: AgentName | null;
-  readonly model: string | null;
-  readonly thinking: string | null;
-}) {
+  readonly model: unknown;
+  readonly thinking: unknown;
+}, workflowDefaults = false) {
   const spec = AGENT_SPECS[target.agent ?? DEFAULT_AGENT];
   const candidates = target.agent === null ? Object.values(AGENT_SPECS) : [spec];
   const levels = target.agent === null
@@ -272,9 +295,10 @@ export function validateAgentTarget(target: {
   const model = target.model;
   const thinking = levels.find((level) => level === target.thinking) ?? null;
   return {
-    modelProblem: model !== null && !candidates.some((candidate) => candidate.modelPattern.test(model))
-      ? `要写成 ${spec.modelFormat}` : null,
-    thinkingProblem: target.thinking !== null && thinking === null ? `只允许 ${levels.join("／")}` : null,
+    modelProblem: model === undefined ? null
+      : typeof model !== "string" && !workflowDefaults ? "必须是模型 ID 字符串"
+      : typeof model !== "string" || !candidates.some((candidate) => candidate.modelPattern.test(model)) ? `要写成 ${spec.modelFormat}` : null,
+    thinkingProblem: target.thinking !== undefined && thinking === null ? `只允许 ${levels.join("／")}` : null,
     thinking,
   };
 }
@@ -437,22 +461,21 @@ function validateSemantics(config: WorkflowConfig, positions: SourcePositions): 
 
 /**
  * 阶段图：顺序边 i → i+1，加上 onVerdict 目标边；返回位于任一环上的阶段 id。
- * `only` 非空时只保留这些节点，用来检查“无上限阶段”子图是否仍有环。
+ * 只检查 maxVisits 无上限的阶段组成的子图。
  */
 function cyclicStageIds(
   stages: readonly (WorkflowStageConfig & { id: string })[],
-  only?: ReadonlySet<string>,
+  unlimited: ReadonlySet<string>,
 ): ReadonlySet<string> {
-  const known = new Set(stages.map((stage) => stage.id));
-  const included = (id: string): boolean => known.has(id) && (only === undefined || only.has(id));
+  if (unlimited.size === 0) return unlimited;
   const adjacency = new Map<string, string[]>();
   stages.forEach((stage, index) => {
-    if (!included(stage.id)) return;
+    if (!unlimited.has(stage.id)) return;
     const targets = new Set<string>();
     const next = stages[index + 1];
-    if (next !== undefined && included(next.id)) targets.add(next.id);
+    if (next !== undefined && unlimited.has(next.id)) targets.add(next.id);
     for (const target of Object.values(stage.onVerdict ?? {})) {
-      if (target !== WORKFLOW_VERDICT_ANCHOR && included(target)) targets.add(target);
+      if (unlimited.has(target)) targets.add(target);
     }
     adjacency.set(stage.id, [...targets]);
   });
@@ -574,12 +597,7 @@ function invalidResult(problems: readonly WorkflowIssue[]): WorkflowLoadResult {
 }
 
 function orderedIssues(problems: readonly WorkflowIssue[]): WorkflowIssue[] {
-  const unique = new Map<string, WorkflowIssue>();
-  for (const problem of problems) {
-    const key = `${problem.code}\u0000${problem.path}\u0000${problem.message}`;
-    if (!unique.has(key)) unique.set(key, problem);
-  }
-  return [...unique.values()].sort((a, b) => {
+  return problems.toSorted((a, b) => {
     if (a.line !== b.line) return a.line - b.line;
     if (a.column !== b.column) return a.column - b.column;
     const byPath = a.path.localeCompare(b.path);
@@ -620,9 +638,6 @@ function schemaIssue(error: ValidationError, positions: SourcePositions, raw: un
 
 function schemaIssueCode(pointer: string): WorkflowIssueCode {
   const segments = pointerSegments(pointer);
-  if (segments[0] === "version") return "unsupported_version";
-  if (segments[0] === "model") return "invalid_model";
-  if (segments[0] === "thinking") return "invalid_thinking";
   if (segments[0] === "maxRepairRounds") return "invalid_max_repair_rounds";
   if (segments[0] === "stages" && segments.length >= 3) {
     const executorField = segments[2] === "executors";
@@ -630,8 +645,6 @@ function schemaIssueCode(pointer: string): WorkflowIssueCode {
     const field = executorField ? segments[4] : segments[2];
     if (executorField && field === "id") return "invalid_executor_id";
     if (field === "agent") return "invalid_agent";
-    if (field === "model") return "invalid_model";
-    if (field === "thinking") return "invalid_thinking";
     switch (segments[2]) {
       case "tools":
         return "invalid_tools";
@@ -664,17 +677,8 @@ function schemaIssueMessage(code: WorkflowIssueCode, error: ValidationError, raw
       return `${path} 必须是非负整数或 null`;
     case "invalid_agent":
       return `${path} 只允许 ${Object.keys(AGENT_SPECS).join("／")}`;
-    case "invalid_model":
-      return `${path} ${error.path === "/model" ? `要写成 ${AGENT_SPECS[DEFAULT_AGENT].modelFormat}` : "必须是模型 ID 字符串"}`;
-    case "invalid_thinking": {
-      const stageAgent = valueAtPointer(raw, error.path.replace(/\/thinking$/, "/agent"));
-      const spec = AGENT_SPECS[checkSchema(AgentNameSchema, stageAgent) ? stageAgent : DEFAULT_AGENT];
-      return `${path} 只允许 ${spec.thinkingLevels.join("／")}`;
-    }
     case "invalid_max_repair_rounds":
       return "maxRepairRounds 必须是非负整数";
-    case "unsupported_version":
-      return `version 只支持 ${WORKFLOW_CONFIG_VERSION}`;
     default:
       if (error.keyword === "additionalProperties") return `${path} 不是已知配置字段`;
       return `${path} 不符合配置结构（${error.message}）`;
@@ -693,9 +697,9 @@ function toolsIssueMessage(pointer: string, path: string, raw: unknown): string 
   }
   if (!isElement) {
     if (parallel) return `${path} 的值 ${describeValue(value)} 无效；请显式配置只读能力数组，如 tools: [read, exec]`;
-    return `${path} 只能是标量 all（全部放开）或能力数组（[] 为全部禁用）；能力只允许 read／write／exec／external／network`;
+    return `${path} 只能是标量 all（全部放开）或能力数组（[] 为全部禁用）；能力只允许 ${TOOL_CAPABILITIES.join("／")}`;
   }
-  return `${path} 含无效能力 ${describeValue(value)}；只允许 ${parallel ? "read／exec／external／network" : "read／write／exec／external／network"}`;
+  return `${path} 含无效能力 ${describeValue(value)}；只允许 ${TOOL_CAPABILITIES.filter((tool) => !parallel || tool !== "write").join("／")}`;
 }
 
 function valueAtPointer(raw: unknown, pointer: string): unknown {
