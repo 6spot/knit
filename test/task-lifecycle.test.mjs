@@ -12,7 +12,7 @@ import { loadConfig } from "../dist/application/project-config.js";
 import { startRun, taskRunLockHeld, waitRun, withTaskRunLock } from "../dist/application/run-control.js";
 import { finishRun } from "../dist/application/run-finish.js";
 import { prepareRun } from "../dist/application/run-prepare.js";
-import { cancelTask, closeTask, readyTask } from "../dist/application/task-lifecycle.js";
+import { cancelTask, closeTask, previewCancelTask, readyTask } from "../dist/application/task-lifecycle.js";
 import { deliverTask } from "../dist/application/delivery.js";
 import { archiveTask, createTask, findArchivedTasks, findTask, readTask, saveTask, scanTasks, taskCommit } from "../dist/application/task-store.js";
 import { currentStatus, parseTaskDocument, renderTaskDocument, renderTaskRecord, requirementDigest } from "../dist/domain/task.js";
@@ -745,12 +745,21 @@ test("已经结束的任务不能取消，文件和目录都不变", (t) => {
   const before = tree(dir);
   assert.deepEqual(cancel(dir, task), { kind: "refused", problems: ["任务已经结束（cancelled），不能取消"] });
   assert.deepEqual(cancel(dir, open, "  "), { kind: "refused", problems: ["--reason 不能为空：写为什么不做了"] });
-  assert.equal(cancel(dir, { id: "k-000000000000" }).kind, "refused");
+  const missing = "k-000000000000";
+  assert.deepEqual(previewCancelTask(dir, missing), cancel(dir, { id: missing }));
+  for (const args of [["task", "show", missing], ["run", "status", missing], ["task", "cancel", missing, "--preview"]]) {
+    const result = knit(dir, ...args, "--json");
+    assert.equal(result.code, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /没有任务/);
+  }
+  assert.deepEqual(previewCancelTask(dir, task.id), { kind: "refused", problems: ["任务已经结束（cancelled），不能取消"] });
   assert.deepEqual(tree(dir), [...before, `${createHash("sha256").digest("hex")}  .knit/.runtime/${open.id}.lock`].sort());
 
   const delivered = readDirectory(dir, open.dir);
   writeFileSync(join(dir, open.dir, "task.md"), renderTaskDocument({ ...delivered, frontmatter: { ...delivered.frontmatter, status: "delivered" } }));
   const after = tree(dir);
+  assert.deepEqual(previewCancelTask(dir, open.id), { kind: "refused", problems: ["任务已经结束（delivered），不能取消"] });
   assert.match(cancel(dir, open).problems[0], /任务已经结束（delivered）/);
   assert.deepEqual(tree(dir), after);
 });
@@ -822,6 +831,15 @@ test("task list：按优先级和创建时间排，写坏的排在最后", (t) =
   assert.match(lines[3], new RegExp(`^${third.dir}：record\\.json：不是合法的 JSON`));
   assert.equal(lines.length, 4);
 
+  const active = JSON.parse(knit(dir, "task", "list", "--json", "--limit=1").stdout);
+  assert.deepEqual([active.archive, active.total, active.limit, active.tasks.length], [false, 2, 1, 1]);
+  assert.deepEqual([active.tasks[0].id, active.tasks[0].dir, active.tasks[0].status], [first.id, first.dir, "draft"]);
+  assert.ok(active.tasks[0].readiness.reasons.length);
+  assert.deepEqual(active.broken.map((entry) => entry.dir), [".knit/tasks/00-broken", third.dir]);
+  assert.deepEqual(active.unmergedBranches, []);
+  const invalid = knit(dir, "task", "list", "--limit=0", "--json");
+  assert.deepEqual(invalid, { code: 1, stdout: "", stderr: "--limit 需要正整数\n" });
+
   rmdirSync(archiveTrap);
   mkdirSync(join(dir, ".knit/tasks/unread/task.md"), { recursive: true });
   assert.deepEqual(scanTasks(dir, "archived"), all.filter((task) => task.archived));
@@ -829,6 +847,8 @@ test("task list：按优先级和创建时间排，写坏的排在最后", (t) =
   const listedArchive = knit(dir, "task", "list", "--archive");
   assert.equal(listedArchive.code, 0, listedArchive.stderr);
   assert.equal(listedArchive.stderr, "");
+  const archive = JSON.parse(knit(dir, "task", "list", "--archive", "--grep=旧", "--limit=1", "--json").stdout);
+  assert.deepEqual([archive.archive, archive.total, archive.tasks.length, archive.tasks[0].dir], [true, 3, 1, newest]);
   const [newestLine, tiedLine, olderLine, ...rest] = listedArchive.stdout.trimEnd().split("\n");
   assert.deepEqual([newestLine, tiedLine, olderLine], [
     "P2  k-aaaaaaaaaaaa  delivered  旧的", "P1  k-bbbbbbbbbbbb  delivered  旧的", `P2  ${archived.id}  delivered  旧的`,
@@ -1095,6 +1115,12 @@ test("task show：标题、状态、场景数、待澄清数和改动文件", (t
     ].join("\n"),
     stderr: "",
   });
+
+  const detail = JSON.parse(knit(dir, "task", "show", task.id, "--json").stdout);
+  assert.deepEqual([detail.id, detail.workflow, detail.dir, detail.parent, detail.status], [task.id, "feature", task.dir, parent.id, "draft"]);
+  assert.deepEqual([detail.worktree, detail.commit, detail.clarifications.blocking, detail.runs.length], [null, null, 2, 4]);
+  assert.match(detail.nextAction, /还有 2 项/);
+  assert.deepEqual(detail.changedPaths, ["next/src/a.ts", "next/src/b.ts"]);
 
   // 没有内容的项写“无”；没有改动文件时不打印这一项；写法问题跟在场景数后面。
   assert.equal(readyTask(dir, parent.id).kind, "ready");

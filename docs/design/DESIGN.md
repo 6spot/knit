@@ -552,6 +552,8 @@ Antigravity 执行者要求 macOS 和 `agy ≥ 1.5.13`。预检在 `sandbox-exec
 
 取消任务（`knit task cancel <任务> --reason <原因>`）先把状态改成 `cancelled`，理由写进「结果」，把任务目录归档到主检出；写入发生版本冲突时拒绝，不归档、不清理。归档移动失败时，按刚写入的文档版本恢复取消前的状态、环节和结果，返回归档错误。若恢复时遇到版本冲突，一并报告冲突。有执行还没结束、任务已经交付或已经取消时不能取消，理由不能为空。取消由用户决定，主会话不自己取消；取消的任务不再继续，要做就新开任务。
 
+`knit task cancel <任务> --preview` 可省略 `--reason`。预览只读，不取写锁。任务缺失、已交付、已取消、有未结束的执行或仍有活跃协调器时，预览和实际取消给出相同的拒绝原因。成功时列出标题、ID、按取消时所在月份计算的归档路径、计划强制删除的 Worktree 和分支。当前检出模式会说明保留检出及未提交改动。独立 Worktree 按 Git 状态统计待丢弃的文件总数及前 10 个路径，分别计数暂存、未暂存、删除和未跟踪文件。同一路径可以计入多个分类，总数按路径去重。`--preview --json` 提供 `archiveDir`、`projectCheckout`、`worktree`、`removeWorktree`、`deleteBranch` 和 `discarded`。实际取消会重新检查当时的状态。
+
 当前检出模式取消后保留执行目录、用户分支及未提交的改动。独立 Worktree 的任务取消并归档成功后，按第 2 节的 `taskWorktree` 算法计算位置和 `knit/<任务目录名>` 分支，只清理这个任务的 Worktree 和分支。目录仍有 `.git` 时运行 `git worktree remove --force <位置>`；目录丢失或缺少 `.git` 但任务分支还在时先运行 `git worktree prune`，再用 `git branch -D knit/<任务目录名>` 删除任务分支。取消清理是强制的，里面未提交的改动找不回来，不改变交付之后不强制清理的规则。
 
 输出列出删除的 Worktree 和分支；目录已不在时说明位置和 prune，成功删除有未提交改动的 Worktree 时说明改动已经丢弃，并列出文件数（暂存、未暂存、删除和未跟踪的文件，重命名按旧、新两个路径计数，不计被忽略的文件）。Git 拒绝清理时，任务仍是 `cancelled` 并且已在主检出归档，退出码仍为 0；标准输出原样给出 Git 的错误和留下的 Worktree 或分支位置。没有 Worktree 也没有任务分支时跳过清理输出。取消归档成功后，按第 8.2 节步骤 8 在输出末尾提示已无活跃子任务的父任务。提示不改变取消结果或父任务状态。
@@ -566,11 +568,13 @@ knit upgrade [--pi] [--agy] [--workbuddy] [--qoder] [--dir <目录>]
 knit task new | ready | close | cancel | list | show
 knit task close <id> --result <总结> [--paths <path...>] [--reason <说明>]   完成 ready 或 active 任务
 knit task close <id> --paths <path...>        给 done 任务补录改动文件，保留状态和结果
-knit task list [--archive] [--grep <关键词>] [--limit <数量>]
-knit task show <id>                       查看任务详情和执行历史
+knit task list [--archive] [--grep <关键词>] [--limit <数量>] [--json]
+knit task show <id> [--json]               查看任务详情和执行历史
+knit task cancel <任务> --preview [--reason <原因>] [--json]
 knit task cancel <任务> --reason <原因>       取消并归档；使用独立 Worktree 的任务强制清理其 Worktree 和分支
 knit run start <任务> [--step] [--model <模型>] [--thinking <等级>] [--instruction <修改清单> | --instruction-file <文件>] [--stage <裁决目标环节>] [--fresh]
-knit run status | wait | cancel 都按任务 id
+knit run status <任务> [--json]
+knit run wait | cancel 都按任务 id
 knit context [任务] [--json]              讨论规范、任务信息和补充规范，可按块输出 JSON
 knit context --use <任务> | --unuse       选中或清除当前宿主会话的任务
 knit hook agy <事件>                     Antigravity 插件钩子的入口
@@ -578,7 +582,7 @@ knit hook workbuddy <事件>               WorkBuddy 项目钩子的隐藏入口
 knit hook qoder <事件>                   Qoder 项目钩子的隐藏入口
 knit deliver <任务> --authorization <说明> [--message <文案> | --message-file <文件>]
 knit deliver <任务> --preview [--message <文案> | --message-file <文件>]
-knit standards list
+knit standards list [--json]
 knit standards pitfalls <环节>
 knit standards record --section <分区> --title <标题> --body <正文>
 knit workflow show
@@ -590,6 +594,15 @@ CLI 和宿主钩子从当前目录往上查找最近的项目 `.knit/`，到 Git
 `knit workflow validate` 校验流程文件，错误按行号列出。加 `--env` 时，流程有效后再逐项检查 Node ≥ 24、`.knit/config.json`、Git 工作区与初始提交，以及各环节和并行执行器用到的客户端。预检也会逐一核对流程引用的角色文件，路径相对项目根目录解析。缺失或非普通文件的路径会一并列出，提示补齐角色文件，默认角色文件可用 `knit init` 补齐。省略 `agent` 时按当前派发入口选择，普通终端默认用 Pi。预检按实际 Agent 核对生效的模型格式和思考等级，并指出不兼容的环节或执行器。Pi 检查可执行文件和模型来源，模型可取执行器、流程顶层或 Pi 主会话的设置。Antigravity 按工种生效的 Worktree 模式和不同 `tools` 组合检查 `agy` 版本和 macOS 隔离条件，以当前 `HEAD` 预检新任务。整个检查只读，无需创建工作树或调用模型。全部通过时输出环境就绪并返回 0，有阻碍派发的问题时列出原因及修复建议并返回 1。
 
 `knit init` 默认只生成 `.knit/`。首次初始化或以后补装时，`--pi`、`--agy`、`--workbuddy`、`--qoder` 可以任意组合。初始化结束时，若没有配齐任何主会话桥接，输出会列出各客户端的安装命令，提示 Pi 和 Antigravity 检查派发环境，Qoder 和 WorkBuddy 使用原生工具与子 Agent。本次创建了初始化任务时，引导和第 10 节的桌面钩子告警都在 `初始化任务:` 行之前。
+
+`task list`、`task show`、`run status` 和 `standards list` 默认输出文本。传 `--json` 时，成功只向标准输出写一个 JSON 对象，失败只向标准错误输出原因并以非零码退出。
+
+| 查询 | JSON 内容 |
+| --- | --- |
+| `task list` | `archive`、筛选后的总数 `total`、上限 `limit`（省略时为 `null`）、按展示顺序截取的 `tasks`、损坏目录 `broken` 和 `unmergedBranches`。任务条目含 `dir`、`parent`、`dependsOn`、`blockedBy`、草稿齐备信息 `readiness` 及未结束的执行 `running`。 |
+| `task show` | 任务元数据、有效状态及下一步提示、目录、Worktree、提交摘要、待澄清项 `clarifications`、改动 `changedPaths` 及执行历史 `runs`。 |
+| `run status` | 当前或最后一批执行 `members`、协调器 `coordinator`、按批次排列的 `stageChain`、流程判断 `next`、操作提示 `nextActions`、任务目录和 Worktree。 |
+| `standards list` | `standards` 中每项给出路径、标题、内置标记、适用环节 `stages`、未知环节 `unknownStages`、正文字节数 `bytes`、解析问题 `problems` 和展示说明 `status`。 |
 
 `knit task list` 保留优先级、ID、状态和标题，将活跃子任务缩进在父任务下，每层两个空格。顶层和同级子任务各按优先级、创建时间排序。父任务已归档、缺失或未命中筛选时，子任务在顶层显示 `父:<ID>`。`阻塞:<ID 列表>` 列出尚未归档交付、已取消或任务分支尚未合并进当前 `HEAD` 的依赖。
 

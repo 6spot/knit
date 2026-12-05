@@ -336,6 +336,12 @@ export function withTaskRunLock<T>(root: string, taskId: string, timeout: number
   return withFileLock(taskLockPath(root, taskId), timeout, action, busy);
 }
 
+export function coordinatorWriteRefusal(root: string, id: string, record: TaskRecord): TaskRefusal | null {
+  return liveCoordinator(currentRound(root, record)) === null ? null : {
+    kind: "refused", problems: [`任务 ${id} 正在连续推进；等它结束，或运行 knit run cancel ${id}`],
+  };
+}
+
 export function withTaskWriteLock<T>(root: string, id: string, action: () => T): T | TaskRefusal {
   const valid = new RegExp(TASK_ID_PATTERN).test(id);
   if (!valid || !existsSync(taskLockPath(root, id))) {
@@ -344,10 +350,7 @@ export function withTaskWriteLock<T>(root: string, id: string, action: () => T):
   }
   return withTaskRunLock<T | TaskRefusal>(root, id, 0, () => {
     const record = findTask(root, id, { includeWorktrees: false })?.record;
-    if (record && liveCoordinator(currentRound(root, record)) !== null) return {
-      kind: "refused", problems: [`任务 ${id} 正在连续推进；等它结束，或运行 knit run cancel ${id}`],
-    };
-    return action();
+    return (record && coordinatorWriteRefusal(root, id, record)) ?? action();
   },
     () => ({ kind: "refused", problems: [`任务 ${id} 正在写入，请稍后重试`] }));
 }

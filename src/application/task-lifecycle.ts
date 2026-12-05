@@ -4,9 +4,9 @@ import { lastPassedReview } from "../domain/progress.js";
 import { currentStatus, renderTaskDocument, requirementDigest, type TaskDocument } from "../domain/task.js";
 import { clarifyStateOf, scenarioStateOf } from "../domain/task-requirements.js";
 import { projectRelative } from "../infrastructure/paths.js";
-import { withTaskWriteLock } from "./run-control.js";
-import { archiveTask, parentWithoutActiveChildren, readTask, saveTask, type TaskRefusal, type TaskSummary } from "./task-store.js";
-import { cleanCancelledWorktree, taskWorktree, type WorktreeCleanup } from "./worktree.js";
+import { coordinatorWriteRefusal, withTaskWriteLock } from "./run-control.js";
+import { archiveDirOf, archiveTask, parentWithoutActiveChildren, readTask, saveTask, type LoadedTask, type TaskRefusal, type TaskSummary } from "./task-store.js";
+import { cleanCancelledWorktree, inspectCancelledWorktree, projectCheckout, taskWorktree, type WorktreeCleanup } from "./worktree.js";
 
 export interface RequirementProblems {
   readonly kind: "invalidRequirement";
@@ -108,6 +108,32 @@ function unfinishedRunRefusal(record: TaskRecord, id: string): TaskRefusal | nul
   };
 }
 
+function cancellationRefusal(task: LoadedTask, reason?: string): TaskRefusal | null {
+  if (reason?.trim() === "") return { kind: "refused", problems: ["--reason 不能为空：写为什么不做了"] };
+  const { status, id } = task.document.frontmatter;
+  if (status === "delivered" || status === "cancelled") return { kind: "refused", problems: [`任务已经结束（${status}），不能取消`] };
+  return unfinishedRunRefusal(task.record, id);
+}
+
+function cancellationWorktree(task: LoadedTask) {
+  return task.record.runs.length && task.record.worktreeEnabled !== false ? taskWorktree(task.root, task.stored.dir) : null;
+}
+
+export function previewCancelTask(root: string, id: string, reason?: string) {
+  const loaded = readTask(root, id);
+  if (loaded.kind === "refused") return loaded;
+  const task = loaded.task;
+  const refusal = coordinatorWriteRefusal(root, id, task.record) ?? cancellationRefusal(task, reason);
+  if (refusal) return refusal;
+  const worktree = cancellationWorktree(task);
+  const inspection = inspectCancelledWorktree(root, worktree);
+  if (inspection.kind === "error") return { kind: "refused", problems: [inspection.error] } satisfies TaskRefusal;
+  return { kind: "preview", id, title: task.document.frontmatter.title, archiveDir: archiveDirOf(task.stored),
+    projectCheckout: task.record.worktreeEnabled === false ? projectCheckout(root) : null, worktree,
+    removeWorktree: inspection.present, deleteBranch: inspection.branchExists, discarded: inspection.discarded,
+  } as const;
+}
+
 export function cancelTask(root: string, id: string, options: { readonly reason: string }) {
   return withTaskWriteLock(root, id, () => archiveCancelledTask(root, id, options));
 }
@@ -118,11 +144,8 @@ function archiveCancelledTask(root: string, id: string, options: { readonly reas
   if (loaded.kind === "refused") return loaded;
   const { stored, document, record } = loaded.task;
   const reason = options.reason.trim();
-  if (reason === "") return { kind: "refused", problems: ["--reason 不能为空：写为什么不做了"] };
-  const status = document.frontmatter.status;
-  if (status === "delivered" || status === "cancelled") return { kind: "refused", problems: [`任务已经结束（${status}），不能取消`] };
-  const running = unfinishedRunRefusal(record, id);
-  if (running !== null) return running;
+  const refusal = cancellationRefusal(loaded.task, reason);
+  if (refusal) return refusal;
   const cancelled: TaskDocument = {
     ...document,
     frontmatter: { ...document.frontmatter, status: "cancelled", stage: null },
@@ -138,7 +161,8 @@ function archiveCancelledTask(root: string, id: string, options: { readonly reas
     const rollback = saveTask(root, { ...stored, versions }, document, record);
     return { kind: "refused", problems: [`取消归档失败：${error instanceof Error ? error.message : String(error)}`, ...rollback] };
   }
+  const worktree = cancellationWorktree(loaded.task);
   return { kind: "cancelled", title: document.frontmatter.title, archiveDir,
-    cleanup: record.runs.length && record.worktreeEnabled !== false ? cleanCancelledWorktree(root, taskWorktree(root, stored.dir)) : null,
+    cleanup: worktree && cleanCancelledWorktree(root, worktree),
     parent: parentWithoutActiveChildren(root, document.frontmatter.parent) };
 }

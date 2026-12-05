@@ -89,14 +89,16 @@ export function hasTasks(root: string): boolean {
   return false;
 }
 
-export function archivedTaskHeaders(root: string): TaskFrontmatter[] {
-  const headers: TaskFrontmatter[] = [];
+export function archivedTaskHeaders(root: string) {
+  const headers: (TaskFrontmatter & { dir: string })[] = [];
+  const broken: { dir: string; problems: readonly string[] }[] = [];
   for (const entry of archiveDirectories(root, false)) {
     const prefix = readTaskBytes(root, entry.dir, "header");
     const fields = prefix === null ? null : taskHeaderFields(prefix.toString("utf8"));
-    if (fields !== null) headers.push(fields);
+    if (fields === null) broken.push({ dir: entry.dir, problems: ["无法读取 task.md 的开头字段"] });
+    else headers.push({ ...fields, dir: entry.dir });
   }
-  return headers;
+  return { headers, broken };
 }
 
 function readTaskBytes(root: string, dir: string, selection?: ReadonlySet<string> | "header"): Buffer | null {

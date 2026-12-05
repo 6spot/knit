@@ -31,39 +31,43 @@ function requirementLines(problems: RequirementProblems): string[] {
   ];
 }
 
-interface TaskRow {
-  frontmatter: TaskFrontmatter;
-  record: TaskRecord;
-  stale: boolean;
-  line: string;
+interface TaskListItem extends Omit<TaskFrontmatter, "workflow"> {
+  workflow: string | null;
+  dir: string;
+  statusText: string;
+  depth: number;
+  blockedBy: readonly string[];
+  readiness: ReturnType<typeof shownStatus>["draft"];
+  running: { id: string; executor: string | null; state: string; startedAt: string }[];
+  labels: string[];
 }
 
-function taskListLines(root: string, archive: boolean, grep?: string, limit?: number): string[] {
+type TaskRow = { frontmatter: TaskFrontmatter; record: TaskRecord; dir: string; display: ReturnType<typeof shownStatus> };
+
+function taskList(root: string, archive: boolean, grep?: string, limit?: number) {
   const keyword = grep?.toLowerCase();
   const matches = (fields: TaskFrontmatter) => keyword === undefined || fields.id.toLowerCase().includes(keyword) || fields.title.toLowerCase().includes(keyword);
-  const lineOf = (fields: TaskFrontmatter, status: string) => `${fields.priority}  ${fields.id}  ${status}  ${fields.title}`;
-  const footer = (count: number, hasBrokenTasks = false) => [
-    ...(limit !== undefined && count > limit ? [`仅显示前 ${limit} 条，共 ${count} 条`] : []),
-    ...(count === 0 && grep !== undefined ? ["没有匹配的任务"] : []),
-    ...(count === 0 && grep === undefined && !hasBrokenTasks ? ["没有任务"] : []),
-  ];
+  const result = { archive, limit: limit ?? null };
   if (archive) {
-    const fields = archivedTaskHeaders(root).filter(matches).sort((a, b) =>
+    const { headers, broken } = archivedTaskHeaders(root);
+    const fields = headers.filter(matches).sort((a, b) =>
       Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id));
-    return [...fields.slice(0, limit).map((task) => lineOf(task, task.status === "active" ? `active(${task.stage})` : task.status)), ...footer(fields.length)];
+    return { ...result, broken, unmergedBranches: [], total: fields.length, tasks: fields.slice(0, limit).map((task): TaskListItem => ({
+      ...task, workflow: task.workflow ?? null, statusText: task.status === "active" ? `active(${task.stage})` : task.status,
+      depth: 0, blockedBy: [], readiness: null, running: [], labels: [],
+    })) };
   }
+  const broken: { dir: string; problems: readonly string[] }[] = [];
+  const items: TaskListItem[] = [];
   const tasks = scanTasks(root, "active");
-  const broken: string[] = [];
   const rows = tasks.flatMap((task) => {
     if (task.document === null || task.record === null) {
-      broken.push(`${task.dir}：${task.problems[0]}`);
+      broken.push({ dir: task.dir, problems: task.problems });
       return [];
     }
     const frontmatter = task.document.frontmatter;
     if (!matches(frontmatter)) return [];
-    const status = shownStatus(task.document, task.record);
-    const line = lineOf(frontmatter, status.text);
-    return [{ frontmatter, record: task.record, stale: status.stale, line }];
+    return [{ frontmatter, record: task.record, dir: task.dir, display: shownStatus(task.document, task.record) }];
   });
   rows.sort((a, b) => a.frontmatter.priority.localeCompare(b.frontmatter.priority) ||
     Date.parse(a.frontmatter.createdAt) - Date.parse(b.frontmatter.createdAt));
@@ -84,46 +88,55 @@ function taskListLines(root: string, archive: boolean, grep?: string, limit?: nu
   const workflow = readWorkflow(root).workflow;
   const ids = new Set(rows.map((row) => row.frontmatter.id));
   const children = Map.groupBy(rows, (row) => ids.has(row.frontmatter.parent ?? "") ? row.frontmatter.parent : null);
-  const lines: string[] = [];
   const visited = new Set<TaskRow>();
   function visit(row: TaskRow, depth: number): void {
-    if (visited.has(row) || (limit !== undefined && lines.length >= limit)) return;
+    if (visited.has(row) || (limit !== undefined && items.length >= limit)) return;
     visited.add(row);
     const parent = row.frontmatter.parent;
-    const blocked = row.frontmatter.dependsOn.filter((id) => !satisfied.has(id));
-    lines.push("  ".repeat(depth) + [row.line,
-      ...(parent !== null && !ids.has(parent) ? [`父:${parent}`] : []),
-      ...(blocked.length ? [`阻塞:${blocked.join(", ")}`] : []),
-      ...runLabels(root, row, workflow, liveRuns),
-    ].join("  "));
+    const blockedBy = row.frontmatter.dependsOn.filter((id) => !satisfied.has(id));
+    const running = row.record.runs.filter((run) => run.endedAt === null).map((run) => ({
+      id: run.id, executor: run.executor ?? null, startedAt: run.startedAt,
+      state: startingWorker(root, row.frontmatter.id, run) ? "starting" : liveRuns.has(run.id) ? "running" : "exited",
+    }));
+    items.push({ ...row.frontmatter, workflow: row.frontmatter.workflow ?? workflow?.defaultWorkflow ?? null,
+      dir: row.dir, status: row.display.status, statusText: row.display.text, readiness: row.display.draft, blockedBy, depth, running,
+      labels: [...(parent !== null && !ids.has(parent) ? [`父:${parent}`] : []),
+        ...(blockedBy.length ? [`阻塞:${blockedBy.join(", ")}`] : []), ...runLabels(row, workflow, running)],
+    });
     children.get(row.frontmatter.id)?.forEach((child) => visit(child, depth + 1));
   }
   children.get(null)?.forEach((row) => visit(row, 0));
   // 手写 parent 形成环时，这组任务也要可见。
   rows.forEach((row) => visit(row, 0));
-  lines.push(...footer(rows.length, broken.length > 0));
   const activeBranches = new Set(tasks.filter((task) => task.record?.worktreeEnabled !== false).map((task) => taskBranch(task.dir)));
-  const leftover = [...unmerged].filter((branch) => !activeBranches.has(branch));
-  if (leftover.length) lines.push("", "尚未合并进 HEAD 的任务分支，可在当前检出运行：",
-    ...leftover.map((branch) => `  git merge --no-edit ${shellQuote(branch)}`));
-  lines.push(...broken.slice(0, 5));
-  if (broken.length > 5) lines.push(`另有 ${broken.length - 5} 个损坏目录未列出`);
+  return { ...result, tasks: items, broken, total: rows.length, unmergedBranches: [...unmerged].filter((branch) => !activeBranches.has(branch)) };
+}
+
+function taskListLines(list: ReturnType<typeof taskList>, filtered: boolean) {
+  const lines = list.tasks.map((task) => "  ".repeat(task.depth) +
+    [task.priority, task.id, task.statusText, task.title, ...task.labels].join("  "));
+  if (list.limit !== null && list.total > list.limit) lines.push(`仅显示前 ${list.limit} 条，共 ${list.total} 条`);
+  if (list.total === 0 && (filtered || list.archive || !list.broken.length)) lines.push(filtered ? "没有匹配的任务" : "没有任务");
+  if (list.unmergedBranches.length) lines.push("", "尚未合并进 HEAD 的任务分支，可在当前检出运行：",
+    ...list.unmergedBranches.map((branch) => `  git merge --no-edit ${shellQuote(branch)}`));
+  if (list.archive) return lines;
+  lines.push(...list.broken.slice(0, 5).map((task) => `${task.dir}：${task.problems[0]}`));
+  if (list.broken.length > 5) lines.push(`另有 ${list.broken.length - 5} 个损坏目录未列出`);
   return lines;
 }
 
-function runLabels(root: string, row: TaskRow, workflow: WorkflowDefinition | null, liveRuns: ReadonlySet<string>): string[] {
-  const runs = row.record.runs.filter((run) => run.endedAt === null);
+function runLabels(row: TaskRow, workflow: WorkflowDefinition | null, runs: TaskListItem["running"]): string[] {
   if (!runs.length) {
     const status = row.frontmatter.status;
-    if (workflow === null || row.stale || (status !== "ready" && status !== "active")) return [];
+    if (workflow === null || row.display.stale || (status !== "ready" && status !== "active")) return [];
     const route = selectWorkflow(workflow, row.frontmatter.workflow);
     if (route instanceof Error) return [route.message];
     return nextStep(route, row.frontmatter.verification, row.record).kind === "arbitrate" ? ["待裁决"] : [];
   }
   return runs.map((run) => {
     const member = runs.length > 1 ? `${run.executor ?? run.id}:` : "";
-    if (startingWorker(root, row.frontmatter.id, run)) return `${member}正在启动`;
-    if (!liveRuns.has(run.id)) return `${member}进程已退出`;
+    if (run.state === "starting") return `${member}正在启动`;
+    if (run.state === "exited") return `${member}进程已退出`;
     const minutes = Math.floor((Date.now() - Date.parse(run.startedAt)) / 60000);
     return `${member}运行中 ${minutes >= 1 ? `${minutes}m` : "<1m"}`;
   });
@@ -181,22 +194,24 @@ export function registerTaskCommands(program: Command): void {
     .option("--archive", "改列已归档的任务", false)
     .option("--limit <数量>", "最多显示的匹配任务数（正整数）")
     .option("--grep <关键词>", "按 ID 或标题筛选任务，忽略大小写")
+    .option("--json", "输出 JSON")
     .option("--dir <目录>", "项目目录", process.cwd())
-    .action((options: { archive: boolean; dir: string; limit?: string; grep?: string }) => {
+    .action((options: { archive: boolean; dir: string; limit?: string; grep?: string; json?: boolean }) => {
       if (options.limit !== undefined && (!/^[1-9]\d*$/.test(options.limit) || !Number.isSafeInteger(Number(options.limit)))) {
         return fail(["--limit 需要正整数"]);
       }
       const root = knitRoot(options.dir);
       if (root === null) return;
-      const lines = taskListLines(root, options.archive, options.grep, options.limit === undefined ? undefined : Number(options.limit));
-      process.stdout.write(`${lines.join("\n")}\n`);
+      const list = taskList(root, options.archive, options.grep, options.limit === undefined ? undefined : Number(options.limit));
+      process.stdout.write((options.json ? JSON.stringify(list) : taskListLines(list, options.grep !== undefined).join("\n")) + "\n");
     });
 
   task
     .command("show <id>")
     .description("显示一个任务的情况")
+    .option("--json", "输出 JSON")
     .option("--dir <目录>", "项目目录", process.cwd())
-    .action(async (id: string, options: { dir: string }) => {
+    .action(async (id: string, options: { dir: string; json?: boolean }) => {
       const loaded = loadTask(options.dir, id);
       if (loaded === null) return;
       const frontmatter = loaded.document.frontmatter;
@@ -210,6 +225,11 @@ export function registerTaskCommands(program: Command): void {
       const changed = recordedPaths(loaded.record);
       const worktree = taskCheckout(loaded.root, loaded.stored.dir, loaded.record.worktreeEnabled);
       const commit = taskCommit(loaded);
+      if (options.json) return void process.stdout.write(`${JSON.stringify({ ...frontmatter, status: status.status,
+        statusText: status.text, nextAction: status.draft && draftNextAction(status.draft, id), workflow: workflowId,
+        dir: shownTaskDirectory(loaded), worktree: loaded.record.worktreeEnabled === false || existsSync(join(worktree.path, ".git")) ? worktree : null,
+        commit, clarifications: clarify, scenarios, changedPaths: changed, runs: loaded.record.runs,
+      })}\n`);
       const lines = [
         `标题: ${frontmatter.title}`,
         `ID: ${frontmatter.id}`,
@@ -277,13 +297,32 @@ export function registerTaskCommands(program: Command): void {
   task
     .command("cancel <id>")
     .description("取消一个任务并归档")
-    .requiredOption("--reason <原因>", "为什么不做了")
+    .option("--reason <原因>", "为什么不做了")
+    .option("--preview", "预览取消与清理范围")
+    .option("--json", "输出预览 JSON")
     .option("--dir <目录>", "项目目录", process.cwd())
-    .action(async (id: string, options: { reason: string; dir: string }) => {
+    .action(async (id: string, options: { reason?: string; dir: string; preview?: boolean; json?: boolean }) => {
+      if (options.json && !options.preview) return fail(["--json 需要与 --preview 一起使用"]);
+      if (!options.preview && options.reason === undefined) return fail(["error: required option '--reason <原因>' not specified"]);
       const root = knitRoot(options.dir);
       if (root === null) return;
-      const { cancelTask } = await import("../application/task-lifecycle.js");
-      const result = cancelTask(root, id, options);
+      const { cancelTask, previewCancelTask } = await import("../application/task-lifecycle.js");
+      if (options.preview) {
+        const preview = previewCancelTask(root, id, options.reason);
+        if (preview.kind === "refused") return fail(preview.problems);
+        if (options.json) return void process.stdout.write(`${JSON.stringify(preview)}\n`);
+        const discarded = preview.discarded;
+        const lines = [`取消预览：${taskLabel(preview.title, id)}`, `目标归档路径：${preview.archiveDir}`,
+          ...(preview.projectCheckout ? [`保留当前检出 ${preview.projectCheckout.path}（${preview.projectCheckout.branch}）及未提交改动`] : []),
+          preview.removeWorktree ? `将强制删除 Worktree：${preview.worktree?.path}` : "没有要删除的独立 Worktree",
+          preview.deleteBranch ? `将强制删除分支：${preview.worktree?.branch}` : "没有要删除的任务分支",
+          `将永久丢弃 ${discarded.total} 个文件的未提交改动（暂存 ${discarded.staged}，未暂存 ${discarded.unstaged}，删除 ${discarded.deleted}，未跟踪 ${discarded.untracked}）`,
+          ...(discarded.total > discarded.paths.length ? [`仅列前 ${discarded.paths.length} 个路径，共 ${discarded.total} 个`] : []),
+          ...discarded.paths.map((path) => `  ${JSON.stringify(path)}`),
+        ];
+        return void process.stdout.write(`${lines.join("\n")}\n`);
+      }
+      const result = cancelTask(root, id, { reason: options.reason! });
       if (result.kind === "refused") return fail(result.problems);
       const lines = [`已取消 ${taskLabel(result.title, id)}`, result.archiveDir, ...cleanupLines(root, result.cleanup), ...parentClosureHint(result.parent)];
       process.stdout.write(`${lines.join("\n")}\n`);

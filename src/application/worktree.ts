@@ -92,22 +92,35 @@ export type WorktreeCleanup = { readonly worktree: TaskWorktree } & (
   | { kind: "removed" | "pruned"; discardedFiles: number; branch: "retained"; error: string }
 );
 
+export function inspectCancelledWorktree(root: string, worktree: TaskWorktree | null) {
+  const present = worktree !== null && existsSync(join(worktree.path, ".git"));
+  const branchExists = worktree !== null && gitSync(["show-ref", "--verify", "--quiet", `refs/heads/${worktree.branch}`], root).code === 0;
+  // -z 保留文件名中的空白和换行。gitSync 禁用可选的索引刷新。
+  const status = present ? gitSync(["status", "--porcelain=v1", "--no-renames", "--untracked-files=all", "-z"], worktree.path) : null;
+  if (status && status.code !== 0) return { kind: "error", error: status.stdout + status.stderr } as const;
+  const entries = status?.stdout.split("\0").filter(Boolean) ?? [];
+  const paths = [...new Set(entries.map((entry) => entry.slice(3)))];
+  return { kind: "inspected", present, branchExists, discarded: {
+    total: paths.length,
+    staged: entries.filter((entry) => entry[0] !== " " && entry[0] !== "?").length,
+    unstaged: entries.filter((entry) => entry[1] !== " " && entry[1] !== "?").length,
+    deleted: entries.filter((entry) => entry.slice(0, 2).includes("D")).length,
+    untracked: entries.filter((entry) => entry.startsWith("??")).length,
+    paths: paths.slice(0, 10),
+  } } as const;
+}
+
 /** 取消并归档成功之后强制清理；Git 拒绝时只报告，不能撤回取消。 */
 export function cleanCancelledWorktree(root: string, worktree: TaskWorktree): WorktreeCleanup {
-  const present = existsSync(join(worktree.path, ".git"));
-  const branchExists = gitSync(["show-ref", "--verify", "--quiet", `refs/heads/${worktree.branch}`], root).code === 0;
+  const inspection = inspectCancelledWorktree(root, worktree);
+  if (inspection.kind === "error") return { kind: "retained", worktree, failedAt: "status", error: inspection.error };
+  const { present, branchExists, discarded } = inspection;
   if (!present && !branchExists) return { kind: "absent", worktree };
-  // NUL 分隔支持文件名中的换行；逐个列出未跟踪文件，不把目录算作一个文件。
-  const status = present ? gitSync(["status", "--porcelain=v1", "--no-renames", "--untracked-files=all", "-z"], worktree.path) : null;
-  if (status !== null && status.code !== 0) {
-    return { kind: "retained", worktree, failedAt: "status", error: status.stdout + status.stderr };
-  }
   const removed = gitSync(present ? ["worktree", "remove", "--force", worktree.path] : ["worktree", "prune"], root);
   if (removed.code !== 0) {
     return { kind: "retained", worktree, failedAt: "remove", error: removed.stdout + removed.stderr };
   }
-  const changedFiles = status?.stdout.split("\0").filter((entry) => entry !== "").length ?? 0;
-  return cleanBranch(root, worktree, present ? "removed" : "pruned", changedFiles, branchExists ? "-D" : null);
+  return cleanBranch(root, worktree, present ? "removed" : "pruned", discarded.total, branchExists ? "-D" : null);
 }
 
 function cleanBranch(root: string, worktree: TaskWorktree, kind: "removed" | "pruned", discardedFiles: number, flag: "-d" | "-D" | null): WorktreeCleanup {

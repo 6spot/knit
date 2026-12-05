@@ -113,15 +113,17 @@ export function registerContextCommand(program: Command): void {
     });
 }
 
-function stagesColumn(standard: Standard, known: readonly string[]): string {
-  if (standard.problems.length) return `开头声明有问题，不会注入：${standard.problems[0]}`;
+function standardSummary(standard: Standard, known: readonly string[]) {
   const sections = standard.path === PITFALLS_PATH ? pitfallSections(standard.body) : null;
   const stages = sections?.flatMap((section) => section.stages) ?? standard.stages;
-  if (stages === null) return "没有声明适用的环节，仅在点名时注入";
-  const unknown = [...new Set(stages.filter((stage) => !known.includes(stage)))];
-  const label = sections === null ? (stages.join(", ") || "按需引用")
+  const unknownStages = [...new Set(stages?.filter((stage) => !known.includes(stage)))];
+  const label = sections === null ? (stages?.join(", ") || "按需引用")
     : `分区：${sections.map((section) => section.heading).join(" / ") || "暂无"}`;
-  return label + (unknown.length ? `（流程里没有的环节：${unknown.join("、")}）` : "");
+  const status = standard.problems.length ? `开头声明有问题，不会注入：${standard.problems[0]}`
+    : stages === null ? "没有声明适用的环节，仅在点名时注入"
+    : label + (unknownStages.length ? `（流程里没有的环节：${unknownStages.join("、")}）` : "");
+  return { path: standard.path, title: standard.title, builtin: standard.path.startsWith("knit:standards/"),
+    stages, unknownStages, bytes: Buffer.byteLength(standard.body), problems: standard.problems, status };
 }
 
 function knownStages(dir: string): string[] | null {
@@ -133,15 +135,18 @@ export function registerStandardsCommands(program: Command): void {
   const standards = program.command("standards").description("查看内置规范和项目规范，维护项目避坑清单");
   standards.command("list")
     .description("列出规范来源、适用环节和正文大小")
+    .option("--json", "输出 JSON")
     .option("--dir <目录>", "项目目录", process.cwd())
-    .action((options: { dir: string }) => {
+    .action((options: { dir: string; json?: boolean }) => {
       const root = projectRoot(options.dir);
       const known = knownStages(root);
       if (!known) return;
-      const lines = loadStandards(root).map((standard) => {
-        const bytes = Buffer.byteLength(standard.body, "utf8");
+      const standards = loadStandards(root).map((standard) => standardSummary(standard, known));
+      if (options.json) return void process.stdout.write(`${JSON.stringify({ standards })}\n`);
+      const lines = standards.map((standard) => {
+        const bytes = standard.bytes;
         const size = bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
-        return `${standard.path}  ${standard.title}  ${stagesColumn(standard, known)}  ${size}`;
+        return `${standard.path}  ${standard.title}  ${standard.status}  ${size}`;
       });
       process.stdout.write(`${lines.join("\n")}\n`);
     });

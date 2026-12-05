@@ -223,12 +223,19 @@ test("standards list：标出流程里没有的环节", (t) => {
     stderr: "",
   });
 
+  const { standards } = JSON.parse(knit(dir, "standards", "list", "--json").stdout);
+  assert.ok(standards.some((standard) => standard.builtin));
+  assert.deepEqual(standards.find((standard) => standard.title === "混着写"), {
+    path: ".knit/standards/mixed.md", title: "混着写", builtin: false, stages: ["implement", "check", "discuss"],
+    unknownStages: ["check"], bytes: 6, problems: [], status: "implement, check, discuss（流程里没有的环节：check）",
+  });
   const missing = project(t);
   mkdirSync(join(missing, ".knit/standards"));
   writeFileSync(join(missing, ".knit/standards/a.md"), "---\ntitle: 甲\nstages: [implement]\n---\n");
   const result = knit(missing, "standards", "list");
   assert.equal(result.code, 1);
   assert.equal(result.stdout, "");
+  assert.deepEqual(knit(missing, "standards", "list", "--json"), result);
   assert.match(result.stderr, /knit init/);
 });
 

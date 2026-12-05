@@ -162,7 +162,7 @@ export function cliDispatchMode(): DispatchMode {
   return process.env.KNIT_HOST === "pi" || (!process.env.KNIT_HOST && process.env.PI_CODING_AGENT === "true" && process.env.KNIT_PI_EXECUTOR !== "1") ? "tools" : "external";
 }
 
-function nextActions(task: SessionTaskStatus, dispatchMode?: DispatchMode): string[] {
+export function nextActions(task: SessionTaskStatus, dispatchMode?: DispatchMode): string[] {
   const id = task.frontmatter.id;
   const status = task.status;
   const tools = dispatchMode === "tools";
@@ -189,15 +189,20 @@ function nextActions(task: SessionTaskStatus, dispatchMode?: DispatchMode): stri
   return [`派发${step.stage.name}环节（${tools ? `knit_run action=start taskId=${id}` : `knit run start ${id}`}）`];
 }
 
-export function roundLines(task: SessionTaskStatus, round?: RunRound | null) {
+export function roundStages(task: SessionTaskStatus, round?: RunRound | null) {
   if (!round) return [];
   const batches = Map.groupBy(task.record.runs.filter((run) => round.runIds.includes(run.id)), (run) => run.batchId ?? run.id);
-  const chain = [...batches.values()].map((batch) => {
+  return [...batches.values()].map((batch) => {
     const stage = batch[0]!.stage;
     const name = task.workflow.stages.find((item) => item.id === stage)?.name ?? stage;
     const results = [...new Set(batch.flatMap((run) => run.failure ? ["失败"] : run.verdict ?? []))];
-    return name + (results.length ? `(${results.join("/")})` : "");
+    return { stage, name, results, runIds: batch.map((run) => run.id) };
   });
+}
+
+export function roundLines(task: SessionTaskStatus, round?: RunRound | null) {
+  if (!round) return [];
+  const chain = roundStages(task, round).map(({ name, results }) => name + (results.length ? `(${results.join("/")})` : ""));
   const lines = chain.length > 1 ? [`环节链: ${chain.join(" → ")}`] : [];
   if (round.stop === null) return [...lines, liveCoordinator(round) === null ? "推进停止: 协调进程意外退出" : `连续推进: 第 ${chain.length} 个环节`];
   if (["close", "limit", "arbitrate", "blocked"].includes(round.stop)) return lines;

@@ -1,13 +1,14 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { Option, type Command } from "commander";
-import { coordinate, currentRound } from "../application/run-coordinator.js";
+import { coordinate, currentRound, liveCoordinator } from "../application/run-coordinator.js";
+import { shownTaskDirectory } from "../application/task-store.js";
 import type { DispatchCommands } from "../application/run-control.js";
 import { cancelRun, startRun, waitRun } from "../application/run-control.js";
 import { loadConfig } from "../application/project-config.js";
 import { executeRun, readResume } from "../application/run-execute.js";
 import { THINKING_LEVELS } from "../contracts/workflow.js";
-import { buildTaskStatus, cliDispatchMode, piNoticeLines, roundLines, statusLines } from "../application/session-context.js";
+import { buildTaskStatus, cliDispatchMode, nextActions, piNoticeLines, roundLines, roundStages, statusLines } from "../application/session-context.js";
 import { fail, knitRoot, loadTask, loadWorkflow, taskLabel } from "./shared.js";
 
 async function waitForRun(dir: string, id: string, timeout?: number, piNotice = false): Promise<string[] | null> {
@@ -85,15 +86,23 @@ export function registerRunCommands(program: Command): void {
   run
     .command("status <id>")
     .description("显示任务上一次或正在跑的执行，以及下一步")
+    .option("--json", "输出 JSON")
     .option("--dir <目录>", "项目目录", process.cwd())
-    .action((id: string, options: { dir: string }) => {
+    .action((id: string, options: { dir: string; json?: boolean }) => {
       const loaded = loadTask(options.dir, id);
       if (loaded === null) return;
       const workflow = loadWorkflow(loaded.root);
       if (workflow === null) return;
       const status = buildTaskStatus(loaded.root, loaded.stored.dir, workflow, loaded.document, loaded.record);
       if (status instanceof Error) return fail([status.message]);
-      const lines = [...statusLines(status, cliDispatchMode()), ...roundLines(status, currentRound(loaded.root, loaded.record))];
+      const round = currentRound(loaded.root, loaded.record);
+      if (options.json) return void process.stdout.write(`${JSON.stringify({ id, title: status.frontmatter.title, workflow: status.workflow.id,
+        status: status.status, statusText: status.statusText, stage: status.frontmatter.stage, members: status.members,
+        coordinator: round && { pid: round.pid, active: liveCoordinator(round) !== null, stop: round.stop },
+        stageChain: roundStages(status, round), next: status.next, nextActions: nextActions(status, cliDispatchMode()),
+        dir: shownTaskDirectory(loaded), worktree: status.worktree,
+      })}\n`);
+      const lines = [...statusLines(status, cliDispatchMode()), ...roundLines(status, round)];
       process.stdout.write(lines.map((line) => `${line}\n`).join(""));
     });
 

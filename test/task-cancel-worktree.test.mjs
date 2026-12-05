@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
-import { cancelTask } from "../dist/application/task-lifecycle.js";
+import { cancelTask, previewCancelTask } from "../dist/application/task-lifecycle.js";
+import { withTaskRunLock } from "../dist/application/run-control.js";
+import { writeRound } from "../dist/application/run-coordinator.js";
 import { loadConfig } from "../dist/application/project-config.js";
 import { finishRun } from "../dist/application/run-finish.js";
 import { prepareRun } from "../dist/application/run-prepare.js";
@@ -55,6 +57,7 @@ test("取消真实派发且已结束的任务：强制丢弃各类改动，只�
   rmSync(join(worktree.path, "deleted.txt"));
   renameSync(join(worktree.path, "renamed.txt"), join(worktree.path, "renamed\nnew.txt"));
   git(worktree.path, "add", "--", "renamed.txt", "renamed\nnew.txt");
+  writeFileSync(join(worktree.path, "renamed.txt"), "untracked replacement\n");
   mkdirSync(join(worktree.path, "new-dir"));
   writeFileSync(join(worktree.path, "new-dir/one.txt"), "untracked\n");
   writeFileSync(join(worktree.path, "new-dir/two.txt"), "untracked\n");
@@ -63,13 +66,29 @@ test("取消真实派发且已结束的任务：强制丢弃各类改动，只�
   writeFileSync(join(other.worktree.path, "other.txt"), "must remain\n");
   const before = [mainHead(root), git(other.worktree.path, "status", "--porcelain"), git(root, "rev-parse", other.worktree.branch)];
 
+  Array.from({ length: 6 }, (_, i) => writeFileSync(join(worktree.path, `zz-${i}`), "untracked"));
+  const index = git(worktree.path, "rev-parse", "--path-format=absolute", "--git-path", "index");
+  const snapshot = () => [gitState(root), mainHead(root), readFileSync(index),
+    readFileSync(join(root, task.dir, "task.md")), readFileSync(join(root, task.dir, "record.json")),
+    git(worktree.path, "--no-optional-locks", "status", "--porcelain", "-z", "-uall"),
+    readFileSync(join(worktree.path, "modified.txt")), existsSync(join(root, archiveDirOf(task)))];
+  const original = snapshot();
+  const preview = JSON.parse(knit(root, "task", "cancel", task.id, "--preview", "--json").stdout);
+  assert.deepEqual([preview.id, preview.title, preview.archiveDir, preview.worktree, preview.removeWorktree, preview.deleteBranch],
+    [task.id, "加问候语", archiveDirOf(task), worktree, true, true]);
+  assert.deepEqual(preview.discarded, { total: 12, staged: 2, unstaged: 2, deleted: 2, untracked: 9,
+    paths: ["deleted.txt", "modified.txt", "renamed\nnew.txt", "renamed.txt", "new-dir/one.txt", "new-dir/two.txt", "zz-0", "zz-1", "zz-2", "zz-3"] });
+  const text = knit(root, "task", "cancel", task.id, "--preview", "--reason", "不做了");
+  assert.equal(text.code, 0, text.stderr);
+  assert.match(text.stdout, /仅列前 10 个路径，共 12 个/);
+  assert.deepEqual(snapshot(), original);
   const cancelled = cancelTask(root, task.id, { reason: "不做了" });
 
   assert.equal(cancelled.kind, "cancelled");
   assertArchived(root, task);
   assertRemoved(root, worktree);
   assert.equal(cancelled.archiveDir, archiveDirOf(task));
-  assert.deepEqual(cancelled.cleanup, { kind: "removed", worktree, branch: "deleted", discardedFiles: 6 });
+  assert.deepEqual(cancelled.cleanup, { kind: "removed", worktree, branch: "deleted", discardedFiles: 12 });
   assert.deepEqual([mainHead(root), git(other.worktree.path, "status", "--porcelain"), git(root, "rev-parse", other.worktree.branch)], before);
   assert.equal(readFileSync(join(other.worktree.path, "other.txt"), "utf8"), "must remain\n");
   assert.ok(git(root, "worktree", "list", "--porcelain").includes(other.worktree.path));
@@ -83,6 +102,9 @@ test("当前检出任务取消时保留与任务同名的用户分支及未提�
   writeFileSync(join(root, ".knit/config.json"), '{"worktree":{"enabled":true}}');
   writeFileSync(join(root, "user.txt"), "user changes");
   const before = gitState(root);
+  const preview = previewCancelTask(root, task.id);
+  assert.deepEqual([preview.projectCheckout.branch, preview.deleteBranch, preview.removeWorktree, preview.discarded.total], [worktree.branch, false, false, 0]);
+  assert.match(knit(root, "task", "cancel", task.id, "--preview").stdout, /保留当前检出 .*及未提交改动/);
   const result = cancelTask(root, task.id, { reason: "不做了" });
   assert.equal(result.kind, "cancelled");
   assert.equal(result.cleanup, null);
@@ -97,6 +119,8 @@ test("没有派发过的任务：取消输出逐字不变，Worktree 和分支�
   const task = readyTask(root, { verification: "self" });
   const before = gitState(root);
 
+  const preview = withTaskRunLock(root, task.id, 0, () => previewCancelTask(root, task.id), assert.fail);
+  assert.deepEqual([preview.worktree, preview.deleteBranch, preview.removeWorktree, preview.discarded.total], [null, false, false, 0]);
   assert.deepEqual(knit(root, "task", "cancel", task.id, "--reason", "不做了"), {
     code: 0,
     stdout: `已取消 加问候语（${task.id}）\n${archiveDirOf(task)}\n`,
@@ -227,6 +251,7 @@ test("执行还没结束时拒绝取消，Worktree、分支和未提交文件保
 
   const cancelled = cancelTask(root, task.id, { reason: "不做了" });
 
+  assert.deepEqual(previewCancelTask(root, task.id), cancelled);
   assert.deepEqual(cancelled, { kind: "refused", problems: [`任务 ${task.id} 的执行 ${prepared.run.id} 还没有结束；等它结束，或运行 knit run cancel ${task.id}`] });
   assert.deepEqual([gitState(root), readFileSync(join(root, task.dir, "task.md"), "utf8"), readFileSync(join(root, task.dir, "record.json"), "utf8")], before);
   assert.equal(existsSync(join(root, archiveDirOf(task))), false);
@@ -237,6 +262,22 @@ test("真实派发的干净 Worktree 也删除，不报丢弃改动", (t) => {
   const root = runProject(t);
   const { task, worktree } = dispatch(root);
 
+  const { id } = findTask(root, task.id).record.runs.at(-1);
+  const round = { pid: process.pid, start: null, sessionDefaults: {}, runIds: [id], stop: null };
+  writeRound(root, round);
+  const refused = knit(root, "task", "cancel", task.id, "--preview", "--json");
+  assert.deepEqual(refused, knit(root, "task", "cancel", task.id, "--reason", "不做了"));
+  assert.equal(refused.code, 1);
+  assert.equal(refused.stdout, "");
+  assert.match(refused.stderr, /正在连续推进/);
+  const status = JSON.parse(knit(root, "run", "status", task.id, "--json").stdout);
+  assert.deepEqual([status.id, status.dir, status.workflow, status.worktree, status.members[0].run.id], [task.id, task.dir, "feature", worktree, id]);
+  assert.deepEqual(status.coordinator, { pid: process.pid, active: true, stop: null });
+  assert.deepEqual(status.stageChain[0].runIds, [id]);
+  assert.ok(status.nextActions.length);
+  writeRound(root, { ...round, stop: "close" });
+  const preview = previewCancelTask(root, task.id);
+  assert.deepEqual([preview.removeWorktree, preview.deleteBranch, preview.discarded.paths], [true, true, []]);
   const cancelled = cancelTask(root, task.id, { reason: "不做了" });
 
   assert.equal(cancelled.kind, "cancelled");
