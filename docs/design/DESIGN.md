@@ -462,6 +462,7 @@ Knit 使用 Rex `0.1.0-preview.25`（API revision 24）起的窗格协议。`kni
 Antigravity 执行者要求 macOS 和 `agy ≥ 1.5.13`。预检在 `sandbox-exec` 中运行 `agy --version`，按主版本、次版本和补丁版本的数值依次比较，预发布后缀不参与比较。派发在创建 Worktree 和执行记录之前核对客户端、系统沙箱及欠缺的能力。`exec` 同时需要 `read` 和可用的 macOS 命令进程跟踪器。跟踪器由带 macOS 开发工具的构建生成并随包安装，派发前会在系统沙箱里验证它。Worktree 中已有 `.agents/hooks.json`，或配置链接会屏蔽 Knit 隔离钩子时，派发给出具体原因。准备命令完成后再次核对隔离条件，发现冲突就撤回本次新建的 Worktree，执行记录还未登记。
 
 - `tools` 省略或写 `all` 时请求所有能力。显式数组为能力上限，`[]` 关闭项目工具。`PreToolUse` 对原生工具核对能力及文件的实际路径。`PreToolUse` 放行只更新界面进度清单的 `update_steps`。读取工具需要显式提供非空路径。`find_by_name` 和 `grep_search` 可传 `.` 搜索执行者所在的检出根目录；在项目当前检出里执行时，沙箱也会阻止递归搜索读取本次运行目录。第 5.2 节的主检出任务目录与历史运行目录通过 `read_file` 目录规则只读放行，当前执行目录除外。`allowNonWorkspaceAccess` 保持 `false`，`trustedWorkspaces` 只列执行者所在的检出目录，启动时无需 `--add-dir`。`edit_file` 与其它原生写入工具共用该检出的写入边界。
+- `PreToolUse` 先核对会话。恢复的对话 ID 不匹配时，Broker 直接返回会话的拒绝原因；通过后才核对工具。`agy` 自 1.5.25 起会在用户或工作区钩子执行出错时放行。执行者的 `PreToolUse` 客户端在输入处理失败、Broker 连接异常或回执无效时，以退出码 `0` 输出显式 `deny`，并在 `reason` 中以 `Knit：` 标明原因。客户端的默认期限为 8 秒，早于宿主的 10 秒钩子超时。
 - 会话继承用户的许可与拒绝规则。后台和 Rex 窗格均清空询问规则，对允许的 Worktree 读写与命令统一返回 `auto_approve`（避免最小化的 Rex 窗格卡在审批卡），同时用 `permissionOverrides` 将原命令交给 `agy` 核对用户拒绝规则。命中拒绝规则或超出能力上限的调用仍直接拒绝；通过校验的命令直接在命令沙箱内执行。
 - 环节没有 `external` 时，主目录的外部定制不影响派发。启动 `agy` 的系统沙箱屏蔽工作区和主目录的 MCP、插件、外部钩子以及 `skills`、`rules`、`workflows`、`agents` 文本定制，覆盖兼容目录、发现清单和对应的符号链接目标。
 - `external` 需要同时声明 `network`。`agy` 可以读取上述定制文本和清单，包括 `~/.agents/skills/`、`~/.gemini/antigravity-cli/skills/` 和 `~/.gemini/skills/`。外层沙箱保护这些只读输入及其符号链接目标，`PreToolUse` 继续核对工具调用。

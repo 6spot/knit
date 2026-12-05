@@ -374,6 +374,77 @@ test("Seatbelt 两种 external 配置都只允许写入必需的 CLI 状态", (t
   }
 });
 
+function hookClient(env, event, input = JSON.stringify({ toolCall: { name: "update_steps", args: {} } }), ...args) {
+  const entry = fileURLToPath(new URL("../dist/adapters/antigravity/client.js", import.meta.url));
+  const run = promisify(execFile)(process.execPath, [entry, "hook", event, ...args], { env: { ...process.env, ...env }, timeout: 5000 });
+  if (input !== null) run.child.stdin.end(input);
+  return run;
+}
+
+test("执行者钩子按事件处理连接错误和 Broker 回执", async (t) => {
+  const root = agyTempDir();
+  const env = { KNIT_AGY_SOCKET: join(root, "sock") };
+  t.after(() => rmSync(root, { recursive: true }));
+  const denied = async (run, cause) => {
+    const { stdout } = await run;
+    const reply = JSON.parse(stdout);
+    assert.equal(reply.decision, "deny");
+    assert.match(reply.reason, /^Knit：/);
+    assert.match(reply.reason, cause);
+  };
+  const otherEventsFail = async (cause, beforeCall = () => {}) => {
+    for (const event of ["SessionStart", "Stop"]) {
+      beforeCall();
+      await assert.rejects(hookClient(env, event), (error) => {
+        assert.equal(error.code, 1);
+        assert.equal(error.stdout, "");
+        assert.match(error.stderr, cause);
+        return true;
+      });
+    }
+  };
+  await denied(hookClient(env, "PreToolUse"), /ENOENT/);
+  await otherEventsFail(/ENOENT/);
+  await denied(hookClient(env, "PreToolUse", "{"), /输入/);
+  await denied(hookClient(env, "PreToolUse", null, "100"), /超时/);
+
+  const server = createServer({ allowHalfOpen: true });
+  server.listen(env.KNIT_AGY_SOCKET);
+  await once(server, "listening");
+  t.after(() => server.close());
+  const respond = (finish) => server.once("connection", (socket) => {
+    socket.resume();
+    socket.once("end", () => finish(socket));
+  });
+  for (const [raw, cause] of [["", /为空/], ["invalid", /JSON/], ["{}", /decision/], ['{"decision":"unknown"}', /decision/], ['{"decision":"allow","error":"权限错误"}', /权限错误/]]) {
+    respond((socket) => socket.end(raw));
+    await denied(hookClient(env, "PreToolUse"), cause);
+  }
+  respond((socket) => socket.write('{"decision":', () => socket.destroy()));
+  await denied(hookClient(env, "PreToolUse"), /JSON|closed|reset/i);
+  respond((socket) => {
+    // 持续发来片段也必须在总期限内结束，夹具随后关闭连接。
+    const timer = setInterval(() => socket.write(" "), 15);
+    socket.on("error", () => socket.destroy());
+    socket.on("close", () => clearInterval(timer));
+  });
+  await denied(hookClient(env, "PreToolUse", undefined, "100"), /超时/);
+  await otherEventsFail(/会话错误/, () => respond((socket) => socket.end('{"error":"会话错误"}')));
+  for (const reply of [{ decision: "allow" }, { decision: "auto_approve", overwrite: { CommandLine: "pwd" } }, { decision: "deny", reason: "工具受限" }]) {
+    respond((socket) => socket.end(JSON.stringify(reply)));
+    assert.deepEqual(JSON.parse((await hookClient(env, "PreToolUse")).stdout), reply);
+  }
+});
+
+test("Broker 对本可放行的 update_steps 保留会话层拒绝", async (t) => {
+  const root = agyTempDir();
+  const refusal = { decision: "deny", reason: "恢复的对话 ID 不匹配" };
+  const broker = new AgyBroker({ root, cwd: root, dir: join(root, "run"), capabilities: [] }, join(root, "sock"), async () => refusal);
+  await broker.start();
+  t.after(() => { broker.stop(); rmSync(root, { recursive: true }); });
+  assert.deepEqual(JSON.parse((await hookClient(broker.hookEnv, "PreToolUse")).stdout), refusal);
+});
+
 test("PreToolUse 放行 update_steps，仅为具备 exec 的普通命令登记授权", (t) => {
   const root = agyTempDir();
   t.after(() => rmSync(root, { recursive: true }));

@@ -91,7 +91,10 @@ exec ${client} "$KNIT_AGY_REQUEST"
         return;
       }
       const payload = object(request.payload) ?? {};
-      const reply = this.handle(request.event, payload).then((result) => !socket.destroyed && request.event === "PreToolUse" ? this.gate(payload) : result);
+      const reply = this.handle(request.event, payload).then((result) => {
+        if (request.event !== "PreToolUse" || result.decision === "deny" || socket.destroyed) return result;
+        return this.gate(payload);
+      });
       void reply.then((result) => {
         if (!socket.destroyed && !socket.writableEnded) socket.end(JSON.stringify(result));
       }, (error: unknown) => {
