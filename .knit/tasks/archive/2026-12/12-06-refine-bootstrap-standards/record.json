@@ -1,0 +1,9 @@
+{
+  "confirmedDigest": "376ad67d9207083cb8c65d1823c563fef14bc01deee62ef8840c1851000d0329",
+  "changedPaths": [
+    "assets/templates/tasks/bootstrap-standards.md",
+    "docs/design/DESIGN.md"
+  ],
+  "runs": [],
+  "authorization": "用户回复「通义」（同意）批准按预览交付归档"
+}
