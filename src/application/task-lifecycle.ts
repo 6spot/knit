@@ -5,6 +5,8 @@ import { lastPassedReview } from "../domain/progress.js";
 import { currentStatus, renderTaskDocument, requirementDigest, type TaskDocument } from "../domain/task.js";
 import { clarifyStateOf, scenarioStateOf } from "../domain/task-requirements.js";
 import { projectRelative } from "../infrastructure/paths.js";
+import { taskWarnings } from "./handoff.js";
+import { readWorkflow } from "./project-config.js";
 import { archiveDirOf, archiveTask, parentWithoutActiveChildren, readTask, saveTask, type LoadedTask, type TaskRefusal, type TaskSummary } from "./task-store.js";
 import { cleanCancelledWorktree, inspectCancelledWorktree, existingTaskWorktree, projectCheckout, type WorktreeCleanup } from "./worktree.js";
 
@@ -21,7 +23,7 @@ export function readyTask(root: string, id: string) {
 }
 
 function confirmRequirement(task: LoadedTask): TaskRefusal | RequirementProblems | { kind: "alreadyReady"; title: string } |
-  { kind: "ready"; title: string; scenarios: number; assumed: number } {
+  { kind: "ready"; title: string; scenarios: number; assumed: number; warnings: readonly string[] } {
   const { root, stored, document, record } = task;
   const id = document.frontmatter.id;
   const running = unfinishedRunRefusal(record, id);
@@ -44,7 +46,8 @@ function confirmRequirement(task: LoadedTask): TaskRefusal | RequirementProblems
     { ...record, confirmedDigest: requirementDigest(document) },
   );
   if (conflicts.length > 0) return { kind: "refused", problems: conflicts };
-  return { kind: "ready", title: document.frontmatter.title, scenarios: scenarios.scenarios.length, assumed: clarify.assumed };
+  const warnings = taskWarnings(root, document, readWorkflow(root).workflow);
+  return { kind: "ready", title: document.frontmatter.title, scenarios: scenarios.scenarios.length, assumed: clarify.assumed, warnings };
 }
 
 interface CloseOptions {

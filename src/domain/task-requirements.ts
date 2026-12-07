@@ -2,8 +2,11 @@
  * 需求部分里「完成条件」的行为场景和「待澄清」的未决项：纯函数，输入是 task.md 的需求部分。
  */
 
-import type { TaskFrontmatter } from "../contracts/task.js";
+import { CONFIG_PATH, type TaskFrontmatter } from "../contracts/task.js";
+import { WORKFLOW_CONFIG_PATH } from "../contracts/workflow.js";
 import { levelTwoSections, linesOutsideFences } from "./markdown.js";
+import { STANDARDS_DIR } from "./standards.js";
+import { REFERENCES_HEADING } from "./task.js";
 
 /** task.md「待澄清」区段：固定二级标题，位置在完成条件之后、相关资料之前。 */
 export const CLARIFY_HEADING = "## 待澄清";
@@ -272,4 +275,31 @@ export function draftReadinessOf(requirement: string, verification: TaskFrontmat
     ...(verification === "independent" && scenarios.validScenarioCount === 0 ? ["独立审查缺少合法场景"] : []),
   ];
   return { reasons, clarify, scenarios };
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** 扫描需求正文（不含「相关资料」）中提到的受保护路径，供 ready／start 给出非阻断提醒。 */
+export function mentionedProtectedPaths(requirement: string, protectedPrompts: readonly string[] = []): string[] {
+  const lines = requirement.split(/\r?\n/);
+  const refs = levelTwoSections(lines).find((heading) => lines[heading.line]?.trimEnd() === REFERENCES_HEADING);
+  const body = (refs ? [...lines.slice(0, refs.line), ...lines.slice(refs.end)] : lines).join("\n");
+  const standardsPattern = new RegExp(`(?<![A-Za-z0-9_./-])${escapeRegExp(`${STANDARDS_DIR}/`)}[^\\s\`'"）)】>，、。；;：:]*`, "gi");
+  const standardHits = [...body.matchAll(standardsPattern)].map((match) => match[0].replace(/[.,;:!?)\]}>]+$/, ""));
+  const exactTargets = [...new Set([WORKFLOW_CONFIG_PATH, CONFIG_PATH, ...protectedPrompts]
+    .map((path) => path.replace(/^\.\//, ""))
+    .filter(Boolean))];
+  const exactHits = exactTargets.filter((target) =>
+    new RegExp(`(?<![A-Za-z0-9_./-])${escapeRegExp(target)}(?![A-Za-z0-9_./-])`, "i").test(body));
+  const seen = new Set<string>();
+  return [...standardHits, ...exactHits]
+    .filter((hit) => {
+      const key = hit.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort();
 }

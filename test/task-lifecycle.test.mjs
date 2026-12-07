@@ -252,7 +252,33 @@ test("确认通过：状态变成 ready，记下需求摘要", (t) => {
 
   // self／none 的任务可以不写场景，完成条件用普通列表。
   const plain = create(dir, requirementOf({ acceptance: "- 能跑通\n" }), {}, { slug: "plain", verification: "none" });
-  assert.deepEqual(readyTask(dir, plain.id), { kind: "ready", title: "任务", scenarios: 0, assumed: 0 });
+  assert.deepEqual(readyTask(dir, plain.id), { kind: "ready", title: "任务", scenarios: 0, assumed: 0, warnings: [] });
+});
+
+test("确认需求时对正文受保护路径和重复自动注入资料输出非阻断提示", (t) => {
+  const dir = runProject(t);
+  mkdirSync(join(dir, ".knit/standards"), { recursive: true });
+  writeFileSync(join(dir, ".knit/standards/development.md"), "---\ntitle: 开发规范\nstages: [implement, review]\n---\n\n规则\n");
+  writeFileSync(join(dir, "AGENTS.md"), "# 根规范\n");
+  const req = [
+    "## 目标与范围",
+    "顺手更新 `.knit/standards/development.md` 里的命令。",
+    "## 完成条件",
+    "- 骨架可编译",
+    "## 待澄清",
+    "无。",
+    "## 相关资料",
+    "- `AGENTS.md` — 根目录入口",
+    "- `.knit/standards/development.md` — 编码规范",
+  ].join("\n");
+  const task = create(dir, req, {}, { slug: "warn", verification: "self" });
+
+  const result = knit(dir, "task", "ready", task.id);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /已确认 任务（k-[0-9a-f]{12}）：0 个场景/);
+  assert.match(result.stdout, /提示：需求正文提到了受保护路径（\.knit\/standards\/development\.md）/);
+  assert.match(result.stdout, /提示：「相关资料」列出了会自动注入的文件（AGENTS\.md、\.knit\/standards\/development\.md）/);
+  assert.equal(read(task).frontmatter.status, "ready");
 });
 
 test("不满足时拒绝并说明怎么改，不写文件", (t) => {
@@ -302,7 +328,7 @@ test("确认后改了需求要重新确认；没改时不写文件", (t) => {
   const changed = requirementOf({ acceptance: `${TWO}${scenario("第三场景")}` });
   writeFileSync(task.file, renderTaskDocument({ ...active, requirement: changed }));
   assert.equal(currentStatus(read(task), record(task)), "draft");
-  assert.deepEqual(readyTask(dir, task.id), { kind: "ready", title: "任务", scenarios: 3, assumed: 0 });
+  assert.deepEqual(readyTask(dir, task.id), { kind: "ready", title: "任务", scenarios: 3, assumed: 0, warnings: [] });
   const after = read(task);
   assert.equal(after.frontmatter.status, "ready");
   assert.equal(after.frontmatter.stage, null);

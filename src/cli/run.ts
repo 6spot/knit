@@ -82,6 +82,7 @@ export function registerRunCommands(program: Command): void {
         (started.setupCommands === undefined ? "" : `已运行准备命令：${started.setupCommands} 条\n`) +
         (readResume(join(root, started.dir)) ? `会话记录位置见 knit run status ${id}\n` : `会话记录：${started.dir}/session/\n`),
       ));
+      prepared.warnings.forEach((line) => process.stdout.write(`${line}\n`));
     });
 
   withDirOption(run

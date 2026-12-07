@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { DEFAULT_HANDOFF_LIMITS, assembleHandoff, loadHandoffSources, prepareHandoff, resumeMessage } from "../dist/application/handoff.js";
-import { loadConfig } from "../dist/application/project-config.js";
+import { DEFAULT_HANDOFF_LIMITS, assembleHandoff, loadHandoffSources, prepareHandoff, resumeMessage, taskWarnings } from "../dist/application/handoff.js";
+import { loadConfig, readWorkflow } from "../dist/application/project-config.js";
 import { finishRun } from "../dist/application/run-finish.js";
 import { prepareRun } from "../dist/application/run-prepare.js";
 import { createTask, findTask } from "../dist/application/task-store.js";
 import { parseTaskDocument, renderTaskDocument } from "../dist/domain/task.js";
+import { mentionedProtectedPaths } from "../dist/domain/task-requirements.js";
 import { parseWorkflow } from "../dist/domain/workflow.js";
 import { project } from "./helpers/cli.mjs";
 import { agents, readyTask, runProject, worktreeOf } from "./helpers/run.mjs";
@@ -541,4 +542,85 @@ test("受字节上限约束，不给时和原来相同", (t) => {
   assert.equal(without.firstMessage.includes("<own-last-report"), false);
   assert.ok(withOwn.firstMessage.startsWith(without.firstMessage));
   assert.equal(withOwn.systemPrompt, without.systemPrompt);
+});
+
+test("根目录 AGENTS.md 不再作为 material 重复内联，子目录 AGENTS.md 仍正常附上", (t) => {
+  const dir = project(t);
+  write(dir, {
+    "AGENTS.md": "# 根目录规范\n\n宿主会自动加载。\n",
+    "docs/AGENTS.md": "# 子目录说明\n\n仅此目录有效。\n",
+  });
+  const task = taskNaming(dir, ["AGENTS.md", "./AGENTS.md#根目录规范", "docs/AGENTS.md"]);
+  const handoff = assembleHandoff({
+    root: dir,
+    worktree: dir,
+    task,
+    stage: { id: "implement", prompt: null },
+    previous: null,
+  });
+
+  assert.deepEqual(handoff.problems, []);
+  assert.equal(handoff.firstMessage.includes('<material path="AGENTS.md">'), false);
+  assert.equal(handoff.firstMessage.includes('<material path="./AGENTS.md#根目录规范">'), false);
+  assert.ok(handoff.firstMessage.includes('<material path="docs/AGENTS.md">\n# 子目录说明\n\n仅此目录有效。\n</material>'));
+});
+
+test("受保护路径扫描与重复自动注入提示：精准命中且不误报按需规范与相关资料", (t) => {
+  const dir = runProject(t);
+  write(dir, {
+    "AGENTS.md": "# 项目说明\n",
+    ".knit/standards/development.md": "---\ntitle: 开发规范\nstages: [implement, review]\n---\n\n正文\n",
+    ".knit/standards/domain-billing.md": "---\ntitle: 计费规范\nstages: []\n---\n\n按需规范\n",
+    ".knit/standards/release.md": "---\ntitle: 发布规范\nstages: [deliver]\n---\n\n仅交付\n",
+  });
+  const workflow = readWorkflow(dir).workflow;
+
+  // 1. 纯函数：忽略相关资料与非根子路径，识别正文中的受保护路径。
+  const safeReq = [
+    "## 目标与范围",
+    "修改 `assets/templates/tasks/bootstrap-standards.md` 和 `sub/.knit/config.json`。",
+    "## 完成条件",
+    "- 测试通过",
+    "## 相关资料",
+    "- `.knit/standards/development.md` — 仅在相关资料出现不触发受保护路径误报",
+  ].join("\n");
+  assert.deepEqual(mentionedProtectedPaths(safeReq, [".knit/agents/implement.md"]), []);
+
+  const riskyReq = [
+    "## 目标与范围",
+    "更新 `.knit/standards/development.md`、`.knit/workflow.yaml` 和 `.knit/agents/implement.md`。",
+    "## 完成条件",
+    "- `.knit/config.json` 与 `.knit/standards/` 均已更新。",
+    "## 相关资料",
+    "- `AGENTS.md` — 重复列出根目录说明",
+    "- `.knit/standards/development.md` — 重复列出全局规范",
+    "- `knit:standards/engineering.md` — 重复列出内置工程规范",
+    "- `.knit/standards/domain-billing.md` — 按需规范不误报",
+    "- `.knit/standards/release.md` — 非当前环节规范不误报",
+  ].join("\n");
+  assert.deepEqual(mentionedProtectedPaths(riskyReq, [".knit/agents/implement.md"]), [
+    ".knit/agents/implement.md",
+    ".knit/config.json",
+    ".knit/standards/",
+    ".knit/standards/development.md",
+    ".knit/workflow.yaml",
+  ]);
+
+  const stored = findTask(dir, readyTask(dir, { verification: "self" }).id);
+  const warnings = taskWarnings(dir, { ...stored.document, requirement: riskyReq }, workflow, "implement");
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0], /受保护路径（.*\.knit\/standards\/development\.md.*\.knit\/workflow\.yaml.*）/);
+  assert.match(warnings[1], /会自动注入的文件（AGENTS\.md、\.knit\/standards\/development\.md、knit:standards\/engineering\.md）/);
+  assert.equal(warnings[1].includes("domain-billing.md"), false);
+  assert.equal(warnings[1].includes("release.md"), false);
+
+  const cleanReq = [
+    "## 目标与范围",
+    "实现常规功能。",
+    "## 完成条件",
+    "- 测试通过",
+    "## 相关资料",
+    "- `.knit/standards/domain-billing.md` — 按需规范",
+  ].join("\n");
+  assert.deepEqual(taskWarnings(dir, { ...stored.document, requirement: cleanReq }, workflow, "implement"), []);
 });

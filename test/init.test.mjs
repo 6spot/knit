@@ -291,7 +291,11 @@ test("初始化任务的正文通得过确认", (t) => {
   const dir = emptyDir(t);
   initProject(dir);
   const id = parseTaskDocument(readFileSync(join(dir, taskFiles(dir)[0]), "utf8")).document.frontmatter.id;
-  assert.deepEqual(knit(dir, "task", "ready", id), { code: 0, stdout: `已确认 完善项目的开发规范（${id}）：0 个场景\n`, stderr: "" });
+  assert.deepEqual(knit(dir, "task", "ready", id), {
+    code: 0,
+    stdout: `已确认 完善项目的开发规范（${id}）：0 个场景\n提示：需求正文提到了受保护路径（.knit/standards/development.md）；执行者修改这些文件会直接判为失败，如需修改请改由主会话处理。\n`,
+    stderr: "",
+  });
   assert.equal(knit(dir, "task", "list").stdout, `P1  ${id}  ready  完善项目的开发规范\n`);
 });
 

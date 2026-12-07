@@ -682,3 +682,26 @@ test("到返工上限后派发和状态列出四条路，重新确认需求恢�
   assert.equal(run.stage.id, "implement");
   assert.ok(existsSync(join(dir, run.dir, "message.md")));
 });
+
+test("派发准备返回受保护路径与重复自动注入资料的非阻断提示", (t) => {
+  const dir = runProject(t);
+  mkdirSync(join(dir, ".knit/standards"), { recursive: true });
+  writeFileSync(join(dir, "AGENTS.md"), "# 根说明\n");
+  writeFileSync(join(dir, ".knit/standards/development.md"), "---\ntitle: 开发规范\nstages: [implement, review]\n---\n\n规则\n");
+  commitAll(dir, "add agents and development standard");
+  const task = readyTask(dir, { verification: "self" });
+  const file = join(dir, task.dir, "task.md");
+  writeFileSync(file, readFileSync(file, "utf8").replace(
+    "## 目标与范围\n\n加一个问候语。",
+    "## 目标与范围\n\n顺手修改 `.knit/standards/development.md`。",
+  ) + "\n- `AGENTS.md` — 重复引用\n- `.knit/standards/development.md` — 重复引用\n");
+  assert.equal(confirmTask(dir, task.id).kind, "ready");
+
+  const prepared = prepare(dir, task.id);
+  assert.deepEqual(prepared.problems, []);
+  assert.equal(prepared.run.stage.id, "implement");
+  assert.equal(prepared.warnings.length, 2);
+  assert.match(prepared.warnings[0], /受保护路径（\.knit\/standards\/development\.md）/);
+  assert.match(prepared.warnings[1], /会自动注入的文件（AGENTS\.md、\.knit\/standards\/development\.md）/);
+  assert.equal(readFileSync(join(dir, prepared.run.dir, "message.md"), "utf8").includes('<material path="AGENTS.md">'), false);
+});

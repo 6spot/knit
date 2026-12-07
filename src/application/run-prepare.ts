@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { sha256Text } from "../contracts/primitives.js";
 import { gitSync, insideGit, shellQuote } from "../infrastructure/process.js";
 import type { ProjectConfig } from "./project-config.js";
-import { appendReviewChanges, loadHandoffSources, prepareHandoff, resumeMessage, type HandoffReport } from "./handoff.js";
+import { appendReviewChanges, loadHandoffSources, prepareHandoff, resumeMessage, taskWarnings, type HandoffReport } from "./handoff.js";
 import { reviewChanges } from "./review-changes.js";
 import { findTask, saveTask, type LoadedTask } from "./task-store.js";
 import { takeSnapshot } from "./workspace.js";
@@ -60,7 +60,7 @@ export interface PreparedRun {
 }
 
 export type PrepareRunResult =
-  | { readonly run: PreparedRun; readonly runs: readonly PreparedRun[]; readonly title: string; readonly problems: readonly [] }
+  | { readonly run: PreparedRun; readonly runs: readonly PreparedRun[]; readonly title: string; readonly problems: readonly []; readonly warnings: readonly string[] }
   | { readonly run: null; readonly problems: readonly string[] };
 
 function refuse(...problems: string[]): PrepareRunResult {
@@ -187,10 +187,12 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, route: Workf
     runs.forEach((run) => rmSync(join(root, run.dir), { recursive: true, force: true }));
     return refusePrepared(issues, setup.length > 0);
   };
+  const warnings: string[] = [];
   try {
     const reports = previous.map((run) => reportOf(root, run));
     const shared = { root, worktree: worktree.path, task: { dir: stored.dir, document }, stage, limits: input.config.handoff };
     const sources = loadHandoffSources(shared);
+    warnings.push(...taskWarnings(root, document, input.workflow, stage.id, sources.standards));
     const handoffs = targets.map(({ executor }) => {
       const own = batches.flat().findLast((run) => run.stage === stage.id && (!run.executor || run.executor === executor.id));
       return prepareHandoff({ ...shared, stage: { ...stage, prompt: executor.prompt }, previous: reports,
@@ -234,7 +236,7 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, route: Workf
       endedAt: null, verdict: null, failure: null, requirementDigest: requirementDigest(document), changedPaths: [], sessionFile: null, resumeId: null,
     }))] });
   if (conflicts.length) return discard(conflicts);
-  return { run: runs[0]!, runs, title: document.frontmatter.title, problems: [] };
+  return { run: runs[0]!, runs, title: document.frontmatter.title, problems: [], warnings };
 }
 
 function prepareResumeHandoff(dir: string, input: PrepareRunInput, record: TaskRecord, run: PreparedRun, reports: readonly HandoffReport[], rules: string, standardsDigest: string, changes: ReturnType<typeof reviewChanges>): void {

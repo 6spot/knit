@@ -269,7 +269,8 @@ export function registerTaskCommands(program: Command): void {
       if (result.kind === "alreadyReady") return void process.stdout.write(`已确认 ${label}，需求没有变化\n`);
       process.stdout.write(
         `已确认 ${label}：${result.scenarios} 个场景\n` +
-          (result.assumed > 0 ? `还有 ${result.assumed} 项 [assumed] 没有得到用户确认\n` : ""),
+          (result.assumed > 0 ? `还有 ${result.assumed} 项 [assumed] 没有得到用户确认\n` : "") +
+          result.warnings.map((line) => `${line}\n`).join(""),
       );
     });
 

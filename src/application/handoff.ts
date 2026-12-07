@@ -10,7 +10,8 @@ import { trimBlankLines } from "../domain/markdown.js";
 import { PITFALLS_PATH } from "../domain/pitfalls.js";
 import { standardsForStage, type Standard } from "../domain/standards.js";
 import { referencesOf, sectionOf, type TaskDocument, type TaskReference } from "../domain/task.js";
-import type { WorkflowStage } from "../domain/workflow.js";
+import { mentionedProtectedPaths } from "../domain/task-requirements.js";
+import { selectWorkflow, workflowPrompts, type WorkflowDefinition, type WorkflowStage } from "../domain/workflow.js";
 import type { reviewChanges } from "./review-changes.js";
 import { InfrastructureError } from "../infrastructure/fs.js";
 import { projectRelative, safeJoin } from "../infrastructure/paths.js";
@@ -64,6 +65,40 @@ export interface Handoff {
 
 type HandoffSourcesInput = Pick<HandoffInput, "root" | "worktree" | "task" | "limits"> & { stage: Pick<WorkflowStage, "id" | "tools"> };
 
+const ROOT_AGENTS_FILE = "agents.md";
+
+/** 任务确认与派发前的非阻断提示：正文提到的受保护路径，以及「相关资料」里重复列出的自动注入文件。 */
+export function taskWarnings(
+  root: string,
+  document: TaskDocument,
+  workflow: WorkflowDefinition | null,
+  stageId?: string,
+  loadedStandards?: readonly Standard[],
+): string[] {
+  const selected = workflow ? selectWorkflow(workflow, document.frontmatter.workflow) : null;
+  const route = selected instanceof Error ? null : selected;
+  const protectedHits = mentionedProtectedPaths(document.requirement, route ? workflowPrompts(route) : []);
+  const stageIds = stageId !== undefined ? [stageId] : (route?.stages.map((stage) => stage.id) ?? []);
+  const standards = loadedStandards ?? loadStandards(root);
+  const autoStandards = new Set(standards
+    .filter((standard) => standard.stages !== null && standard.stages.some((stage) => stageIds.includes(stage)))
+    .map((standard) => standard.path));
+  const redundant = [...new Set(referencesOf(document.requirement).flatMap((reference) => {
+    const normalized = projectRelative(reference.path);
+    if (normalized?.toLowerCase() === ROOT_AGENTS_FILE) return ["AGENTS.md"];
+    const candidate = normalized ?? reference.path;
+    return autoStandards.has(candidate) ? [candidate] : [];
+  }))];
+  return [
+    ...(protectedHits.length > 0
+      ? [`提示：需求正文提到了受保护路径（${protectedHits.join("、")}）；执行者修改这些文件会直接判为失败，如需修改请改由主会话处理。`]
+      : []),
+    ...(redundant.length > 0
+      ? [`提示：「相关资料」列出了会自动注入的文件（${redundant.join("、")}），不必重复列出。`]
+      : []),
+  ];
+}
+
 /** 同一批的成员共享资料、计划及适用规范，角色文件单独加载。 */
 export function loadHandoffSources(input: HandoffSourcesInput) {
   const limits = input.limits ?? DEFAULT_HANDOFF_LIMITS;
@@ -80,7 +115,7 @@ export function loadHandoffSources(input: HandoffSourcesInput) {
     input.root,
     references.filter(({ path }) => {
       const normalized = projectRelative(path) ?? "";
-      return normalized !== PITFALLS_PATH && !standardPaths.has(normalized);
+      return normalized !== PITFALLS_PATH && !standardPaths.has(normalized) && normalized.toLowerCase() !== ROOT_AGENTS_FILE;
     }),
     { worktree: input.worktree, canRead, fileBytes: limits.fileBytes, planPath },
   );
@@ -101,7 +136,7 @@ export function loadHandoffSources(input: HandoffSourcesInput) {
       notice: material.notice, size: material.size, isPlan: path === planFile,
     };
   });
-  return { limits, canRead, includedStandards, materialBlocks,
+  return { limits, canRead, standards, includedStandards, materialBlocks,
     plan: plan === null ? [] : [{ tag: "plan", attributes: { path: planFile }, content: trimBlankLines(plan) }],
     problems: [...problems, ...(missingPitfalls ? [`主检出里没有点名的规范：${PITFALLS_PATH}`] : []),
       ...standards.filter((s) => named.has(s.path)).flatMap((s) => s.problems.map((p) => `${s.path}：${p}`)), ...materials.problems] };

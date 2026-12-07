@@ -1,0 +1,21 @@
+{
+  "confirmedDigest": "aaab57b28969630ecdd89e160164c292a0f90483cb0cb1616ac8f3899d4f61fc",
+  "changedPaths": [
+    "assets/standards/discussion.md",
+    "assets/standards/task-writing.md",
+    "assets/templates/tasks/bootstrap-standards.md",
+    "docs/design/DESIGN.md",
+    "src/application/handoff.ts",
+    "src/application/run-prepare.ts",
+    "src/application/task-lifecycle.ts",
+    "src/cli/run.ts",
+    "src/cli/task.ts",
+    "src/domain/task-requirements.ts",
+    "test/handoff.test.mjs",
+    "test/init.test.mjs",
+    "test/run-prepare.test.mjs",
+    "test/task-lifecycle.test.mjs"
+  ],
+  "runs": [],
+  "authorization": "用户明确回复「交付 并全局安装，不需要创建任务了」"
+}
