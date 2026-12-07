@@ -1,0 +1,9 @@
+{
+  "confirmedDigest": "17e5e24102562b9978063355c0105ea21398add6c16c59011eafbb4e01812d35",
+  "changedPaths": [
+    "assets/templates/workflow.yaml",
+    "test/workflow.test.mjs"
+  ],
+  "runs": [],
+  "authorization": "用户明确指示：看一下现在的任务列表，根据顺序逐个执行。也不需要去根据 Work Flow 去派发，全部你自己执行就可以了。每一个执行完成之后，记得提交归档。"
+}

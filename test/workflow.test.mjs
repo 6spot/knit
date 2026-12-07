@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { checkSchema } from "../dist/contracts/primitives.js";
 import { TOOL_CAPABILITIES, WORKFLOW_ANCHORS, WORKFLOW_STAGE_ID_REGEX, WorkflowIssueSchema, WorkflowValidationSchema } from "../dist/contracts/workflow.js";
@@ -850,4 +851,20 @@ LEVELS.forEach((level) => {
       );
     });
   });
+});
+
+test("公共工作流模板与取消注释后的并行只读审查示例均合法且收窄为 [read, exec]", () => {
+  const raw = readFileSync(new URL("../assets/templates/workflow.yaml", import.meta.url), "utf8");
+  assertValid(raw);
+  assert.match(raw, /#\s*tools: \[read, exec\]/);
+  assert.match(raw, /与 implement 不同的模型/);
+  const parallelSource = raw
+    .replace(
+      "    prompt: .knit/agents/review.md\n    resume: true\n    tools: [read, write, exec, external, network]\n",
+      "    prompt: .knit/agents/review.md\n    resume: true\n",
+    )
+    .replace(/    # (tools: \[read, exec\]|executors:|  - id:|    agent:|    model:|    thinking:)/g, "    $1");
+  const parallel = assertValid(parallelSource);
+  assert.deepEqual(parallel.stages.review.tools, ["read", "exec"]);
+  assert.deepEqual(parallel.stages.review.executors.map((item) => item.id), ["pi-review", "agy-review"]);
 });

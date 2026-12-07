@@ -64,11 +64,13 @@ stages:
     prompt: .knit/agents/review.md
     resume: true
     tools: [read, write, exec, external, network]
-    # 多模型只读并行对抗审查示例（启用时删掉上面的单执行器 agent/model/thinking，并去掉 tools 里的 write）：
-    # tools: [read, exec, external, network]
+    # 多模型只读并行对抗审查示例（启用时删掉上面的单执行器 agent/model/thinking，并替换 tools 为 [read, exec]；
+    # 需要扩展或联网时按需自行追加 external / network；建议为各审查成员显式选用与 implement 不同的模型，避免同源盲区）：
+    # tools: [read, exec]
     # executors:
     #   - id: pi-review
     #     agent: pi
+    #     # model: provider/与实现不同的模型
     #     thinking: high
     #   - id: agy-review
     #     agent: antigravity
