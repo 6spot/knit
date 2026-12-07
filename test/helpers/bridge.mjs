@@ -58,9 +58,22 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager, with
     ] };
   };
   const widgets = [];
+  let activeWidget;
+  let widgetRenders = 0;
+  const tui = { requestRender: () => { widgetRenders += 1; } };
+  const theme = { fg: (color, text) => `<${color}>${text}</${color}>` };
+  const disposeWidget = () => {
+    activeWidget?.dispose?.();
+    activeWidget = undefined;
+  };
   const ctx = {
     ui: withWidget ? {
-      setWidget: (...args) => widgets.push(args),
+      setWidget: (...args) => {
+        widgets.push(args);
+        const [, content] = args;
+        disposeWidget();
+        if (typeof content === "function") activeWidget = content(tui, theme);
+      },
       setStatus: () => assert.fail("桥接写入了底部状态栏"),
     } : undefined,
     sessionManager: {
@@ -130,6 +143,9 @@ async function bridgeSession(bridge, onMessage, projection, sessionManager, with
     get entries() { return ctx.sessionManager.getBranch(); },
     messages,
     widgets,
+    widgetRender: (width = 80) => activeWidget?.render(width),
+    get widgetRenders() { return widgetRenders; },
+    disposeWidget,
     events: [...handlers.keys()],
     definitions: [...tools.values()],
   };

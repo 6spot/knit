@@ -5,15 +5,23 @@ import { registerTools } from "./bridge-tools.js";
 
 export { appendBatchUsage } from "./bridge-monitor.js";
 
-export async function registerPiBridge(pi: Pi, root: string, loadPiTui: LoadPiTui): Promise<void> {
-  if (pi.registerMessageRenderer) {
-    const { Text } = await loadPiTui("@earendil-works/pi-tui");
+export async function registerPiBridge(pi: Pi, root: string, loadPiTui?: LoadPiTui): Promise<void> {
+  const Text = await loadText(loadPiTui);
+  if (Text && pi.registerMessageRenderer) {
     pi.registerMessageRenderer("knit.run-ended", (message, { outputPad }, theme) => {
       const body = typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
       return new Text(`${theme.fg("customMessageLabel", "[KNIT WAKE]")}\n${body}`, outputPad, 1, (line) => theme.bg("customMessageBg", line));
     });
   }
-  const monitor = registerMonitor(pi, root);
+  const monitor = registerMonitor(pi, root, Text);
   registerTools(pi, root, monitor.trackRun);
   registerContext(pi, root, monitor);
+}
+
+async function loadText(loadPiTui?: LoadPiTui) {
+  try {
+    return (await loadPiTui?.("@earendil-works/pi-tui"))?.Text;
+  } catch {
+    return undefined;
+  }
 }

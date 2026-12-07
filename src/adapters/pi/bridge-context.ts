@@ -12,7 +12,7 @@ interface ToolResultContent {
 }
 
 interface NoticeComponent {
-  render(width: number): string[];
+  render(width: number): readonly string[];
   invalidate(): void;
 }
 
@@ -49,8 +49,11 @@ interface TurnStart {
   systemPromptOptions?: { sections?: Record<string, string> };
 }
 
+export type WidgetFactory = (tui: { requestRender(): void }, theme: { fg?(color: "accent", text: string): string }) =>
+  NoticeComponent & { dispose(): void };
+
 export interface Context {
-  ui?: { setWidget?(key: string, lines: string[] | undefined, options?: { placement: "aboveEditor" }): void };
+  ui?: { setWidget?(key: string, factory: WidgetFactory | undefined, options?: { placement: "aboveEditor" }): void };
   model?: { provider: string; id: string };
   thinkingLevel?: string;
   /** 当前分支上的全部会话记录，从最早到最新；压缩之前的也在。 */
@@ -105,9 +108,10 @@ interface SavedProjection {
   message: ContextMessage & { role: "custom"; timestamp: number };
 }
 
-export type LoadPiTui = (specifier: "@earendil-works/pi-tui") => Promise<{
-  Text: new (text: string, padX: number, padY: number, bg: (line: string) => string) => NoticeComponent;
-}>;
+export type PiText = new (text: string, padX: number, padY: number, bg?: (line: string) => string) =>
+  NoticeComponent & { setText(text: string): void };
+
+export type LoadPiTui = (specifier: "@earendil-works/pi-tui") => Promise<{ Text: PiText }>;
 
 export function registerContext(pi: Pi, root: string, monitor: RunMonitor) {
   const cache: BlockCache = {};

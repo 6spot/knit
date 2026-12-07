@@ -5,7 +5,7 @@ import { canSkipHostCommand, type RunAction } from "../../application/host-comma
 import { findTask } from "../../application/task-store.js";
 import { RUN_ID_PATTERN, type TaskRun } from "../../contracts/task.js";
 import { batchOf } from "../../domain/progress.js";
-import type { Context, Pi } from "./bridge-context.js";
+import type { Context, Pi, PiText, WidgetFactory } from "./bridge-context.js";
 import { startKnit, waitingHint, type CommandResult } from "./bridge-tools.js";
 
 export interface RunNotice {
@@ -24,7 +24,7 @@ const steer = { deliverAs: "steer", triggerTurn: true } as const;
 
 export type RunMonitor = ReturnType<typeof registerMonitor>;
 
-export function registerMonitor(pi: Pi, root: string) {
+export function registerMonitor(pi: Pi, root: string, Text?: PiText) {
   // 正在等执行结束的 knit run wait，按任务 id 记。派发成功时才启动：这个函数可能在没有会话的调用里运行。
   const waiting = new Map<string, BatchWait>();
   const usageByTask = new Map<string, () => boolean>();
@@ -34,7 +34,12 @@ export function registerMonitor(pi: Pi, root: string) {
   const pending = new Map<string, PendingNotice>();
   const shellCalls = new Map<string, { run: RunAction; finish: (success: boolean, lines?: string[], ctx?: Context, needsReceipt?: boolean) => boolean }[]>();
   const session = { closed: false, checkAfterCompaction: false };
-  const widget: { observed?: ObservedTask; timer?: NodeJS.Timeout } = {};
+  const widget: {
+    observed?: ObservedTask;
+    ui?: Context["ui"];
+    timer?: NodeJS.Timeout;
+    component?: ReturnType<WidgetFactory> & { update(status: string): void };
+  } = {};
   const refreshStatus = (ui: Context["ui"]) => {
     const tasks: RunningTask[] = [...waiting.values()].map((wait) => {
       try {
@@ -49,14 +54,51 @@ export function registerMonitor(pi: Pi, root: string) {
     });
     if (widget.observed) tasks.push(widget.observed);
     const status = runningStatus(tasks);
-    if (status && ui?.setWidget) {
-      ui.setWidget("knit", [status], { placement: "aboveEditor" });
-      widget.timer ??= setInterval(() => refreshStatus(ui), 15_000).unref();
+    if (status && widget.ui === ui && widget.component) {
+      widget.component.update(status);
       return;
     }
-    ui?.setWidget?.("knit", undefined);
+    if (status && !ui?.setWidget) return;
     clearInterval(widget.timer);
     delete widget.timer;
+    widget.component?.dispose();
+    if (widget.ui && widget.ui !== ui) widget.ui.setWidget?.("knit", undefined);
+    widget.ui = ui;
+    if (!status) {
+      ui?.setWidget?.("knit", undefined);
+      delete widget.ui;
+      return;
+    }
+    ui?.setWidget?.("knit", (tui, theme) => {
+      const text = Text && new Text("", 1, 0);
+      const state = { status, frame: 0 };
+      const animation = setInterval(() => {
+        state.frame = (state.frame + 1) % frames.length;
+        tui.requestRender();
+      }, 80).unref();
+      const component = {
+        render(width: number) {
+          const frame = frames[state.frame]!;
+          const line = `${theme.fg?.("accent", frame) ?? frame} ${state.status}`;
+          if (!text) return [` ${line}`, ""];
+          text.setText(line);
+          return [...text.render(width), ""];
+        },
+        invalidate: () => text?.invalidate(),
+        update(next: string) {
+          if (state.status === next) return;
+          state.status = next;
+          tui.requestRender();
+        },
+        dispose() {
+          clearInterval(animation);
+          if (widget.component === component) delete widget.component;
+        },
+      };
+      widget.component = component;
+      return component;
+    }, { placement: "aboveEditor" });
+    widget.timer = setInterval(() => refreshStatus(ui), 15_000).unref();
   };
   const trackRun = (action: RunAction["action"] | "status", taskId: string) => {
     const batch = action === "cancel" ? waiting.get(taskId) : undefined;
@@ -203,15 +245,15 @@ function observedTask(taskId: string, status: string, previous?: ObservedTask): 
 
 type ObservedTask = RunningTask & { runId: string };
 
+const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
 function runningStatus(tasks: RunningTask[]): string | undefined {
-  if (!tasks.length) return;
-  const now = Date.now();
-  const labels = tasks.map(({ taskId, stage, startedAt }) => {
-    const minutes = Math.floor((now - startedAt) / 60_000);
-    const duration = minutes < 1 ? "<1m" : `${minutes}m`;
-    return tasks.length === 1 ? `${taskId}${stage ? ` ${stage}` : ""}（${duration}）` : `${taskId} ${duration}`;
-  });
-  return tasks.length === 1 ? `Knit: 执行中 ${labels[0]}` : `Knit: ${tasks.length} 个任务执行中（${labels.join(", ")}）`;
+  const first = tasks[0];
+  if (!first) return;
+  const minutes = Math.floor((Date.now() - Math.min(...tasks.map((task) => task.startedAt))) / 60_000);
+  const duration = minutes < 1 ? "<1m" : `${minutes}m`;
+  if (tasks.length === 1) return `Knit: 执行中 ${first.taskId}${first.stage ? ` ${first.stage}` : ""} · ${duration}`;
+  return `Knit: ${tasks.length} 个任务执行中 · ${duration}（${tasks.map((task) => task.taskId).join(", ")}）`;
 }
 
 interface BatchWait extends RunningTask {

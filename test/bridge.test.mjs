@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { registerPiBridge } from "../dist/adapters/pi/bridge.js";
 import { buildSessionContext, contextBlocks, piNoticeLines } from "../dist/application/session-context.js";
 import { createTask } from "../dist/application/task-store.js";
 import { parseTaskDocument, renderTaskDocument } from "../dist/domain/task.js";
@@ -556,18 +557,105 @@ test("启动中的已选任务复用上下文，重复读取保留计时，新�
   t.mock.timers.enable({ apis: ["Date", "setInterval"] });
   starting("r-123456789abc");
   await sectionsAfterTurn(bridge);
-  const widget = (duration) => ["knit", [`Knit: 执行中 ${task.id} 实现（${duration}）`], { placement: "aboveEditor" }];
-  assert.deepEqual(bridge.widgets.at(-1), widget("<1m"));
-  t.mock.timers.tick(120_000);
+  assert.equal(bridge.widgets.length, 1);
+  assert.equal(bridge.widgets[0][0], "knit");
+  assert.equal(typeof bridge.widgets[0][1], "function");
+  assert.deepEqual(bridge.widgets[0][2], { placement: "aboveEditor" });
+  const lines = (duration, frame = "⠋") => [` <accent>${frame}</accent> Knit: 执行中 ${task.id} 实现 · ${duration}`, ""];
+  assert.deepEqual(bridge.widgetRender(), lines("<1m"));
+  const rendersBeforeTick = bridge.widgetRenders;
+  t.mock.timers.tick(80);
+  assert.ok(bridge.widgetRenders > rendersBeforeTick);
+  assert.deepEqual(bridge.widgetRender(), lines("<1m", "⠙"));
+  t.mock.timers.tick(120_000 - 80);
   await endReadTurn(bridge);
-  assert.deepEqual(bridge.widgets.at(-1), widget("2m"));
+  assert.equal(bridge.widgets.length, 1);
+  assert.deepEqual(bridge.widgetRender(), lines("2m"));
+  bridge.disposeWidget();
   starting("r-abcdef012345");
   await endReadTurn(bridge);
-  assert.deepEqual(bridge.widgets.at(-1), widget("<1m"));
+  assert.equal(bridge.widgets.length, 2);
+  assert.deepEqual(bridge.widgetRender(), lines("<1m"));
   writeFileSync(data, JSON.stringify(blocks));
   await sectionsAfterTurn(bridge);
   assert.deepEqual(bridge.widgets.at(-1), ["knit", undefined]);
+  assert.equal(bridge.widgetRender(), undefined);
+  const rendersAfterClear = bridge.widgetRenders;
+  t.mock.timers.tick(240);
+  assert.equal(bridge.widgetRenders, rendersAfterClear);
   assert.deepEqual(calls, Array(4).fill(["context", "--json", task.id, "--dir", realpathSync(dir)]));
+});
+
+test("运行中提示优先复用 pi-tui Text 按宽度换行并保留底部空行，加载失败时降级渲染", async (t) => {
+  const dir = project(t);
+  assert.equal(knit(dir, "init").code, 0);
+  const task = readyTask(dir);
+  const bin = emptyDir(t);
+  const data = join(bin, "context.json");
+  const blocks = contextBlocks(buildSessionContext(dir, task.id));
+  writeFileSync(data, JSON.stringify({ ...blocks, status: [
+    `任务: 加问候语（${task.id}）`, "状态: active(implement)", "正在启动: 实现（r-123456789abc）", "Agent: pi", `目录: ${task.dir}`,
+  ].join("\n") }));
+  writeFileSync(join(bin, "knit"), `#!/bin/sh\ncat '${data}'\n`, { mode: 0o755 });
+  const originalPath = process.env.PATH;
+  t.after(() => { process.env.PATH = originalPath; });
+  process.env.PATH = `${bin}:${originalPath}`;
+
+  const mountWith = async (loadPiTui) => {
+    const handlers = new Map();
+    const entries = [{ type: "custom", id: "use-1", customType: "knit.selection", data: { taskId: task.id } }];
+    let active;
+    let renders = 0;
+    const pi = {
+      registerTool: () => {},
+      appendEntry: () => {},
+      on: (event, handler) => handlers.set(event, handler),
+      sendMessage: () => {},
+    };
+    await registerPiBridge(pi, dir, loadPiTui);
+    const ctx = {
+      ui: {
+        setWidget: (_key, factory) => {
+          active?.dispose?.();
+          active = typeof factory === "function" ? factory({ requestRender: () => { renders += 1; } }, { fg: (c, v) => `[${c}:${v}]` }) : undefined;
+        },
+      },
+      sessionManager: { getBranch: () => entries, getSessionId: () => "s1" },
+    };
+    t.after(() => active?.dispose?.());
+    await handlers.get("before_agent_start")({}, ctx);
+    return { active, get renders() { return renders; }, shutdown: () => handlers.get("session_shutdown")({}, ctx) };
+  };
+
+  let createdArgs;
+  let invalidated = 0;
+  class FakeText {
+    constructor(text, padX, padY) {
+      createdArgs = [text, padX, padY];
+      this.value = text;
+    }
+    setText(next) { this.value = next; }
+    invalidate() { invalidated += 1; }
+    render(width) {
+      const chunks = [];
+      for (let i = 0; i < this.value.length; i += width) chunks.push(` ${this.value.slice(i, i + width)}`);
+      return chunks;
+    }
+  }
+
+  const native = await mountWith(async () => ({ Text: FakeText }));
+  assert.deepEqual(createdArgs, ["", 1, 0]);
+  const wrapped = native.active.render(20);
+  assert.ok(wrapped.length >= 3);
+  assert.equal(wrapped.at(-1), "");
+  assert.match(wrapped[0], /^ \[accent:⠋\] Knit:/);
+  native.active.invalidate();
+  assert.equal(invalidated, 1);
+  await native.shutdown();
+
+  const fallback = await mountWith(async () => { throw new Error("missing pi-tui"); });
+  assert.deepEqual(fallback.active.render(80), [` [accent:⠋] Knit: 执行中 ${task.id} 实现 · <1m`, ""]);
+  await fallback.shutdown();
 });
 
 test("选中任务逐次读取，失效 ID 保留讨论规范，取消选择恢复未选提示", async (t) => {

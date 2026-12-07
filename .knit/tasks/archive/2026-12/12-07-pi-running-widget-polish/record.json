@@ -1,0 +1,52 @@
+{
+  "confirmedDigest": "a50fa78ca23a954149e6b9f061bee0c595ee99a202c7773e4ddd5c04ec4f774e",
+  "worktreeEnabled": true,
+  "changedPaths": [
+    "test/bridge-run.test.mjs",
+    "test/bridge.test.mjs",
+    "test/helpers/bridge.mjs"
+  ],
+  "runs": [
+    {
+      "id": "r-57fe69e15a6c",
+      "stage": "implement",
+      "agent": "pi",
+      "startedAt": "2026-12-07T01:58:12.702Z",
+      "endedAt": "2026-12-07T02:04:49.470Z",
+      "verdict": null,
+      "failure": null,
+      "requirementDigest": "a50fa78ca23a954149e6b9f061bee0c595ee99a202c7773e4ddd5c04ec4f774e",
+      "changedPaths": [
+        "docs/design/DESIGN.md",
+        "src/adapters/pi/bridge-context.ts",
+        "src/adapters/pi/bridge-monitor.ts",
+        "src/adapters/pi/bridge.ts"
+      ],
+      "sessionFile": ".knit/.runtime/runs/r-57fe69e15a6c/session/2026-12-07T01-58-13-151Z_d8171b91-8b90-4cfc-aec2-50d360a71e72.jsonl",
+      "resumeId": "/Users/me/IdeaProjects/knit/.knit/.runtime/runs/r-57fe69e15a6c/session/2026-12-07T01-58-13-151Z_d8171b91-8b90-4cfc-aec2-50d360a71e72.jsonl",
+      "usage": [
+        {
+          "provider": "magpie",
+          "model": "remote/group/astra",
+          "usage": {
+            "input": 153507,
+            "output": 8635,
+            "cacheRead": 959360,
+            "cacheWrite": 0,
+            "reasoning": 1407,
+            "totalTokens": 1121502,
+            "cost": {
+              "input": 1.2280559999999996,
+              "output": 0.3454,
+              "cacheRead": 0.38374400000000014,
+              "cacheWrite": 0,
+              "total": 1.9572,
+              "totalFromProvider": false
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "authorization": "用户在选项卡片中选择：同意交付并合并到 main"
+}
