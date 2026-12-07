@@ -8,11 +8,12 @@ import { deliverTask } from "../dist/application/delivery.js";
 import { assembleHandoff } from "../dist/application/handoff.js";
 import { loadConfig } from "../dist/application/project-config.js";
 import { finishRun } from "../dist/application/run-finish.js";
-import { prepareRun } from "../dist/application/run-prepare.js";
+import { arbitrationNotice, prepareRun } from "../dist/application/run-prepare.js";
 import { buildTaskStatus, statusLines } from "../dist/application/session-context.js";
 import { cancelTask, closeTask, readyTask as confirmTask } from "../dist/application/task-lifecycle.js";
 import { archiveDirOf, createTask, findTask } from "../dist/application/task-store.js";
 import { takeSnapshot } from "../dist/application/workspace.js";
+import { lastPassedReview, nextStep, stageEntries } from "../dist/domain/progress.js";
 import { stageRules } from "../dist/domain/report.js";
 import { parseTaskDocument, requirementDigest } from "../dist/domain/task.js";
 import { parseWorkflow } from "../dist/domain/workflow.js";
@@ -812,4 +813,175 @@ test("多执行器同环节重派隔离其他并行成员报告，跨环节交�
   assert.match(agy4Msg, /<previous-report stage="implement"[\s\S]*IMPL-R2-REPORT/);
   assert.match(agy4Msg, /<own-last-report stage="review"[\s\S]*AGY-REV3-CHANGES-BODY/);
   assert.equal(agy4Msg.includes("PI-REV3-PASS-BODY"), false);
+});
+
+test("并行审查批次单成员补跑挂回原 batchId、守卫前提条件且不额外消耗 maxVisits", (t) => {
+  const dir = runProject(t);
+  const workflowSource = [
+    "version: 1",
+    "model: fake/model",
+    "workflows: {feature: {stages: [implement, review]}}",
+    "stages:",
+    "  implement:",
+    "    name: 实现",
+    "    prompt: .knit/agents/implement.md",
+    "  review:",
+    "    name: 审查",
+    "    prompt: .knit/agents/review.md",
+    "    maxVisits: 1",
+    "    tools: [read, exec]",
+    "    executors:",
+    "      - id: pi-review",
+    "        agent: pi",
+    "      - id: agy-review",
+    "        agent: pi",
+    "    report: {verdict: [pass, changes_requested, blocked]}",
+    "    onVerdict: {changes_requested: implement, blocked: review}",
+    "",
+  ].join("\n");
+  writeFileSync(join(dir, ".knit/workflow.yaml"), workflowSource);
+  commitAll(dir, "parallel review workflow");
+  const workflow = parseWorkflow(workflowSource).workflow;
+  const config = loadConfig(dir).config;
+  const route = workflow.workflows.feature;
+  const prep = (task, extra = {}) => prepareRun({ root: dir, taskId: task.id, workflow, config, model: null, ...extra });
+  const settle = (task, run, { verdict = null, failure = null, report = null } = {}) => {
+    if (report !== null) writeFileSync(join(dir, run.dir, "report.md"), report);
+    assert.deepEqual(finishRun({ agents, root: dir, taskId: task.id, runId: run.id, workflow, verdict, failure, sessionFile: null }), []);
+  };
+
+  // 场景 1 + 6：成员 A pass、成员 B 失败，非法参数被拒，合法单成员补跑挂回原 batchId 并汇合通过
+  {
+    const task = readyTask(dir);
+    // 非 arbitrate 状态下传入 --executor 被拒
+    const earlyRefuse = prep(task, { executors: ["agy-review"] });
+    assert.equal(earlyRefuse.run, null);
+    assert.match(earlyRefuse.problems.join("\n"), /等待主会话裁决时可以指定 --executor/);
+    assert.deepEqual(recordOf(dir, task).runs, []);
+
+    const impl = prep(task).run;
+    settle(task, impl, { report: "IMPL-OK\n" });
+    const [pi1, agy1] = prep(task).runs;
+    settle(task, pi1, { verdict: "pass", report: "PI-PASS\n" });
+    settle(task, agy1, { failure: "启动超时" });
+    const originBatchId = recordOf(dir, task).runs.find((r) => r.id === pi1.id).batchId;
+    assert.ok(originBatchId);
+
+    const step = nextStep(route, "independent", recordOf(dir, task));
+    assert.equal(step.kind, "arbitrate");
+    assert.match(arbitrationNotice(task.id, step).join("\n"), new RegExp(`--executor agy-review`));
+
+    // 非法 --executor 参数被拒且不创建运行目录或修改记录
+    const runsBefore = recordOf(dir, task).runs.length;
+    const dirsBefore = runDirs(dir).sort();
+    for (const [opts, pattern] of [
+      [{ executors: [] }, /不能为空/],
+      [{ executors: ["agy-review", "agy-review"] }, /重复/],
+      [{ executors: ["unknown"] }, /没有执行器 unknown/],
+      [{ executors: ["pi-review"] }, /已通过（pass）/],
+      [{ executors: ["agy-review"], stage: "implement" }, /只能针对原并行环节 review/],
+    ]) {
+      const bad = prep(task, opts);
+      assert.equal(bad.run, null, JSON.stringify(opts));
+      assert.match(bad.problems.join("\n"), pattern);
+    }
+    assert.equal(recordOf(dir, task).runs.length, runsBefore);
+    assert.deepEqual(runDirs(dir).sort(), dirsBefore);
+
+    // 省略 --stage 与 --instruction 仅补跑 agy-review
+    const retry = prep(task, { executors: ["agy-review"] });
+    assert.deepEqual(retry.problems, []);
+    assert.equal(retry.runs.length, 1);
+    assert.equal(retry.run.executor, "agy-review");
+    assert.equal(retry.run.stage.id, "review");
+    const recRunning = recordOf(dir, task);
+    assert.equal(recRunning.runs.at(-1).batchId, originBatchId);
+    assert.equal(nextStep(route, "independent", recRunning).kind, "running");
+    const retryMsg = readFileSync(join(dir, retry.run.dir, "message.md"), "utf8");
+    assert.equal(retryMsg.includes("PI-PASS"), false);
+
+    // 补跑通过后，整批汇合通过进入 close，lastPassedReview 返回最新 pass，stageEntries 仍为 1
+    settle(task, retry.run, { verdict: "pass", report: "AGY-PASS\n" });
+    const recDone = recordOf(dir, task);
+    assert.equal(nextStep(route, "independent", recDone).kind, "close");
+    assert.equal(lastPassedReview(recDone)?.id, retry.run.id);
+    assert.equal(stageEntries(recDone, "review"), 1);
+    const status = buildTaskStatus(dir, task.dir, workflow, documentOf(dir, task), recDone);
+    assert.equal(status.members.length, 2);
+    assert.deepEqual(status.members.map((m) => [m.run.executor, m.run.id, m.run.verdict]), [
+      ["pi-review", pi1.id, "pass"],
+      ["agy-review", retry.run.id, "pass"],
+    ]);
+  }
+
+  // 场景 2 + 3：成员 B 为 blocked 时支持携 instruction 单独补跑；不传 --executor 保持整批重派
+  {
+    const task = readyTask(dir);
+    const impl = prep(task).run;
+    settle(task, impl, { report: "IMPL-2\n" });
+    const [pi1, agy1] = prep(task).runs;
+    settle(task, agy1, { verdict: "pass", report: "AGY-SECRET-PASS\n" });
+    settle(task, pi1, { verdict: "blocked", report: "PI-BLOCKED-1\n" });
+    const originBatchId = recordOf(dir, task).runs.find((r) => r.id === agy1.id).batchId;
+
+    const retry = prep(task, { executors: ["pi-review"], instruction: "已补齐测试环境，请继续" });
+    assert.deepEqual(retry.problems, []);
+    assert.equal(retry.runs.length, 1);
+    assert.equal(retry.run.executor, "pi-review");
+    assert.equal(recordOf(dir, task).runs.at(-1).batchId, originBatchId);
+    const msg = readFileSync(join(dir, retry.run.dir, "message.md"), "utf8");
+    assert.match(msg, /已补齐测试环境，请继续/);
+    assert.equal(msg.includes("AGY-SECRET-PASS"), false);
+
+    // 若再次 blocked，仍回 arbitrate 且 reports 展示 pi-review 最新一次与 agy-review 既有 pass
+    settle(task, retry.run, { verdict: "blocked", report: "PI-BLOCKED-2\n" });
+    const step = nextStep(route, "independent", recordOf(dir, task));
+    assert.equal(step.kind, "arbitrate");
+    assert.deepEqual(step.reports.map(({ run }) => [run.executor, run.id, run.verdict]), [
+      ["pi-review", retry.run.id, "blocked"],
+      ["agy-review", agy1.id, "pass"],
+    ]);
+
+    // 不传 --executor 时整批重派，生成新 batchId 并派发全员
+    const full = prep(task, { stage: "review", instruction: "整批重新审查" });
+    assert.deepEqual(full.problems, []);
+    assert.equal(full.runs.length, 2);
+    assert.notEqual(recordOf(dir, task).runs.at(-1).batchId, originBatchId);
+  }
+
+  // 场景 4：原批次存在 changes_requested 时拒绝单成员补跑
+  {
+    const task = readyTask(dir);
+    const impl = prep(task).run;
+    settle(task, impl, { report: "IMPL-3\n" });
+    const [pi1, agy1] = prep(task).runs;
+    settle(task, pi1, { verdict: "pass", report: "PI-PASS\n" });
+    settle(task, agy1, { verdict: "changes_requested", report: "AGY-CR\n" });
+    const refused = prep(task, { executors: ["agy-review"] });
+    assert.equal(refused.run, null);
+    assert.match(refused.problems.join("\n"), /changes_requested.*不能单成员补跑/);
+  }
+
+  // 场景 5：工作区相对既有 pass 的 after.json 变化或缺少 after.json 时拒绝单成员补跑
+  {
+    const task = readyTask(dir);
+    const impl = prep(task).run;
+    settle(task, impl, { report: "IMPL-4\n" });
+    const [pi1, agy1] = prep(task).runs;
+    settle(task, pi1, { verdict: "pass", report: "PI-PASS\n" });
+    settle(task, agy1, { failure: "超时" });
+
+    // 文件修改后拒绝
+    writeFileSync(join(worktreeOf(dir, task), "dirty.txt"), "changed\n");
+    const dirtyRefused = prep(task, { executors: ["agy-review"] });
+    assert.equal(dirtyRefused.run, null);
+    assert.match(dirtyRefused.problems.join("\n"), /审查快照已发生变化.*整批重审/);
+    rmSync(join(worktreeOf(dir, task), "dirty.txt"));
+
+    // after.json 缺失后拒绝
+    rmSync(join(dir, pi1.dir, "after.json"));
+    const missingRefused = prep(task, { executors: ["agy-review"] });
+    assert.equal(missingRefused.run, null);
+    assert.match(missingRefused.problems.join("\n"), /缺少有效的审查快照.*after\.json/);
+  }
 });

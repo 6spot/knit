@@ -329,7 +329,7 @@ workflows:
 - 文件有错时，拒绝派发新的执行并指出哪一行。
 - 单执行器按最近一次正常结束的执行推导下一步。其结论命中 `onVerdict` 时转到指定环节，否则顺序前进。首次派发进入第一个适用环节，最后一个环节之后交回主会话 `task close`。单执行器失败可以原地重试。并行批次在全部成员结束后按第 7.1 节处理。
 - `self`／`none` 的任务不进审查环节，其余环节做完后由主会话核对并 `task close`。
-- 进入次数：任务从别的环节来到一个环节算进入一次；单执行器失败重派、`blocked` 后留在原环节均不增加进入次数。每个已结束的并行批次算一次进入。`maxVisits` 是第一次之后还能再进入几次，不写时用顶层的 `maxRepairRounds`；写 `null` 是不设上限。一个回退环上每个环节都写了 `null` 时返工停不下来，`knit workflow validate` 报错。
+- 进入次数：任务从别的环节来到一个环节算进入一次；单执行器失败重派、`blocked` 后留在原环节均不增加进入次数。每个已结束的并行批次按唯一 `batchId` 算一次进入，挂回原 `batchId` 的单成员补跑不额外增加进入次数。`maxVisits` 是第一次之后还能再进入几次，不写时用顶层的 `maxRepairRounds`；写 `null` 是不设上限。一个回退环上每个环节都写了 `null` 时返工停不下来，`knit workflow validate` 报错。
 
 ### 6.2 角色文件
 
@@ -391,7 +391,7 @@ Pi 和 Antigravity 按 Agent 名在 `src/adapters/agents.ts` 登记。派发读�
 | `changes_requested` | 有需交回处理的修改 | 回到实现环节 |
 | `blocked` | 缺少验证条件 | 留在审查环节，主会话处理阻塞 |
 
-并行审查按批次汇合（Join）。还有成员在跑时继续等待。全员正常结束且都给出 `pass` 时按 `onVerdict.pass` 跳转，缺省顺序推进。任一成员失败、受阻或要求修改时，整批交回主会话。主会话按通知中的执行器、报告路径和结论或失败原因核对分歧，汇总后用 `--instruction` 派发。默认去 `onVerdict.changes_requested` 指向的环节，未配置时回到当前环节。裁决时也可通过 CLI 的 `--stage` 指定环节，派发仍检查进入次数上限。
+并行审查按批次汇合（Join），同一 `batchId` 按 `executor` 取最新一条记录作为该成员的生效状态。还有成员在跑时继续等待。全员正常结束且各自最新生效记录都给出 `pass` 时按 `onVerdict.pass` 跳转，缺省顺序推进（`lastPassedReview` 返回这些生效 `pass` 中最后结束的一条）。任一成员失败、受阻或要求修改时，整批交回主会话。主会话按通知中的执行器、报告路径和结论或失败原因核对分歧，汇总后用 `--instruction` 派发。默认去 `onVerdict.changes_requested` 指向的环节，未配置时回到当前环节。裁决时也可通过 CLI 的 `--stage` 指定环节，派发仍检查进入次数上限。若原批次当前生效成员中不存在 `changes_requested`（未通过成员均为执行失败或 `blocked`），且当前工作区相对所有已通过成员的 `after.json` 快照未发生变化，主会话可通过 `knit run start <任务> --executor <id...>`（或 Pi `knit_run` 的 `executors` 参数，可省略 `--stage` 与 `--instruction`）仅补跑指定未通过成员；补跑挂回原 `batchId`、不增加 `maxVisits`，且延续同环节交接隔离规则不向补跑成员传入同批其他成员的报告。只要存在 `changes_requested`、快照缺失/损坏或工作区已变更，或传入非法/已通过的执行器 ID，均拒绝单成员补跑。
 
 环节开启 `resume: true` 后，派发时在同一需求摘要、环节、执行器和 Agent 下查找最近一次已结束且有恢复标识的执行，正常结束或因模型错误、报告读不出来、中途退出等失败都可以续聊。向前查找时遇到按第 3.3 节规则阻断续聊的匹配执行，就使用新会话，即使这条记录缺少恢复标识也停止查找。失败重试仍由主会话显式派发，不改变执行计数、返工上限和状态推进规则。恢复失败执行时，增量交接说明上次失败原因，提醒执行者检查 Worktree 保留的改动、继续剩余工作和验证、按格式提交完整报告；附上主会话修改指令（如有），审查仍附上本轮 Worktree 改动摘要。正常返工和复审沿用原有增量交接。
 
@@ -575,7 +575,7 @@ knit task list [--archive] [--grep <关键词>] [--limit <数量>] [--json]
 knit task show <id> [--json]               查看任务详情和执行历史
 knit task cancel <任务> --preview [--reason <原因>] [--json]
 knit task cancel <任务> --reason <原因>       取消并归档；使用独立 Worktree 的任务强制清理其 Worktree 和分支
-knit run start <任务> [--step] [--model <模型>] [--thinking <等级>] [--instruction <修改清单> | --instruction-file <文件>] [--stage <裁决目标环节>] [--fresh]
+knit run start <任务> [--step] [--model <模型>] [--thinking <等级>] [--instruction <修改清单> | --instruction-file <文件>] [--stage <裁决目标环节>] [--executor <执行器ID...>] [--fresh]
 knit run status <任务> [--json]
 knit run wait | cancel 都按任务 id
 knit context [任务] [--json]              讨论规范、任务信息和补充规范，可按块输出 JSON
@@ -638,7 +638,7 @@ Pi 桥接有 3 个工具：
 | 工具 | 动作 |
 | --- | --- |
 | `knit_task` | new（传 `title`，可选 `workflow`、`slug`、`verification`、`priority`、`parent`、`dependsOn`）、use、ready、close、show（传 `taskId` 查看详情）、cancel（传 `taskId` 与非空 `reason` 取消并归档）、list（可选 `archive`、`grep` 和 `limit`） |
-| `knit_run` | start（连续推进任务，`step: true` 仅派发下一个环节。首环节可选 `model`、`thinking`、`instruction`、`stage` 和 `fresh`。并行审查裁决时，`instruction` 给出修改清单，`stage` 对应 CLI 的 `--stage`，指定裁决目标环节）、status、cancel（可选 `runId`，对应 `--run=<执行 ID>`） |
+| `knit_run` | start（连续推进任务，`step: true` 仅派发下一个环节。首环节可选 `model`、`thinking`、`instruction`、`stage`、`executors` 和 `fresh`。并行审查裁决时，`instruction` 给出修改清单，`stage` 对应 CLI 的 `--stage`，指定裁决目标环节；`executors` 对应 CLI 的 `--executor`，在无 `changes_requested` 且工作区未变更时仅补跑未通过成员）、status、cancel（可选 `runId`，对应 `--run=<执行 ID>`） |
 | `knit_deliver` | 预览、交付 |
 
 - 工具的声明不随流程配置变化。

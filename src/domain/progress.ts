@@ -32,20 +32,31 @@ export function batchOf(record: TaskRecord, member: TaskRun | undefined): TaskRu
   return member.batchId === undefined ? [member] : record.runs.filter((run) => run.batchId === member.batchId);
 }
 
+/** 同一批次按执行器取最新一条作为生效状态，保持成员首次出现顺序。 */
+export function effectiveBatchMembers(runs: readonly TaskRun[]): TaskRun[] {
+  const byKey = new Map<string, TaskRun>();
+  runs.forEach((run) => byKey.set(run.executor ?? run.id, run));
+  return [...byKey.values()];
+}
+
 /** 并行批次全员入账后才参与推导，包括需要裁决的失败成员。单执行器失败后可原地重试。 */
 export function completedBatches(record: TaskRecord): TaskRun[][] {
   const batches = Map.groupBy(record.runs.filter((run) => run.requirementDigest === record.confirmedDigest),
     (run) => run.batchId ?? run);
-  return [...batches.values()].filter((batch) => batch.every((run) => run.endedAt !== null) &&
-    (batch[0]!.batchId !== undefined || batch[0]!.failure === null));
+  return [...batches.values()]
+    .filter((batch) => batch.every((run) => run.endedAt !== null))
+    .map((batch) => batch[0]!.batchId !== undefined ? effectiveBatchMembers(batch) : batch)
+    .filter((batch) => batch[0]!.batchId !== undefined || batch[0]!.failure === null);
 }
 
 export function lastPassedReview(record: TaskRecord): TaskRun | undefined {
   const latest = record.runs.findLast((run) => run.requirementDigest === record.confirmedDigest);
   if (!latest) return undefined;
   const batch = batchOf(record, latest);
-  if (!batch.every((run) => run.endedAt !== null && run.failure === null && run.verdict === "pass")) return undefined;
-  return batch.reduce((latest, run) => run.endedAt! >= latest.endedAt! ? run : latest);
+  if (!batch.every((run) => run.endedAt !== null)) return undefined;
+  const effective = latest.batchId !== undefined ? effectiveBatchMembers(batch) : batch;
+  if (!effective.every((run) => run.failure === null && run.verdict === "pass")) return undefined;
+  return effective.reduce((latest, run) => run.endedAt! >= latest.endedAt! ? run : latest);
 }
 
 export function stageEntries(record: TaskRecord, stageId: string): number {

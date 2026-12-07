@@ -36,6 +36,10 @@ async function dispatchCommands(root: string, id: string): Promise<DispatchComma
   const { builtinAgents } = await import("../adapters/agents.js");
   return {
     checkAgent: (agent, capabilities, worktree) => builtinAgents[agent].checkDispatch?.(root, worktree.path, worktree.branch, capabilities) ?? null,
+    workspaceCopies: (agent) => {
+      const entry = builtinAgents[agent];
+      return "workspaceCopies" in entry ? entry.workspaceCopies : undefined;
+    },
     workerCommand: (run) => [process.execPath, process.argv[1]!, "run", "worker", run.id, "--task", id,
       ...(run.model === null ? [] : ["--model", run.model]), ...(run.thinking === null ? [] : ["--thinking", run.thinking]), "--dir", root],
   };
@@ -52,9 +56,10 @@ export function registerRunCommands(program: Command): void {
     .option("--instruction-file <文件>", "读取主会话修改指令")
     .option("--fresh", "强制使用全新会话和完整交接")
     .option("--stage <环节>", "主会话裁决时指定派发环节")
+    .option("--executor <id...>", "并行审查待裁决且工作区未变更时仅补跑指定未通过成员")
     .option("--model <模型>", "这一次用的模型（Pi 用 provider/模型，agy 用模型 ID）")
     .option("--thinking <等级>", `这一次用的思考等级：${THINKING_LEVELS.join("、")}`))
-    .action(async (id: string, options: { step?: boolean; model?: string; thinking?: string; instruction?: string; instructionFile?: string; fresh?: boolean; stage?: string; dir: string }) => {
+    .action(async (id: string, options: { step?: boolean; model?: string; thinking?: string; instruction?: string; instructionFile?: string; fresh?: boolean; stage?: string; executor?: string[]; dir: string }) => {
       const root = knitRoot(options.dir);
       if (root === null) return;
       const { config, problems } = loadConfig(root);
@@ -69,7 +74,7 @@ export function registerRunCommands(program: Command): void {
       const prepared = startRun({
         root, taskId: id, workflow, config, model: options.model ?? null, thinking: options.thinking,
         instruction: options.instructionFile === undefined ? options.instruction : readFileSync(options.instructionFile, "utf8"),
-        stage: options.stage, fresh: options.fresh,
+        stage: options.stage, executors: options.executor, fresh: options.fresh,
         sessionDefaults: { agent: sessionAgent, ...builtinAgents[sessionAgent].sessionDefaults() },
         ...await dispatchCommands(root, id),
         coordinatorCommand: options.step ? undefined : (firstId) => [process.execPath, process.argv[1]!, "run", "coordinate", firstId, "--task", id, "--dir", root],

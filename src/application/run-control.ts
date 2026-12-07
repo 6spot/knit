@@ -41,6 +41,7 @@ function workerEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
 export interface DispatchCommands {
   readonly workerCommand: (run: PreparedRun) => readonly string[];
   readonly checkAgent?: PrepareRunInput["checkAgent"];
+  readonly workspaceCopies?: PrepareRunInput["workspaceCopies"];
 }
 
 export function startRun(input: PrepareRunInput & DispatchCommands & {

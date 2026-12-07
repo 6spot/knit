@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { HOST_SPECS, type DispatchMode } from "../contracts/host.js";
 import { RUN_FILES, RUNS_DIR, RUNTIME_DIR, type TaskRecord } from "../contracts/task.js";
 import { PITFALLS_PATH } from "../domain/pitfalls.js";
-import { batchOf, lastPassedReview, nextStep, sessionStage } from "../domain/progress.js";
+import { batchOf, effectiveBatchMembers, lastPassedReview, nextStep, sessionStage } from "../domain/progress.js";
 import { attentionSummary, verificationEvidence } from "../domain/report.js";
 import { standardsForStage, type Standard } from "../domain/standards.js";
 import { currentStatus, type TaskDocument } from "../domain/task.js";
@@ -44,7 +44,7 @@ export function buildTaskStatus(root: string, dir: string | null, definition: Wo
   const status = display.status;
   const active = record.runs.find((run) => run.endedAt === null);
   const member = batchId === undefined ? active ?? record.runs.at(-1) : record.runs.find((run) => run.batchId === batchId || run.id === batchId);
-  const batch = batchOf(record, member).map((run) => {
+  const batch = effectiveBatchMembers(batchOf(record, member)).map((run) => {
     const runDir = join(root, RUNS_DIR, run.id);
     return { run, runDir,
       worker: run.endedAt === null ? readProcessRegistration(join(runDir, RUN_FILES.workerFile)) : null,

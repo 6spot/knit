@@ -46,6 +46,7 @@ interface RunParams {
   thinking?: string;
   instruction?: string;
   stage?: string;
+  executors?: string[];
   step?: boolean;
   fresh?: boolean;
   runId?: string;
@@ -94,7 +95,7 @@ export function registerTools(pi: Pi, root: string, trackRun: RunMonitor["trackR
     name: "knit_run",
     label: "Knit run",
     description:
-      `派发和查看执行者。start 从下一个环节开始连续推进，首轮准备完成后返回，step 为 true 时只执行一个环节。${waitingHint}并行审查全部结束后，按通知里的报告和结论裁决，用 instruction 把修改清单交给下一次 start，可用 stage 指定裁决目标环节；fresh 为 true 时强制新会话；status 看上一次或正在跑的执行和下一步；cancel 停掉正在跑的执行并记为失败，可用 runId 指定单个执行。`,
+      `派发和查看执行者。start 从下一个环节开始连续推进，首轮准备完成后返回，step 为 true 时只执行一个环节。${waitingHint}并行审查全部结束后，按通知里的报告和结论裁决，用 instruction 把修改清单交给下一次 start，可用 stage 指定裁决目标环节；若无 changes_requested 且工作区未变更，可用 executors 仅补跑未通过成员；fresh 为 true 时强制新会话；status 看上一次或正在跑的执行和下一步；cancel 停掉正在跑的执行并记为失败，可用 runId 指定单个执行。`,
     parameters: {
       type: "object",
       properties: {
@@ -104,6 +105,7 @@ export function registerTools(pi: Pi, root: string, trackRun: RunMonitor["trackR
         model: { type: "string" },
         instruction: { type: "string", description: "start 时交给执行者的裁决或修改清单" },
         stage: { type: "string", description: "并行审查裁决时指定 start 的目标环节" },
+        executors: { type: "array", items: { type: "string" }, description: "并行审查待裁决且工作区未变更时，仅补跑指定的未通过成员" },
         step: { type: "boolean", description: "start 时只执行下一个环节" },
         fresh: { type: "boolean", description: "start 时强制用完整交接新开会话" },
         thinking: { type: "string", enum: [...THINKING_LEVELS] },
@@ -183,6 +185,9 @@ async function task(root: string, pi: Pi, params: TaskParams, ctx: Context): Pro
 
 async function run(root: string, params: RunParams, ctx: Context): Promise<ToolResult> {
   if (!params.taskId) return failure(`knit_run 的 ${params.action} 要有 taskId`);
+  if (params.action === "start" && params.executors !== undefined && params.executors.length === 0) {
+    return failure("knit_run 的 executors 不能为空");
+  }
   const result = await runKnit(root,
     [
       "run", params.action, params.taskId,
@@ -191,6 +196,7 @@ async function run(root: string, params: RunParams, ctx: Context): Promise<ToolR
         ...optArg("--model", params.model),
         ...optArg("--thinking", params.thinking),
         ...optArg("--stage", params.stage),
+        ...(params.executors?.length ? ["--executor", ...params.executors] : []),
         ...optArg("--instruction", params.instruction, true),
         ...(params.step ? ["--step"] : []),
         ...(params.fresh ? ["--fresh"] : []),

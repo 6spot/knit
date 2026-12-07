@@ -1,0 +1,15 @@
+{
+  "confirmedDigest": "90ec3e5485bf84009fa39b1754d35583967248ce4f725c8ac564456752e5ce7b",
+  "changedPaths": [
+    "docs/design/DESIGN.md",
+    "src/adapters/pi/bridge-tools.ts",
+    "src/application/run-control.ts",
+    "src/application/run-prepare.ts",
+    "src/application/session-context.ts",
+    "src/cli/run.ts",
+    "src/domain/progress.ts",
+    "test/run-prepare.test.mjs"
+  ],
+  "runs": [],
+  "authorization": "用户明确指示：看一下现在的任务列表，根据顺序逐个执行。也不需要去根据 Work Flow 去派发，全部你自己执行就可以了。每一个执行完成之后，记得提交归档。"
+}
