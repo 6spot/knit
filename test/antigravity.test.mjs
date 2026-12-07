@@ -19,6 +19,7 @@ import { initProject } from "../dist/application/init.js";
 import { loadConfig } from "../dist/application/project-config.js";
 import { MAIN_SESSION_KEYS } from "../dist/infrastructure/process.js";
 import { finishRun } from "../dist/application/run-finish.js";
+import { collectRunUsage } from "../dist/application/run-usage.js";
 import { prepareRun } from "../dist/application/run-prepare.js";
 import { buildTaskStatus, statusLines } from "../dist/application/session-context.js";
 import { ensureWorktree, taskWorktree } from "../dist/application/worktree.js";
@@ -332,6 +333,89 @@ test("后台流 step_update agent_response 采集、多轮缓存隔离与权限�
     assert.equal(sent.length, 1);
     assert.equal(outcome2.report, null);
     assert.match(outcome2.failure, /Antigravity 后台追问后仍未以 KNIT_AGY_SUBMIT 提交报告/);
+  }
+});
+
+test("窗格续聊经 PreInvocation 确认恢复 ID、拒绝不匹配 ID 并在 Stop 时正确结算本轮报告与用量", async (t) => {
+  const root = agyTempDir();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const line = (row) => `${JSON.stringify(row)}\n`;
+  const makePaneSession = (dir, resumeId) => {
+    mkdirSync(dir, { recursive: true });
+    const session = new AntigravityExecutionAdapter().createSession({
+      root, cwd: root, dir, capabilities: ["read"], model: null, thinking: null, resume: { resumeId },
+    });
+    session.pane = true;
+    session.turn = Promise.withResolvers();
+    return session;
+  };
+
+  // 场景 1 + 场景 3（USER_INPUT 在 PreInvocation 之后写入，以及同轮多次 PreInvocation 不重置游标和用量起点）
+  for (const userInputBeforePreInvocation of [false, true]) {
+    const dir = join(root, `runs/resume-${userInputBeforePreInvocation ? "after" : "before"}`);
+    const transcript = join(root, `transcript-${userInputBeforePreInvocation ? "after" : "before"}.jsonl`);
+    const priorRows = [
+      { type: "USER_INPUT", content: "上一轮输入" },
+      { source: "MODEL", type: "PLANNER_RESPONSE", content: "KNIT_AGY_SUBMIT\n上一轮旧报告", model: "test-model", input_tokens: 100, output_tokens: 20, cache_read_tokens: 0 },
+    ];
+    writeFileSync(transcript, priorRows.map(line).join(""));
+    if (userInputBeforePreInvocation) {
+      fs.appendFileSync(transcript, line({ type: "USER_INPUT", content: "本轮续聊输入" }));
+    }
+    const expectedCursor = fs.statSync(transcript).size;
+    const session = makePaneSession(dir, "conv-resume-1");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    session.startupTimer = setTimeout(() => session.startupError("等待 Antigravity 确认恢复的原生对话超时"), 30_000);
+
+    const firstHook = await session.hook("PreInvocation", { conversationId: "conv-resume-1", transcriptPath: transcript });
+    assert.deepEqual(firstHook, {});
+    assert.equal(session.resumeId, "conv-resume-1");
+    assert.equal(readFileSync(join(dir, "session-file.txt"), "utf8"), transcript);
+    assert.equal(session.transcriptCursor, expectedCursor);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "usage-start.json"), "utf8")), { file: transcript, start: expectedCursor });
+
+    // 超过 30 秒后不会误触发启动超时
+    t.mock.timers.tick(35_000);
+    t.mock.timers.reset();
+
+    if (!userInputBeforePreInvocation) {
+      fs.appendFileSync(transcript, line({ type: "USER_INPUT", content: "本轮续聊输入" }));
+    }
+    fs.appendFileSync(transcript, line({ source: "MODEL", type: "PLANNER_RESPONSE", content: "中间思考", model: "test-model", input_tokens: 50, output_tokens: 10, cache_read_tokens: 0 }));
+
+    // 同一轮再次收到 PreInvocation 不得重置游标或覆盖用量起点
+    const secondHook = await session.hook("PreInvocation", { conversationId: "conv-resume-1", transcriptPath: transcript });
+    assert.deepEqual(secondHook, {});
+    assert.equal(session.transcriptCursor, expectedCursor);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "usage-start.json"), "utf8")), { file: transcript, start: expectedCursor });
+
+    fs.appendFileSync(transcript, line({
+      source: "MODEL", type: "PLANNER_RESPONSE", content: 'KNIT_AGY_SUBMIT\n本轮新报告\n```json\n{"verdict":"pass"}\n```',
+      model: "test-model", input_tokens: 200, output_tokens: 40, cache_read_tokens: 0,
+    }));
+    const stopPending = session.hook("Stop", { conversationId: "conv-resume-1", transcriptPath: transcript, fullyIdle: true, terminationReason: "NO_TOOL_CALL" });
+    const outcome = await session.turn.promise;
+    session.stopReply?.resolve({});
+    await stopPending;
+    assert.deepEqual(outcome, { report: '本轮新报告\n```json\n{"verdict":"pass"}\n```', failure: null });
+    writeFileSync(join(dir, "resume-id.txt"), "conv-resume-1");
+    const usage = collectRunUsage(root, dir, { id: "r-1", stage: "review", agent: "antigravity", startedAt: new Date().toISOString(), endedAt: null, verdict: null, failure: null, requirementDigest: "", changedPaths: [], sessionFile: transcript, resumeId: "conv-resume-1" }, transcript, null);
+    assert.equal(usage.length, 1);
+    assert.equal(usage[0].usage.input, 250);
+    assert.equal(usage[0].usage.output, 50);
+  }
+
+  // 场景 2：PreInvocation 回调的 conversationId 与请求恢复的 ID 不一致
+  {
+    const dir = join(root, "runs/resume-mismatch");
+    const session = makePaneSession(dir, "conv-expected");
+    const reply = await session.hook("PreInvocation", { conversationId: "conv-other", transcriptPath: join(root, "other.jsonl") });
+    assert.deepEqual(reply, { decision: "deny", reason: "恢复的对话 ID 不匹配" });
+    const outcome = await session.turn.promise;
+    assert.equal(outcome.report, null);
+    assert.equal(outcome.startupFailure, true);
+    assert.match(outcome.failure, /conv-other.*与请求不一致/);
+    assert.equal(session.resumeId, null);
   }
 });
 

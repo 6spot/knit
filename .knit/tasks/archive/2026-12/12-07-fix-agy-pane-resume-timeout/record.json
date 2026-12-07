@@ -1,0 +1,10 @@
+{
+  "confirmedDigest": "a769ca89bc367c323fb5e35217940c65801f3334d8455ff7a11ce4ab3f5e7e7c",
+  "changedPaths": [
+    "docs/design/DESIGN.md",
+    "src/adapters/antigravity/execution.ts",
+    "test/antigravity.test.mjs"
+  ],
+  "runs": [],
+  "authorization": "用户明确指示：看一下现在的任务列表，根据顺序逐个执行。也不需要去根据 Work Flow 去派发，全部你自己执行就可以了。每一个执行完成之后，记得提交归档。"
+}

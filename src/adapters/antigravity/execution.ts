@@ -153,7 +153,7 @@ class AgySession implements AgentSession {
       const command = (event: string) => ({ type: "command", command: this.broker!.hookCommand(event), timeout: 10 });
       const generated = join(this.input.dir, HOOK_TARGET);
       writeFileSync(generated, JSON.stringify({ knit: {
-        SessionStart: [command("SessionStart")], Stop: [command("Stop")],
+        SessionStart: [command("SessionStart")], PreInvocation: [command("PreInvocation")], Stop: [command("Stop")],
         PreToolUse: [{ matcher: ".*", hooks: [command("PreToolUse")] }],
       } }), { mode: 0o600 });
       mkdirSync(join(this.input.cwd, ".agents"), { recursive: true });
@@ -383,11 +383,12 @@ class AgySession implements AgentSession {
     if (typeof payload.transcriptPath === "string" && payload.transcriptPath.trim()) {
       const file = resolve(this.input.cwd, payload.transcriptPath.replace(/^~\//, `${homedir()}/`));
       if (file !== this.nativeFile) {
+        const initialEvent = event === "SessionStart" || event === "PreInvocation";
         atomicWrite({ path: join(this.input.dir, SESSION_FILE_LOCATOR), data: Buffer.from(file) });
         this.nativeFile = file;
-        this.transcriptCursor = this.input.resume && event === "SessionStart" && existsSync(file)
+        this.transcriptCursor = this.input.resume && initialEvent && existsSync(file)
           ? statSync(file).size : 0;
-        if (this.pane && (event === "SessionStart" || !this.input.resume)) {
+        if (this.pane && (initialEvent || !this.input.resume)) {
           rememberUsageStart(this.input.dir, file, this.transcriptCursor);
         }
       }

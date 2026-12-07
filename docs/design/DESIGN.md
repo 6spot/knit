@@ -426,7 +426,7 @@ Knit 使用 Rex `0.1.0-preview.25`（API revision 24）起的窗格协议。`kni
 
 - 派发、等待、通知、状态、取消的命令和输出都不变。后台进程照旧启动，它开窗格、等窗格里的程序结束、记结果。
 - 窗格开在主会话所在的窗口里，标签是 `knit <执行 id>`，开完就最小化，不抢焦点。执行者交报后退出客户端，窗格随之关闭。
-- 窗格里的 Pi 扩展从 `agent_settled` 采集最后一条助手消息。`agy` 通过 `Stop` 和当轮转录区分等待、提交和权限阻塞，补报使用 `Stop` 的 `continue` 回执。等待输入或审批期间，执行保持进行中。窗格收到原生钩子的 `transcriptPath` 后，将路径原子写入执行目录的 `session-file.txt`，关窗或取消时据此记录原生转录。后台 `agy` 保存 stream 事件日志。
+- 窗格里的 Pi 扩展从 `agent_settled` 采集最后一条助手消息。`agy` 隔离钩子订阅 `SessionStart`、`PreInvocation`、`Stop` 和 `PreToolUse`：窗格续聊未触发 `SessionStart` 时可通过 `PreInvocation` 及时核对恢复的原生对话 ID、取消启动超时并记录本轮转录与用量起点；通过 `Stop` 和当轮转录区分等待、提交和权限阻塞，补报使用 `Stop` 的 `continue` 回执。等待输入或审批期间，执行保持进行中。窗格收到原生钩子的 `transcriptPath` 后，将路径原子写入执行目录的 `session-file.txt`，关窗或取消时据此记录原生转录。后台 `agy` 保存 stream 事件日志。
 - `agy` 当轮执行出错时记录失败原因。后台 stream 正常返回时，若 `result.response` 未以协议标记开头且本轮最后一条已完成的 `agent_response` 有正文，优先采信该 `agent_response` 正文；每轮结算或新发消息时清空本轮缓存。正常返回时，首行 `KNIT_AGY_SUBMIT` 提交的报告按环节声明校验字段，即使同轮早前有工具被拒。首行 `KNIT_AGY_PERMISSION_BLOCKED` 表示权限阻塞。回复缺少提交和等待标记时，权限错误和本轮新增的 `denied_actions` 任一项都足以判定权限阻塞。结算时保留阻塞原因和被拒操作。后台收到 `KNIT_AGY_WAITING`，或漏标且没有权限拒绝证据时，在原 stream 会话中至多追问一次，要求以 `KNIT_AGY_SUBMIT` 提交完整报告。追问后仍未提交则记为失败。
 - `rex` 命令运行不了或窗格开不了时，后台沿用本次选定的会话方式。窗格打开后 20 秒内执行者未登记 `pane.json`，Knit 先关窗。原生恢复在这里启动失败时，Knit 按第 7.1 节使用完整交接重开；新会话在窗格未能启动时改在后台执行。原因写入 `worker.log`。已开始执行本轮指令的窗格按本轮结果结算。
 - 模型在 Pi 里找不到时不发消息，记为“执行者启动失败”，和后台执行一样。
