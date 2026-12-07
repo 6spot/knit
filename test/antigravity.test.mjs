@@ -237,6 +237,197 @@ test("后台恢复按首条失败回执、此前的确认和已执行轮次结�
   }
 });
 
+test("后台流 step_update agent_response 采集、多轮缓存隔离与权限阻塞判定", async (t) => {
+  const root = agyTempDir();
+  const dir = join(root, "runs/current");
+  mkdirSync(dir, { recursive: true });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const makeSession = () => {
+    const session = new AntigravityExecutionAdapter().createSession({ root, cwd: root, dir, capabilities: ["read"], model: null, thinking: null });
+    const sent = [];
+    session.child = { stdin: { write: (chunk) => sent.push(JSON.parse(chunk)) } };
+    const nextTurn = () => {
+      session.requestedSubmit = false;
+      session.backgroundResponses.clear();
+      session.turn = Promise.withResolvers();
+      return session.turn.promise;
+    };
+    const feed = (...events) => events.forEach((event) => session.background(JSON.stringify(event)));
+    return { session, sent, nextTurn, feed };
+  };
+  const deniedTool = { event: "step_update", step_update: {
+    step_index: 16, state: "ERROR", step_type: "tool", tool_name: "read_file",
+    tool_info: { name: "read_file", error: { type: "TOOL_ERROR", message: "tool call denied by pre-tool hook: Knit：read_file 只允许读取 Worktree 和主检出的交接资料" } },
+  } };
+  const submitReport = '# 独立复审报告\n\n```json\n{"verdict":"pass","changedPaths":[]}\n```';
+
+  // 场景 1：同轮早先工具被拒，最终 agent_response 分片输出 KNIT_AGY_SUBMIT，但 result.response 停留在早期进度文本。
+  {
+    const { sent, nextTurn, feed } = makeSession();
+    const promise = nextTurn();
+    feed(
+      { event: "init", conversation_id: "conv-stream" },
+      deniedTool,
+      { event: "step_update", step_update: { step_index: 12, state: "DONE", step_type: "agent_response", text_delta: "正在运行测试..." } },
+      { event: "step_update", step_update: { step_index: 37, state: "RUNNING", step_type: "agent_response", text_delta: "KNIT_AGY_SUBMIT\n# 独立复审报告\n" } },
+      { event: "step_update", step_update: { step_index: 37, state: "DONE", step_type: "agent_response", text_delta: '\n```json\n{"verdict":"pass","changedPaths":[]}\n```' } },
+      { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "正在运行测试...", error: null, denied_actions: null } },
+    );
+    assert.deepEqual(await promise, { report: submitReport, failure: null });
+    assert.equal(sent.length, 0);
+  }
+
+  // 场景 2：result.response 本身已含 KNIT_AGY_SUBMIT 时保持既有行为。
+  {
+    const { nextTurn, feed } = makeSession();
+    const promise = nextTurn();
+    feed(
+      { event: "step_update", step_update: { step_index: 10, state: "DONE", step_type: "agent_response", text_delta: "KNIT_AGY_SUBMIT\n旧报告" } },
+      { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "KNIT_AGY_SUBMIT\n最终报告" } },
+    );
+    assert.deepEqual(await promise, { report: "最终报告", failure: null });
+  }
+
+  // 场景 3：确实因权限阻塞未提交报告（无标记 + 权限错误，以及 agent_response 首行为 KNIT_AGY_PERMISSION_BLOCKED）。
+  {
+    const { nextTurn, feed } = makeSession();
+    const promise = nextTurn();
+    feed(
+      deniedTool,
+      { event: "step_update", step_update: { step_index: 20, state: "DONE", step_type: "agent_response", text_delta: "无法读取所需文件" } },
+      { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "无法读取所需文件" } },
+    );
+    const outcome = await promise;
+    assert.equal(outcome.report, null);
+    assert.match(outcome.failure, /^Antigravity 权限阻塞：.*read_file 只允许读取/);
+  }
+  {
+    const { nextTurn, feed } = makeSession();
+    const promise = nextTurn();
+    feed(
+      deniedTool,
+      { event: "step_update", step_update: { step_index: 21, state: "DONE", step_type: "agent_response", text_delta: "KNIT_AGY_PERMISSION_BLOCKED\n关键文件被拒" } },
+      { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "早期进度" } },
+    );
+    const outcome = await promise;
+    assert.equal(outcome.report, null);
+    assert.match(outcome.failure, /^Antigravity 权限阻塞：关键文件被拒；.*read_file 只允许读取/);
+  }
+
+  // 场景 4：同会话多轮交互不串用上一轮的 agent_response 缓存。
+  {
+    const { sent, nextTurn, feed } = makeSession();
+    const turn1 = nextTurn();
+    feed(
+      { event: "step_update", step_update: { step_index: 5, state: "DONE", step_type: "agent_response", text_delta: "KNIT_AGY_SUBMIT\n第一轮报告" } },
+      { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "第一轮进度" } },
+    );
+    assert.deepEqual(await turn1, { report: "第一轮报告", failure: null });
+    const turn2 = nextTurn();
+    feed(
+      { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "第二轮未带标记" } },
+      { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "追问后仍未带标记" } },
+    );
+    const outcome2 = await turn2;
+    assert.equal(sent.length, 1);
+    assert.equal(outcome2.report, null);
+    assert.match(outcome2.failure, /Antigravity 后台追问后仍未以 KNIT_AGY_SUBMIT 提交报告/);
+  }
+});
+
+test("后台流 result.response 滞后时优先采信本轮最终 agent_response，并隔离多轮缓存与真实权限阻塞", isolated, async (t) => {
+  const root = agyTempDir();
+  const agy = join(root, "agy");
+  const scriptFile = join(root, "turns.json");
+  writeFileSync(agy, `#!${process.execPath}
+import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const turns = JSON.parse(readFileSync(${JSON.stringify(scriptFile)}, "utf8"));
+let index = 0;
+console.log(JSON.stringify({ event: "init", conversation_id: "conv-stream" }));
+for await (const line of createInterface({ input: process.stdin })) {
+  const events = turns[index++] ?? [];
+  for (const item of events) console.log(JSON.stringify(item));
+}\n`, { mode: 0o755 });
+  const saved = { KNIT_AGY_BIN: process.env.KNIT_AGY_BIN, HOME: process.env.HOME };
+  Object.assign(process.env, { KNIT_AGY_BIN: agy, HOME: root });
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) value === undefined ? delete process.env[key] : process.env[key] = value;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const runCase = async (name, turns, prompts) => {
+    const dir = join(root, `runs/${name}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "system.md"), "fixture");
+    writeFileSync(scriptFile, JSON.stringify(turns));
+    const session = new AntigravityExecutionAdapter().createSession({ root, cwd: root, dir, capabilities: ["read"], model: null, thinking: null });
+    try {
+      assert.equal(await session.start(), null);
+      const replies = [];
+      for (const message of prompts) replies.push(await session.prompt(message));
+      return replies;
+    } finally {
+      await session.stop();
+    }
+  };
+  const deniedTool = { event: "step_update", step_update: {
+    step_index: 16, state: "ERROR", step_type: "tool", tool_name: "read_file",
+    tool_info: { name: "read_file", error: { type: "TOOL_ERROR", message: "tool call denied by pre-tool hook: Knit：read_file 只允许读取 Worktree 和主检出的交接资料" } },
+  } };
+  const submitReport = '# 独立复审报告\n\n```json\n{"verdict":"pass","changedPaths":[]}\n```';
+
+  // 场景 1：同轮早先工具被拒，最终 agent_response 分片输出 KNIT_AGY_SUBMIT，但 result.response 停留在早期进度文本。
+  const [lagged] = await runCase("lagged-submit", [[
+    deniedTool,
+    { event: "step_update", step_update: { step_index: 12, state: "DONE", step_type: "agent_response", text_delta: "正在运行测试..." } },
+    { event: "step_update", step_update: { step_index: 37, state: "RUNNING", step_type: "agent_response", text_delta: "KNIT_AGY_SUBMIT\n# 独立复审报告\n" } },
+    { event: "step_update", step_update: { step_index: 37, state: "DONE", step_type: "agent_response", text_delta: '\n```json\n{"verdict":"pass","changedPaths":[]}\n```' } },
+    { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "正在运行测试...", error: null, denied_actions: null } },
+  ]], ["开始审查"]);
+  assert.deepEqual(lagged, { report: submitReport, failure: null });
+
+  // 场景 2：result.response 本身已含 KNIT_AGY_SUBMIT 时保持既有行为。
+  const [direct] = await runCase("direct-submit", [[
+    { event: "step_update", step_update: { step_index: 10, state: "DONE", step_type: "agent_response", text_delta: "KNIT_AGY_SUBMIT\n旧报告" } },
+    { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "KNIT_AGY_SUBMIT\n最终报告" } },
+  ]], ["开始审查"]);
+  assert.deepEqual(direct, { report: "最终报告", failure: null });
+
+  // 场景 3：确实因权限阻塞未提交报告（无标记 + 权限错误，以及 agent_response 明确输出 KNIT_AGY_PERMISSION_BLOCKED）。
+  const [blockedByError] = await runCase("blocked-error", [[
+    deniedTool,
+    { event: "step_update", step_update: { step_index: 20, state: "DONE", step_type: "agent_response", text_delta: "无法读取所需文件" } },
+    { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "无法读取所需文件" } },
+  ]], ["开始审查"]);
+  assert.equal(blockedByError.report, null);
+  assert.match(blockedByError.failure, /^Antigravity 权限阻塞：.*read_file 只允许读取/);
+
+  const [blockedByMarker] = await runCase("blocked-marker", [[
+    deniedTool,
+    { event: "step_update", step_update: { step_index: 21, state: "DONE", step_type: "agent_response", text_delta: "KNIT_AGY_PERMISSION_BLOCKED\n关键文件被拒" } },
+    { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "早期进度" } },
+  ]], ["开始审查"]);
+  assert.equal(blockedByMarker.report, null);
+  assert.match(blockedByMarker.failure, /^Antigravity 权限阻塞：关键文件被拒；.*read_file 只允许读取/);
+
+  // 场景 4：同会话多轮交互不串用上一轮的 agent_response 缓存。
+  const [firstTurn, secondTurn] = await runCase("multi-turn-clear", [
+    [
+      { event: "step_update", step_update: { step_index: 5, state: "DONE", step_type: "agent_response", text_delta: "KNIT_AGY_SUBMIT\n第一轮报告" } },
+      { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "第一轮进度" } },
+    ],
+    [
+      { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "第二轮未带标记" } },
+    ],
+    [
+      { event: "result", result: { conversation_id: "conv-stream", status: "SUCCESS", response: "追问后仍未带标记" } },
+    ],
+  ], ["第一轮", "第二轮"]);
+  assert.deepEqual(firstTurn, { report: "第一轮报告", failure: null });
+  assert.equal(secondTurn.report, null);
+  assert.match(secondTurn.failure, /Antigravity 后台追问后仍未以 KNIT_AGY_SUBMIT 提交报告/);
+});
+
 test("后台 stop 等待 agy 退出时的整批尾行追加到日志", isolated, async (t) => {
   const root = agyTempDir();
   const dir = join(root, "runs/current");

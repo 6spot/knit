@@ -25,6 +25,12 @@ export function permissionError(message: string): boolean {
   return /permission|access denied|denied by|deny rule|user declined|not authorized|operation not permitted|权限|Knit：/i.test(message);
 }
 
+export function hasProtocolMarker(response: unknown): boolean {
+  if (typeof response !== "string") return false;
+  const marker = response.trim().split(/\r?\n/, 1)[0];
+  return marker === SUBMIT || marker === WAITING || marker === BLOCKED;
+}
+
 export function resultOf(response: unknown, errors: readonly string[], denied: readonly unknown[], failure = ""): AgentResult | null {
   const text = typeof response === "string" ? response.trim() : "";
   const marker = text.split(/\r?\n/, 1)[0];

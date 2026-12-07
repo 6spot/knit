@@ -15,7 +15,7 @@ import { atomicWrite } from "../../infrastructure/fs.js";
 import { AgyBroker } from "./broker.js";
 import { errorText } from "../../contracts/primitives.js";
 import { AGY_HOME_DIR, AGY_SETTINGS, agyExecutable, COMMAND_TEMP_PREFIX, commandScope, handoffReadPaths, HOOKS, permits, SANDBOX, sandboxProfile, stopCommandProcesses } from "./isolation.js";
-import { type AgyObject, protocolErrorText, object, permissionError, resultOf, SUBMIT, transcriptTurn, TURN_INSTRUCTIONS } from "./protocol.js";
+import { type AgyObject, hasProtocolMarker, protocolErrorText, object, permissionError, resultOf, SUBMIT, transcriptTurn, TURN_INSTRUCTIONS } from "./protocol.js";
 
 const HOOK_TARGET = "agy-hooks.json";
 export const agyWorkspaceCopies = { [HOOKS]: HOOK_TARGET };
@@ -126,6 +126,7 @@ class AgySession implements AgentSession {
   private turn = Promise.withResolvers<AgentResult>();
   private stopReply: ReturnType<typeof Promise.withResolvers<AgyObject>> | null = null;
   private readonly backgroundErrors: string[] = [];
+  private readonly backgroundResponses = new Map<number, { text: string; done: boolean }>();
   private denied: readonly unknown[] = [];
   private transcriptCursor = 0;
   private closing: Promise<void> | null = null;
@@ -167,6 +168,7 @@ class AgySession implements AgentSession {
   prompt(message: string): Promise<AgentResult> {
     if (this.childExited || this.closing) return Promise.resolve({ report: null, failure: "Antigravity 会话已退出，无法继续发送消息" });
     this.requestedSubmit = false;
+    this.backgroundResponses.clear();
     this.turn = Promise.withResolvers<AgentResult>();
     if (this.child === null) {
       const first = [
@@ -320,7 +322,23 @@ class AgySession implements AgentSession {
   }
 
   private send(message: string): void {
+    this.backgroundResponses.clear();
     this.child!.stdin!.write(`${JSON.stringify({ event: "user", message: { content: message } })}\n`);
+  }
+
+  private recordBackgroundResponse(step: AgyObject): void {
+    const index = typeof step.step_index === "number" ? step.step_index : -1;
+    const current = this.backgroundResponses.get(index) ?? { text: "", done: false };
+    const delta = typeof step.text_delta === "string" ? step.text_delta : null;
+    const full = typeof step.text === "string" ? step.text : typeof step.content === "string" ? step.content : null;
+    const text = delta !== null ? `${current.text}${delta}` : full !== null && full.length > 0 ? full : current.text;
+    this.backgroundResponses.set(index, { text, done: current.done || step.state === "DONE" });
+  }
+
+  private takeBackgroundResponse(): string | undefined {
+    const entries = [...this.backgroundResponses.entries()].sort(([a], [b]) => a - b).map(([, entry]) => entry).filter((entry) => entry.text.trim().length > 0);
+    this.backgroundResponses.clear();
+    return entries.findLast((entry) => entry.done)?.text ?? entries.at(-1)?.text;
   }
 
   private background(line: string): void {
@@ -341,15 +359,19 @@ class AgySession implements AgentSession {
       const error = protocolErrorText(object(step.tool_info)?.error);
       if (error) this.backgroundErrors.push(error);
     }
+    if (event?.event === "step_update" && step?.step_type === "agent_response") this.recordBackgroundResponse(step);
     if (event.event !== "result") return;
     if (this.input.resume && !this.conversationId && !ranBeforeFailure) return this.startupError(error || "Antigravity 未确认原生对话 ID");
+    const streamResponse = this.takeBackgroundResponse();
     const denied = Array.isArray(result.denied_actions) ? result.denied_actions : [];
     const currentDenied = denied.slice(this.denied.every((entry, index) => JSON.stringify(entry) === JSON.stringify(denied[index])) ? this.denied.length : 0);
     this.denied = denied;
     const errors = this.backgroundErrors.splice(0);
     if (result.status === "SUCCESS" && error) errors.push(error);
     const failure = result.status === "SUCCESS" ? "" : error || String(result.status ?? "缺少后台状态");
-    const outcome = resultOf(result.response, errors, currentDenied, failure);
+    const response = result.status === "SUCCESS" && !hasProtocolMarker(result.response) && streamResponse !== undefined
+      ? streamResponse : result.response;
+    const outcome = resultOf(response, errors, currentDenied, failure);
     if (outcome !== null) return this.turn.resolve(outcome);
     if (this.requestedSubmit) return this.turn.resolve({ report: null, failure: `Antigravity 后台追问后仍未以 ${SUBMIT} 提交报告` });
     this.requestedSubmit = true;
