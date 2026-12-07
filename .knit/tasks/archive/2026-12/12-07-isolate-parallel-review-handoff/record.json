@@ -1,0 +1,10 @@
+{
+  "confirmedDigest": "da5815e266a88d6a24459c268e90555815a2df2381219dc1f9f59791560006e4",
+  "changedPaths": [
+    "docs/design/DESIGN.md",
+    "src/application/run-prepare.ts",
+    "test/run-prepare.test.mjs"
+  ],
+  "runs": [],
+  "authorization": "用户明确指示：看一下现在的任务列表，根据顺序逐个执行。也不需要去根据 Work Flow 去派发，全部你自己执行就可以了。每一个执行完成之后，记得提交归档。"
+}

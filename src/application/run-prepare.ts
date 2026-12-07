@@ -170,7 +170,9 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, route: Workf
     refuse(...problems, ...(preparedWorktree ? rollbackWorktree(root, worktree, preparedWorktree, force) : []));
 
   const batches = completedBatches(record);
-  const previous = batches.at(-1) ?? [];
+  const lastBatch = batches.at(-1) ?? [];
+  const sameStageParallel = stage.executors.length > 1 && lastBatch[0]?.stage === stage.id;
+  const previous = sameStageParallel ? (batches.findLast((batch) => batch[0]?.stage !== stage.id) ?? []) : lastBatch;
   const metadata = worktreeEnabled ? gitSync(["rev-parse", "--absolute-git-dir"], worktree.path) : null;
   if (metadata && metadata.code !== 0) return refusePrepared([metadata.stderr]);
   const marker = metadata && join(metadata.stdout.trimEnd(), "knit-setup.sha256");
@@ -190,6 +192,7 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, route: Workf
   const warnings: string[] = [];
   try {
     const reports = previous.map((run) => reportOf(root, run));
+    const resumeReports = sameStageParallel ? [] : reports;
     const shared = { root, worktree: worktree.path, task: { dir: stored.dir, document }, stage, limits: input.config.handoff };
     const sources = loadHandoffSources(shared);
     warnings.push(...taskWarnings(root, document, input.workflow, stage.id, sources.standards));
@@ -221,7 +224,7 @@ function prepareExecutors(input: PrepareRunInput, task: LoadedTask, route: Workf
       const handoff = handoffs[index]!;
       const system = `${handoff.systemPrompt}\n\n${rules}`;
       writeFileSync(join(dir, RUN_FILES.systemFile), system);
-      prepareResumeHandoff(dir, input, record, run, reports, rules, handoff.standardsDigest, changes);
+      prepareResumeHandoff(dir, input, record, run, resumeReports, rules, handoff.standardsDigest, changes);
       writeFileSync(join(dir, RUN_FILES.messageFile), handoff.message(changes, rules));
       atomicWrite({ path: join(dir, RUN_FILES.beforeFile), data: snapshot });
     });

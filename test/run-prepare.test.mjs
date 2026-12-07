@@ -705,3 +705,111 @@ test("派发准备返回受保护路径与重复自动注入资料的非阻断�
   assert.match(prepared.warnings[1], /会自动注入的文件（AGENTS\.md、\.knit\/standards\/development\.md）/);
   assert.equal(readFileSync(join(dir, prepared.run.dir, "message.md"), "utf8").includes('<material path="AGENTS.md">'), false);
 });
+
+test("多执行器同环节重派隔离其他并行成员报告，跨环节交接保持不变", (t) => {
+  const dir = runProject(t);
+  const workflow = parseWorkflow([
+    "version: 1",
+    "model: fake/model",
+    "workflows: {feature: {stages: [implement, review]}}",
+    "stages:",
+    "  implement:",
+    "    name: 实现",
+    "    prompt: .knit/agents/implement.md",
+    "    resume: true",
+    "  review:",
+    "    name: 审查",
+    "    prompt: .knit/agents/review.md",
+    "    resume: true",
+    "    tools: [read, exec]",
+    "    executors:",
+    "      - id: pi-review",
+    "        agent: pi",
+    "      - id: agy-review",
+    "        agent: pi",
+    "    report: {verdict: [pass, changes_requested, blocked]}",
+    "    onVerdict: {changes_requested: implement, blocked: review}",
+    "",
+  ].join("\n")).workflow;
+  const task = readyTask(dir);
+  const config = loadConfig(dir).config;
+  const prep = (extra = {}) => {
+    const res = prepareRun({ root: dir, taskId: task.id, workflow, config, model: null, ...extra });
+    assert.deepEqual(res.problems, []);
+    return res;
+  };
+  const settle = (run, { verdict = null, failure = null, report = null, resumeId = null } = {}) => {
+    if (report !== null) writeFileSync(join(dir, run.dir, "report.md"), report);
+    assert.deepEqual(finishRun({ agents, root: dir, taskId: task.id, runId: run.id, workflow, verdict, failure, sessionFile: resumeId, resumeId }), []);
+  };
+
+  // 1. 完成 implement R1
+  const impl1 = prep().run;
+  settle(impl1, { report: "IMPL-R1-REPORT\n", resumeId: join(dir, impl1.dir, "impl1.jsonl") });
+
+  // 2. 第 1 批并行 review：pi-review pass，agy-review 失败
+  const rev1 = prep().runs;
+  const [pi1, agy1] = rev1;
+  settle(pi1, { verdict: "pass", report: "PI-REV1-PASS-BODY\n", resumeId: join(dir, pi1.dir, "pi1.jsonl") });
+  settle(agy1, { failure: "启动超时", report: "AGY-REV1-FAIL-BODY\n", resumeId: join(dir, agy1.dir, "agy1.jsonl") });
+
+  // 场景 1：加 --fresh 同环节重派 review，每位成员只见 impl1 与自己上次报告，不见对手报告
+  const rev2 = prep({ fresh: true, stage: "review", instruction: "重新独立审查" }).runs;
+  const [pi2, agy2] = rev2;
+  const pi2Msg = readFileSync(join(dir, pi2.dir, "message.md"), "utf8");
+  const agy2Msg = readFileSync(join(dir, agy2.dir, "message.md"), "utf8");
+  assert.match(pi2Msg, /<previous-report stage="implement"[\s\S]*IMPL-R1-REPORT/);
+  assert.match(pi2Msg, /<own-last-report stage="review"[\s\S]*PI-REV1-PASS-BODY/);
+  assert.equal(pi2Msg.includes(agy1.id), false);
+  assert.equal(pi2Msg.includes("AGY-REV1-FAIL-BODY"), false);
+  assert.equal(pi2Msg.includes("启动超时"), false);
+  assert.match(agy2Msg, /<previous-report stage="implement"[\s\S]*IMPL-R1-REPORT/);
+  assert.match(agy2Msg, /<own-last-report stage="review"[\s\S]*AGY-REV1-FAIL-BODY/);
+  assert.equal(agy2Msg.includes(pi1.id), false);
+  assert.equal(agy2Msg.includes("PI-REV1-PASS-BODY"), false);
+  assert.equal(agy2Msg.includes('verdict="pass"'), false);
+
+  // 结算 rev2：pi-review blocked，agy-review pass
+  settle(pi2, { verdict: "blocked", report: "PI-REV2-BLOCKED-BODY\n", resumeId: join(dir, pi2.dir, "pi2.jsonl") });
+  settle(agy2, { verdict: "pass", report: "AGY-REV2-PASS-BODY\n", resumeId: join(dir, agy2.dir, "agy2.jsonl") });
+
+  // 场景 2：开启 resume 同环节续聊重派 review，resume-message.md 不含其他并行成员路径或结论
+  const rev3 = prep({ stage: "review", instruction: "补充条件后继续审查" }).runs;
+  const [pi3, agy3] = rev3;
+  const pi3Resume = readFileSync(join(dir, pi3.dir, "resume-message.md"), "utf8");
+  const agy3Resume = readFileSync(join(dir, agy3.dir, "resume-message.md"), "utf8");
+  assert.match(pi3Resume, /<main-instruction>\n补充条件后继续审查/);
+  assert.equal(pi3Resume.includes(agy2.id), false);
+  assert.equal(pi3Resume.includes("agy-review"), false);
+  assert.equal(pi3Resume.includes("（pass）"), false);
+  assert.match(agy3Resume, /<main-instruction>\n补充条件后继续审查/);
+  assert.equal(agy3Resume.includes(pi2.id), false);
+  assert.equal(agy3Resume.includes("pi-review"), false);
+  assert.equal(agy3Resume.includes("（blocked）"), false);
+
+  // 结算 rev3：pi-review pass，agy-review changes_requested
+  settle(pi3, { verdict: "pass", report: "PI-REV3-PASS-BODY\n", resumeId: join(dir, pi3.dir, "pi3.jsonl") });
+  settle(agy3, { verdict: "changes_requested", report: "AGY-REV3-CHANGES-BODY\n", resumeId: join(dir, agy3.dir, "agy3.jsonl") });
+
+  // 场景 3：打回 implement 返工时，implement 的 message.md 与 resume-message.md 均收到全员审查报告
+  const impl2 = prep({ instruction: "修复 agy-review 提出的问题" }).run;
+  assert.equal(impl2.stage.id, "implement");
+  const impl2Msg = readFileSync(join(dir, impl2.dir, "message.md"), "utf8");
+  const impl2Resume = readFileSync(join(dir, impl2.dir, "resume-message.md"), "utf8");
+  assert.match(impl2Msg, /PI-REV3-PASS-BODY/);
+  assert.match(impl2Msg, /AGY-REV3-CHANGES-BODY/);
+  assert.ok(impl2Resume.includes(pi3.id) && impl2Resume.includes(agy3.id));
+  settle(impl2, { report: "IMPL-R2-REPORT\n", resumeId: join(dir, impl2.dir, "impl2.jsonl") });
+
+  // 场景 4：implement R2 完成后再次进入并行 review，每位成员只见 impl2 与自己上次的 review 报告
+  const rev4 = prep({ fresh: true }).runs;
+  const [pi4, agy4] = rev4;
+  const pi4Msg = readFileSync(join(dir, pi4.dir, "message.md"), "utf8");
+  const agy4Msg = readFileSync(join(dir, agy4.dir, "message.md"), "utf8");
+  assert.match(pi4Msg, /<previous-report stage="implement"[\s\S]*IMPL-R2-REPORT/);
+  assert.match(pi4Msg, /<own-last-report stage="review"[\s\S]*PI-REV3-PASS-BODY/);
+  assert.equal(pi4Msg.includes("AGY-REV3-CHANGES-BODY"), false);
+  assert.match(agy4Msg, /<previous-report stage="implement"[\s\S]*IMPL-R2-REPORT/);
+  assert.match(agy4Msg, /<own-last-report stage="review"[\s\S]*AGY-REV3-CHANGES-BODY/);
+  assert.equal(agy4Msg.includes("PI-REV3-PASS-BODY"), false);
+});
