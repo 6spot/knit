@@ -2,6 +2,19 @@
 
 每节列出实测环境、观察结果和当次验收的边界。可用 `git ls-tree -r --name-only <提交号>` 查找含该节名称的原始记录目录，再用 `git show <提交号>:<文件路径>` 阅读原文。
 
+## 2026-12-09 面向智能体规范文本的多模型对抗盲法消融
+
+2026-12-09，macOS 27.2.1 arm64，Node v26.3.0，Git 2.54.0，基线提交 `0d44bfa`，Pi 1.8.0，Antigravity CLI 1.5.25。
+
+**实验设置与防泄漏隔离。** 在 `git archive HEAD` + 孤立 `git init` 的无历史临时克隆中，以 2 个跨能力 Pi 执行模型（`magpie/remote/group/sol` 与 `magpie/group/deepseek`，显式锁定 `thinking: high`；原拟 `magpie/remote/codex/gpt-6.2-sol` 因单节点 `ym.myjoje.cn` TLS 证书 502 改用同源分组路由）在 2 道真实跨模块压力任务（`T1` 跨层功能增量 `knit standards preview`、`T2` Markdown 与报告围栏解析根因缺陷）上对比 4 组正交上下文：`A`（21.1 KB 完整现状）、`B1`（5.6 KB 极简地图 + 精简规范 + 架构/Lint 机械闭环，不含 `engineering.md`）、`B2`（10.1 KB，仅在 B1 基础上加回 `engineering.md`）、`C`（0.76 KB 极简裸奔），每组每任务 2 次独立重复共 32 轮，全部零超时、零异常完成。评分采用 60 分自动化硬指标（隐藏红队探针 + 架构与静态检查 + 工程克制）+ 40 分异构双裁判盲审（Pi `magpie/remote/group/astra` `thinking: low` + Antigravity `gemini-4-neon-high` `thinking: high`，去标识乱序编号 `Candidate-01..32`，分差 ≥ 6 或核心判定相反时触发匿名交叉质证）。
+
+**观察结果（32 轮 Stage 1 中位数，满分 100）。**
+- **`magpie/group/deepseek`**：`A` 93.3（硬分 57、盲审 36.3、中位 token 378.5 万、耗时 408s、争议 2）、`B1` **95.6**（硬分 59、盲审 **37.1**、中位 token 274.4 万、耗时 366s、争议 0）、`B2` 94.5（硬分 59、盲审 35.5、中位 token 265.2 万、耗时 384.5s、争议 1）、`C` 91.1（硬分 56、盲审 34.9、中位 token 296.4 万、耗时 347.5s、争议 2）。`A` 与 `C` 在 `T1` 上 4/4 次越界修改了范围外文档 `README.md`/`docs/design/DESIGN.md`，`B1` 与 `B2` 为 0 次。
+- **`magpie/remote/group/sol`**：`A` 97.4（硬分 60、盲审 37.4、中位 token 132.2 万、耗时 330s）、`B1` 96.9（硬分 60、盲审 36.9、中位 token 114.5 万、耗时 284s）、`B2` **97.9**（硬分 60、盲审 37.9、中位 token 97.7 万、耗时 245s）、`C` 97.8（硬分 60、盲审 37.8、中位 token 96.7 万、耗时 276s），全部 0 争议。
+- **预注册规则与读取审计**：`A vs B1` 在两类模型上均未达 `+5` 分保留门槛（`sol` +0.5/+15.5% token，`deepseek` -2.3/+38.0% token）；`engineering.md` 单变量消融 `B2 vs B1` 同样双模型未达标（`sol` +1.0，`deepseek` -1.1）；`B1 vs C` 在 `deepseek` 上取得 `+4.5` 分且 `-7.4%` token 的帕累托占优（未触及 `+8` 分强保护线但质量与成本双优）。32 轮中 `AGENTS.md` 与 3 份规范主动 `read` 次数均为 0，而 `scripts/lint-code.mjs`（9 次）与 `test/architecture.test.mjs`（10 次）均被模型主动查阅。5 份争议样本交叉质证后全部收敛。完整评分卡见任务「面向智能体规范文本的多模型盲法消融实测」（`k-7899c2df122a`）。
+
+**附带发现与待验证项。** 实测查出 `PiAgentRuntime.start()` 调用 `set_model` 后会将 Pi 的 `thinkingLevel` 重置回本机默认 `max`（本次实验在调度脚本中补发 `set_thinking_level` RPC 规避，待单开任务修复生产代码）。本次实测聚焦 `implement` 热路径（`T1`/`T2`，每组 `R = 2`），尚未覆盖主会话 `discuss` 轨道（`assets/standards/discussion.md` 8.8 KB）及多轮返工续聊场景。
+
 ## 2026-12-05 多工种升级与内置规范盲测
 
 2026-12-05，macOS 27.2.1 arm64，Node 26.3.0，Git 2.54.0，PATH 上的安装版 Knit 0.1.0，Pi 1.8.0（提交 `334b175`）。
