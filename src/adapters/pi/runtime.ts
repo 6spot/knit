@@ -57,6 +57,8 @@ export interface RuntimeStartCheck {
     | "connection_closed"
     | "set_model_rejected"
     | "model_mismatch"
+    | "set_thinking_level_rejected"
+    | "thinking_level_mismatch"
     | "no_session_state"
     | "session_identity_mismatch";
   detail: string;
@@ -228,15 +230,33 @@ export class PiAgentRuntime {
       if (!setModel.success) {
         return this.failStart("set_model_rejected", `set_model 被拒绝: ${stringify(setModel.error)}`);
       }
+      if (this.options.thinkingLevel !== undefined) {
+        // Pi 在 set_model 后会把思考等级重置回模型/用户默认值，显式重设以保持请求等级。
+        const setThinking = await connection.call("set_thinking_level", { level: this.options.thinkingLevel }, checkTimeoutMs);
+        if (!setThinking.success) {
+          return this.failStart("set_thinking_level_rejected", `set_thinking_level 被拒绝: ${stringify(setThinking.error)}`);
+        }
+      }
       const effective = await connection.call("get_state", {}, checkTimeoutMs);
       if (!effective.success) return this.failStart("no_session_state", `get_state 被拒绝: ${stringify(effective.error)}`);
-      const model = (effective.data as { model?: { provider?: unknown; id?: unknown } } | undefined)?.model;
-      const actualProvider = model?.provider;
-      const actualModelId = model?.id;
+      const effectiveData = effective.data as { model?: { provider?: unknown; id?: unknown }; thinkingLevel?: unknown } | undefined;
+      const actualProvider = effectiveData?.model?.provider;
+      const actualModelId = effectiveData?.model?.id;
       if (actualProvider !== this.options.provider || actualModelId !== this.options.modelId) {
         return this.failStart(
           "model_mismatch",
           `get_state 模型 ${actualProvider}/${actualModelId} 与请求 ${this.options.provider}/${this.options.modelId} 不一致`,
+        );
+      }
+      const actualThinking = effectiveData?.thinkingLevel;
+      if (
+        this.options.thinkingLevel !== undefined &&
+        typeof actualThinking === "string" &&
+        actualThinking !== this.options.thinkingLevel
+      ) {
+        return this.failStart(
+          "thinking_level_mismatch",
+          `get_state 思考等级 ${actualThinking} 与请求 ${this.options.thinkingLevel} 不一致`,
         );
       }
       return {

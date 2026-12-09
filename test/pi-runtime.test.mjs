@@ -336,6 +336,105 @@ test("runtime 启动失败后 dispose 保留 stderr 尾部快照且幂等", { ti
   }
 });
 
+test("runtime 在 set_model 后重新应用 thinkingLevel 并覆盖拒绝、不一致与缺省兼容", { timeout: 30_000 }, async (t) => {
+  const workspace = makeWorkspace(t, "thinking-level");
+  const executable = path.join(workspace.root, "fake-pi-thinking.mjs");
+  const logFile = path.join(workspace.root, "rpc-log.jsonl");
+  writeFileSync(
+    executable,
+    [
+      "#!/usr/bin/env node",
+      'import { appendFileSync } from "node:fs";',
+      'import { createInterface } from "node:readline";',
+      'const mode = process.env.FAKE_THINKING_MODE ?? "normal";',
+      'const logPath = process.env.FAKE_RPC_LOG;',
+      'let thinking = "high";',
+      "const rl = createInterface({ input: process.stdin });",
+      'rl.on("line", (line) => {',
+      "  let request;",
+      "  try { request = JSON.parse(line); } catch { return; }",
+      '  if (logPath) appendFileSync(logPath, JSON.stringify({ type: request.type, level: request.level ?? null }) + "\\n");',
+      '  if (request.type === "get_state") {',
+      '    const data = { sessionId: "s-think", sessionFile: null, model: { provider: "p", id: "m" } };',
+      '    if (mode !== "omit_thinking") data.thinkingLevel = thinking;',
+      '    process.stdout.write(JSON.stringify({ type: "response", id: request.id, success: true, data }) + "\\n");',
+      "    return;",
+      "  }",
+      '  if (request.type === "set_model") {',
+      '    thinking = "max";',
+      '    process.stdout.write(JSON.stringify({ type: "response", id: request.id, success: true, data: {} }) + "\\n");',
+      "    return;",
+      "  }",
+      '  if (request.type === "set_thinking_level") {',
+      '    if (mode === "reject") {',
+      '      process.stdout.write(JSON.stringify({ type: "response", id: request.id, success: false, error: "unsupported thinking level" }) + "\\n");',
+      "      return;",
+      "    }",
+      '    if (mode !== "mismatch") thinking = request.level;',
+      '    process.stdout.write(JSON.stringify({ type: "response", id: request.id, success: true, data: {} }) + "\\n");',
+      "    return;",
+      "  }",
+      '  process.stdout.write(JSON.stringify({ type: "response", id: request.id, success: true, data: {} }) + "\\n");',
+      "});",
+    ].join("\n") + "\n",
+  );
+  chmodSync(executable, 0o755);
+
+  const runCase = async (thinkingLevel, mode) => {
+    rmSync(logFile, { force: true });
+    const runtime = new PiAgentRuntime({
+      executablePath: executable,
+      provider: "p",
+      modelId: "m",
+      thinkingLevel,
+      cwd: workspace.root,
+      sessionDir: workspace.sessionDir,
+      env: isolatedEnv({ FAKE_THINKING_MODE: mode, FAKE_RPC_LOG: logFile }),
+    });
+    try {
+      const check = await runtime.start(10_000);
+      const calls = fs.existsSync(logFile)
+        ? fs.readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
+        : [];
+      return { check, calls };
+    } finally {
+      await runtime.dispose(1_000).catch(() => null);
+    }
+  };
+
+  // 1. set_model 重置为 max 后，set_thinking_level 恢复为 high 并按序通过校验
+  const ok = await runCase("high", "normal");
+  assert.equal(ok.check.ok, true, ok.check.detail);
+  assert.deepEqual(ok.calls, [
+    { type: "get_state", level: null },
+    { type: "set_model", level: null },
+    { type: "set_thinking_level", level: "high" },
+    { type: "get_state", level: null },
+  ]);
+
+  // 2. set_thinking_level 被拒绝时启动失败
+  const rejected = await runCase("low", "reject");
+  assert.equal(rejected.check.ok, false);
+  assert.equal(rejected.check.failure, "set_thinking_level_rejected");
+  assert.match(rejected.check.detail, /unsupported thinking level/);
+
+  // 3. set_thinking_level 返回成功但最终 get_state 仍为 max 时报 mismatch
+  const mismatch = await runCase("low", "mismatch");
+  assert.equal(mismatch.check.ok, false);
+  assert.equal(mismatch.check.failure, "thinking_level_mismatch");
+  assert.match(mismatch.check.detail, /max.*low/);
+
+  // 4. 未传 thinkingLevel 时不发 set_thinking_level
+  const omittedOption = await runCase(undefined, "normal");
+  assert.equal(omittedOption.check.ok, true);
+  assert.deepEqual(omittedOption.calls.map((c) => c.type), ["get_state", "set_model", "get_state"]);
+
+  // 5. get_state 省略 thinkingLevel 字段时保持兼容不误报
+  const omittedField = await runCase("medium", "omit_thinking");
+  assert.equal(omittedField.check.ok, true);
+  assert.deepEqual(omittedField.calls.map((c) => c.type), ["get_state", "set_model", "set_thinking_level", "get_state"]);
+});
+
 // ---------------------------------------------------------------------------
 // 进程组信号（来自 test/macos-compat.test.mjs）
 

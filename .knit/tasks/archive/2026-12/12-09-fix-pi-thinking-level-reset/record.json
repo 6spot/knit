@@ -1,0 +1,9 @@
+{
+  "confirmedDigest": "3f3579922be7434f054e37672f2aa3bddfcfe58779f5117420a75163e0ac8078",
+  "changedPaths": [
+    "src/adapters/pi/runtime.ts",
+    "test/pi-runtime.test.mjs"
+  ],
+  "runs": [],
+  "authorization": "用户回复「交付」确认分两笔提交归档"
+}
