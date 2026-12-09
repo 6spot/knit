@@ -1,0 +1,10 @@
+{
+  "confirmedDigest": "8abd8020ca8422ec53708818111df4d520810fbe957b9a14295c6f048448c155",
+  "changedPaths": [
+    "src/application/run-prepare.ts",
+    "src/application/session-context.ts",
+    "test/context.test.mjs"
+  ],
+  "runs": [],
+  "authorization": "用户回复「交付并安装」确认交付归档"
+}

@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { basename, dirname, join, resolve } from "node:path";
 import { RUN_FILES, RUNS_DIR, TASK_ID_REGEX, type TaskRecord, type TaskRun } from "../contracts/task.js";
 import { type AgentName, type ThinkingLevel, type ToolCapability } from "../contracts/workflow.js";
-import { batchOf, completedBatches, dispatchLimit, nextStep, resumeDecision, type NextStep } from "../domain/progress.js";
+import { batchOf, completedBatches, dispatchLimit, lastPassedReview, nextStep, resumeDecision, type NextStep } from "../domain/progress.js";
 import { stageRules } from "../domain/report.js";
 import { currentStatus, parseTaskDocument, recordedPaths, requirementDigest } from "../domain/task.js";
 import { resolveExecutor, selectWorkflow, type WorkflowRoute, workflowPrompts, type WorkflowDefinition, type WorkflowStage } from "../domain/workflow.js";
@@ -131,7 +131,12 @@ function prepareStage(input: PrepareRunInput, task: LoadedTask): PrepareRunResul
   const route = selectWorkflow(input.workflow, document.frontmatter.workflow);
   if (route instanceof Error) return refuse(route.message);
   const step = nextStep(route, document.frontmatter.verification, record);
-  if (step.kind === "close") return refuse(`所有环节都做完了；核对之后运行 knit task close ${taskId}`);
+  if (step.kind === "close") {
+    if (document.frontmatter.verification === "independent" && lastPassedReview(record) === undefined) {
+      return refuse(`所有环节已结束且无 Knit 独立审查通过记录；核对后带说明运行 knit task close ${taskId} --result <总结> --reason <说明>，或用 knit task cancel ${taskId} --reason <原因> 取消`);
+    }
+    return refuse(`所有环节都做完了；核对之后运行 knit task close ${taskId}`);
+  }
   if (step.kind === "limit") return refuse(...limitNotice(taskId, route, record, step));
   if (input.instruction !== undefined && !input.instruction.trim()) return refuse("主会话修改指令不能为空");
   if (input.stage !== undefined && step.kind !== "arbitrate") return refuse("只有批次等待主会话裁决时可以指定 --stage");

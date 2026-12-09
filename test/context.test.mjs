@@ -340,3 +340,48 @@ test("状态没变时输出逐字不变", (t) => {
     kind: "refused", problems: ["没有任务 k-000000000000；用 knit task list 查看现有任务"],
   });
 });
+
+test("独立审查任务跳过审查到达 close 时提示带 --reason 结单或取消，审查通过及 self 任务保持常规提示", (t) => {
+  const dir = runProject(t);
+  const workflowPath = join(dir, ".knit/workflow.yaml");
+  writeFileSync(
+    workflowPath,
+    readFileSync(workflowPath, "utf8").replace(
+      "workflows: {feature: {stages: [implement, review]}}",
+      "defaultWorkflow: feature\nworkflows: {feature: {stages: [implement, review]}, bugfix: {stages: [repro, implement, review]}}",
+    ) +
+      "  repro:\n    name: 复现\n    prompt: .knit/agents/repro.md\n    tools: [read, write, exec]\n    report:\n      verdict: [reproduced, not_reproduced, blocked]\n    onVerdict:\n      not_reproduced: deliver\n      blocked: repro\n",
+  );
+  writeFileSync(join(dir, ".knit/agents/repro.md"), "你是复现环节的执行者。\n");
+  const independentBug = readyTask(dir, { workflow: "bugfix", verification: "independent" });
+  ranStage(dir, independentBug.id, "not_reproduced");
+
+  const nextOf = (id, mode) => contextBlocks(buildSessionContext(dir, id), mode).status.split("\n").find((line) => line.startsWith("下一步:"));
+
+  const cliNext = nextOf(independentBug.id);
+  assert.match(cliNext, /未经过 Knit 独立审查/);
+  assert.ok(cliNext.includes(`knit task close ${independentBug.id} --result <总结> --reason <说明>`));
+  assert.ok(cliNext.includes(`knit task cancel ${independentBug.id} --reason <原因>`));
+
+  const piNext = nextOf(independentBug.id, "tools");
+  assert.match(piNext, /未经过 Knit 独立审查/);
+  assert.ok(piNext.includes(`knit_task action=close taskId=${independentBug.id} result=<总结> reason=<说明>`));
+  assert.ok(piNext.includes(`knit_task action=cancel taskId=${independentBug.id} reason=<原因>`));
+
+  const dispatchRefusal = prepareRun({
+    root: dir, taskId: independentBug.id, workflow: workflowOf(dir), config: loadConfig(dir).config, model: null,
+  });
+  assert.equal(dispatchRefusal.run, null);
+  assert.match(dispatchRefusal.problems[0], /--reason <说明>.*knit task cancel/);
+
+  // 常规：self 验证未复现直接给普通 task close 提示
+  const selfBug = readyTask(dir, { workflow: "bugfix", verification: "self" });
+  ranStage(dir, selfBug.id, "not_reproduced");
+  assert.equal(nextOf(selfBug.id), `下一步: 核对之后运行 knit task close ${selfBug.id} --result <总结>`);
+
+  // 常规：independent 正常审查通过给普通 task close 提示
+  const reviewed = readyTask(dir, { workflow: "feature", verification: "independent" });
+  ranStage(dir, reviewed.id, null);
+  ranStage(dir, reviewed.id, "pass");
+  assert.equal(nextOf(reviewed.id), `下一步: 核对之后运行 knit task close ${reviewed.id} --result <总结>`);
+});

@@ -177,7 +177,16 @@ export function nextActions(task: SessionTaskStatus, dispatchMode?: DispatchMode
     if (dispatchMode === "native") notice[notice.length - 1] = `主会话汇总各成员报告，使用当前宿主自身工具与原生子 Agent 完成${step.stage.name}环节和独立检查。`;
     return [notice.join("\n")];
   }
-  if (step.kind === "close") return [`核对之后运行 ${tools ? `knit_task action=close taskId=${id} result=<总结>` : `knit task close ${id} --result <总结>`}`];
+  if (step.kind === "close") {
+    if (task.frontmatter.verification === "independent" && lastPassedReview(task.record) === undefined) {
+      return [
+        tools
+          ? `未经过 Knit 独立审查；核对后带说明结单（knit_task action=close taskId=${id} result=<总结> reason=<说明>），或无需修复时取消（knit_task action=cancel taskId=${id} reason=<原因>）`
+          : `未经过 Knit 独立审查；核对后带说明结单（knit task close ${id} --result <总结> --reason <说明>），或无需修复时取消（knit task cancel ${id} --reason <原因>）`,
+      ];
+    }
+    return [`核对之后运行 ${tools ? `knit_task action=close taskId=${id} result=<总结>` : `knit task close ${id} --result <总结>`}`];
+  }
   if (step.kind === "limit") return limitNotice(id, task.workflow, task.record, step);
   if (dispatchMode === "native") {
     const close = `knit task close ${id} --result <总结>`;
