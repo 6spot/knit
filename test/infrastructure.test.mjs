@@ -9,7 +9,8 @@ import { promisify } from "node:util";
 import { execFile, execFileSync } from "node:child_process";
 import { sha256Text } from "../dist/contracts/primitives.js";
 import { atomicWrite, digestOf, fileFacts, listFiles, removeCopy } from "../dist/infrastructure/fs.js";
-import { projectRelative, resolveWithMissingTail, safeJoin } from "../dist/infrastructure/paths.js";
+import { projectRelative } from "../dist/contracts/primitives.js";
+import { resolveWithMissingTail, safeJoin } from "../dist/infrastructure/paths.js";
 
 function freshDir(prefix) {
   return mkdtempSync(join(tmpdir(), `knit-infra-${prefix}-`));

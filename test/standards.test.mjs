@@ -28,6 +28,10 @@ test("挑出适用某个环节的规范", (t) => {
     [".knit/standards/a.md", ".knit/standards/b.md", ".knit/standards/sub/c.md"],
   );
   assert.deepEqual(standardsForStage(standards, "implement"), [
+    { path: ".knit/standards/a.md", title: "甲", stages: ["implement", "review"], body: "## 范围\n\n- 甲的正文", problems: [] },
+    { path: ".knit/standards/sub/c.md", title: "丙", stages: ["implement"], body: "丙的正文", problems: [] },
+  ]);
+  assert.deepEqual(standardsForStage(standards, "implement", new Set(["knit:standards/engineering.md"])), [
     builtin.find(({ path }) => path === "knit:standards/engineering.md"),
     { path: ".knit/standards/a.md", title: "甲", stages: ["implement", "review"], body: "## 范围\n\n- 甲的正文", problems: [] },
     { path: ".knit/standards/sub/c.md", title: "丙", stages: ["implement"], body: "丙的正文", problems: [] },
@@ -155,7 +159,7 @@ stages:
 const builtin = [
   "delivery.md  交付规范  deliver",
   "discussion.md  讨论规范  discuss",
-  "engineering.md  工程规范  implement, review",
+  "engineering.md  工程规范  按需引用",
   "task-splitting.md  任务拆分规范  discuss",
   "task-writing.md  任务编写规范  discuss",
 ].map((row) => {

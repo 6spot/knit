@@ -13,8 +13,7 @@
  */
 import { isMap, isNode, isScalar, isSeq, LineCounter, parseDocument, type Node, type YAMLError } from "yaml";
 import type { ValidationError } from "@earendil-works/pi-schema";
-import { projectRelative } from "../infrastructure/paths.js";
-import { checkSchema, schemaErrors } from "../contracts/primitives.js";
+import { checkSchema, projectRelative, schemaErrors } from "../contracts/primitives.js";
 import {
   WORKFLOW_ANCHORS,
   WORKFLOW_CONFIG_VERSION,

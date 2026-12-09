@@ -57,7 +57,6 @@ test("系统提示里是角色文件和规范", (t) => {
     handoff.systemPrompt,
     [
       "你是实现环节的执行者。\n\n只做任务写明的事。",
-      engineeringBlock,
       '<standard path=".knit/standards/a.md" title="甲规范">\n甲的正文\n</standard>',
       '<standard path=".knit/standards/c.md" title="c">\n丙的正文\n</standard>',
       '<standard path=".knit/standards/domain.md" title="结算规范">\n结算约定\n</standard>',
@@ -67,9 +66,10 @@ test("系统提示里是角色文件和规范", (t) => {
   for (const body of ["甲的正文", "乙的正文", "丙的正文"]) assert.ok(!handoff.firstMessage.includes(body), body);
   assert.ok(!handoff.firstMessage.includes("<material"));
 
-  // 没有角色文件的环节：系统提示里只有规范。
-  const review = assembleHandoff({ root: dir, worktree: dir, task, stage: { id: "review", prompt: null }, previous: null });
-  assert.ok(review.systemPrompt.startsWith('<standard path="knit:standards/engineering.md"'));
+  // 点名内置按需工程规范时按序注入到内置优先位置；没有角色文件的环节系统提示里只有规范。
+  const namedEngineering = taskWith(dir, () => "- `knit:standards/engineering.md` — 按需引入内置工程规范");
+  const review = assembleHandoff({ root: dir, worktree: dir, task: namedEngineering, stage: { id: "review", prompt: null }, previous: null });
+  assert.ok(review.systemPrompt.startsWith(engineeringBlock));
   assert.ok(review.systemPrompt.includes('<standard path=".knit/standards/a.md"'));
   assert.deepEqual(review.problems, []);
 });
@@ -147,7 +147,7 @@ test("第一条消息里是需求、资料、计划和上一环节的报告", (t
         "改动的文件：\n- src/a.ts\n- src/b.ts\n\n做完了，测试通过。\n</previous-report>",
     ].join("\n\n"),
   );
-  assert.equal(handoff.systemPrompt, engineeringBlock);
+  assert.equal(handoff.systemPrompt, "");
   assert.deepEqual(handoff.problems, []);
   for (const hidden of ["这是结果", "only-in-record", "没有点名的一节", "没有点名的任务资料"]) {
     assert.ok(!handoff.firstMessage.includes(hidden), hidden);
@@ -168,7 +168,7 @@ test("缺少文件时说明问题", (t) => {
     "环节 implement 的角色文件不存在：.knit/agents/implement.md",
     "相关资料里点名的文件不存在：src/missing.ts",
   ]);
-  assert.equal(handoff.systemPrompt, engineeringBlock);
+  assert.equal(handoff.systemPrompt, "");
   assert.equal(
     handoff.firstMessage,
     `${location(dir, task)}\n\n<task path="${join(dir, task.dir, "task.md")}">\n# 拼出交接内容\n\n${task.document.requirement}\n</task>\n\n` +
@@ -269,14 +269,14 @@ test("合计超过上限时后面的只给路径", (t) => {
   write(dir, { [`${task.dir}/plan.md`]: "先做甲。\n" });
   const taskContent = `# 交接的上限\n\n${task.document.requirement}`;
   // 任何时候都全文给的三样：角色文件、规范、需求部分。
-  const always = bytes("角色") + bytes(engineeringBody) + bytes("规范正文") + bytes(taskContent);
+  const always = bytes("角色") + bytes("规范正文") + bytes(taskContent);
   const assemble = (totalBytes) =>
     assembleHandoff({ root: dir, worktree: dir, task, stage: STAGE, previous: null, limits: { fileBytes: 200, totalBytes } });
 
   const handoff = assemble(always + 299);
   assert.equal(
     handoff.systemPrompt,
-    `角色\n\n${engineeringBlock}\n\n<standard path=".knit/standards/a.md" title="甲规范">\n规范正文\n</standard>`,
+    '角色\n\n<standard path=".knit/standards/a.md" title="甲规范">\n规范正文\n</standard>',
   );
   assert.equal(
     handoff.firstMessage,
@@ -309,7 +309,7 @@ test("逐级收紧总预算时按报告、补丁、自身报告、点名计划�
     previous: { stage: "implement", path: "/previous.md", changedPaths: [], text: bodies[0] },
     own: { stage: "review", path: "/own.md", changedPaths: [], text: bodies[2] } };
   for (const keep of [1, 2, 3, 4, 5]) {
-    const limited = { ...input, limits: { fileBytes: 8192, totalBytes: bytes(engineeringBody) + keep * 4096 + 2400 } };
+    const limited = { ...input, limits: { fileBytes: 8192, totalBytes: keep * 4096 + 2400 } };
     const text = prepareHandoff(limited, loadHandoffSources(limited)).message({ summary: "tracked.txt", patch: bodies[1] }, "");
     assert.deepEqual(bodies.map((body) => text.includes(body)), bodies.map((_, i) => i < keep));
     assert.deepEqual([...text.matchAll(/^<(material|previous-report|own-last-report|worktree-changes) /gm)].map((m) => m[1]),
@@ -594,7 +594,7 @@ test("受保护路径扫描与重复自动注入提示：精准命中且不误�
     "## 相关资料",
     "- `AGENTS.md` — 重复列出根目录说明",
     "- `.knit/standards/development.md` — 重复列出全局规范",
-    "- `knit:standards/engineering.md` — 重复列出内置工程规范",
+    "- `knit:standards/engineering.md` — 按需内置工程规范不误报",
     "- `.knit/standards/domain-billing.md` — 按需规范不误报",
     "- `.knit/standards/release.md` — 非当前环节规范不误报",
   ].join("\n");
@@ -610,9 +610,19 @@ test("受保护路径扫描与重复自动注入提示：精准命中且不误�
   const warnings = taskWarnings(dir, { ...stored.document, requirement: riskyReq }, workflow, "implement");
   assert.equal(warnings.length, 2);
   assert.match(warnings[0], /受保护路径（.*\.knit\/standards\/development\.md.*\.knit\/workflow\.yaml.*）/);
-  assert.match(warnings[1], /会自动注入的文件（AGENTS\.md、\.knit\/standards\/development\.md、knit:standards\/engineering\.md）/);
+  assert.match(warnings[1], /会自动注入的文件（AGENTS\.md、\.knit\/standards\/development\.md）/);
+  assert.equal(warnings[1].includes("engineering.md"), false);
   assert.equal(warnings[1].includes("domain-billing.md"), false);
   assert.equal(warnings[1].includes("release.md"), false);
+
+  const discussWarnings = taskWarnings(
+    dir,
+    { ...stored.document, requirement: "## 相关资料\n- `knit:standards/discussion.md` — 重复列出内置讨论规范" },
+    workflow,
+    "discuss",
+  );
+  assert.equal(discussWarnings.length, 1);
+  assert.match(discussWarnings[0], /会自动注入的文件（knit:standards\/discussion\.md）/);
 
   const cleanReq = [
     "## 目标与范围",

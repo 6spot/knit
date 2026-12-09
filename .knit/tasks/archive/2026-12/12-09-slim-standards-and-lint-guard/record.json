@@ -1,0 +1,32 @@
+{
+  "confirmedDigest": "c661effaf5913221c837ccdd91b8a1510c58987cad6f1cf6469ac6a652a7308a",
+  "changedPaths": [
+    ".knit/agents/implement.md",
+    ".knit/agents/review.md",
+    ".knit/standards/development.md",
+    ".knit/standards/pitfalls.md",
+    "AGENTS.md",
+    "assets/standards/engineering.md",
+    "assets/templates/agents/implement.md",
+    "assets/templates/agents/review.md",
+    "docs/design/DESIGN.md",
+    "package.json",
+    "scripts/lint-code.mjs",
+    "src/application/handoff.ts",
+    "src/application/run-finish.ts",
+    "src/application/task-lifecycle.ts",
+    "src/application/workspace.ts",
+    "src/contracts/primitives.ts",
+    "src/domain/workflow.ts",
+    "src/infrastructure/paths.ts",
+    "test/architecture.test.mjs",
+    "test/context.test.mjs",
+    "test/handoff.test.mjs",
+    "test/host-hook.test.mjs",
+    "test/infrastructure.test.mjs",
+    "test/init.test.mjs",
+    "test/standards.test.mjs"
+  ],
+  "runs": [],
+  "authorization": "用户回复「交付」确认分两笔提交归档"
+}

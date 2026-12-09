@@ -4,7 +4,7 @@ import type { TaskStatus } from "../contracts/task.js";
 import { lastPassedReview } from "../domain/progress.js";
 import { currentStatus, renderTaskDocument, requirementDigest, type TaskDocument } from "../domain/task.js";
 import { clarifyStateOf, scenarioStateOf } from "../domain/task-requirements.js";
-import { projectRelative } from "../infrastructure/paths.js";
+import { projectRelative } from "../contracts/primitives.js";
 import { taskWarnings } from "./handoff.js";
 import { readWorkflow } from "./project-config.js";
 import { archiveDirOf, archiveTask, parentWithoutActiveChildren, readTask, saveTask, type LoadedTask, type TaskRefusal, type TaskSummary } from "./task-store.js";

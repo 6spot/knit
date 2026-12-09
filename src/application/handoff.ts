@@ -5,7 +5,7 @@
  */
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { sha256Text } from "../contracts/primitives.js";
+import { projectRelative, sha256Text } from "../contracts/primitives.js";
 import { trimBlankLines } from "../domain/markdown.js";
 import { PITFALLS_PATH } from "../domain/pitfalls.js";
 import { standardsForStage, type Standard } from "../domain/standards.js";
@@ -14,7 +14,7 @@ import { mentionedProtectedPaths } from "../domain/task-requirements.js";
 import { selectWorkflow, workflowPrompts, type WorkflowDefinition, type WorkflowStage } from "../domain/workflow.js";
 import type { reviewChanges } from "./review-changes.js";
 import { InfrastructureError } from "../infrastructure/fs.js";
-import { projectRelative, safeJoin } from "../infrastructure/paths.js";
+import { safeJoin } from "../infrastructure/paths.js";
 import { DEFAULT_HANDOFF_LIMITS, loadStandards, type HandoffLimits } from "./project-config.js";
 import { TASKS_DIR } from "../contracts/task.js";
 

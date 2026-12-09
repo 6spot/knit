@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, posix, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { InfrastructureError } from "./fs.js";
 
 /** 已有路径取真实位置，缺失尾段逐级拼回。悬空链接或无法核实的目录返回 null。 */
@@ -39,14 +39,4 @@ export function safeJoin(root: string, relativePath: string): string {
     throw new InfrastructureError("path_escape", `cannot resolve path within project root: ${relativePath}`);
   }
   return realTarget;
-}
-
-/**
- * 项目内的相对路径规整后的写法：用 `/` 分隔，去掉开头的 `./`。
- * 绝对路径和跑出项目根的路径返回 null。只看写法，不看文件在不在。
- */
-export function projectRelative(path: string): string | null {
-  if (path === "" || path.includes("\0") || isAbsolute(path)) return null;
-  const normalized = posix.normalize(path);
-  return normalized === ".." || normalized.startsWith("../") ? null : normalized;
 }

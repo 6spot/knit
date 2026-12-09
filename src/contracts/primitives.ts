@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isAbsolute, posix } from "node:path";
 import { compile, type JsonSchema, type Static, type ValidationError } from "@earendil-works/pi-schema";
 
 /** 字节指纹：sha256 hex；用于原子写预期版本与快照对照。 */
@@ -64,4 +65,14 @@ export function errorText(error: unknown): string {
 
 export function isNonEmptyStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string" && item !== "");
+}
+
+/**
+ * 项目内的相对路径规整后的写法：用 `/` 分隔，去掉开头的 `./`。
+ * 绝对路径和跑出项目根的路径返回 null。只看写法，不看文件在不在。
+ */
+export function projectRelative(path: string): string | null {
+  if (path === "" || path.includes("\0") || isAbsolute(path)) return null;
+  const normalized = posix.normalize(path);
+  return normalized === ".." || normalized.startsWith("../") ? null : normalized;
 }

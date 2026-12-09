@@ -180,7 +180,7 @@ createdAt: 2026-11-14T13:36:56Z
 
 - 内置讨论规范按宿主指引委派。Pi 和 Antigravity 可派发外部执行者，WorkBuddy 和 Qoder 使用宿主自身工具与原生子 Agent。
 - Knit 递归扫描安装包 `assets/standards/` 下的 `.md` 文件自动加载内置规范，按 POSIX 相对路径排序，标识为 `knit:standards/<相对路径>`（当前包括 `delivery.md`、`discussion.md`、`engineering.md`、`task-splitting.md` 和 `task-writing.md`）。增删内置规范文件无需修改源码注册，升级安装包后下次读取即生效。
-- 内置规范和角色模板随安装包进入每个项目，涵盖任务讨论、拆分、编写、交付以及跨语言通用的工程精简底线（`knit:standards/engineering.md`，声明 `stages: [implement, review]`；自定义了默认环节名的项目可在任务「相关资料」中点名引用）。具体语言习惯、代码怎么分层、测试怎么组织、哪些改动要独立审查或单独授权，由项目写在自己的 `.knit/standards/` 和 `AGENTS.md` 里。项目规范按自己的项目路径加载，同名文件也各自独立。需要调整内置规范时直接改内置文本。
+- 内置规范和角色模板随安装包进入每个项目，涵盖任务讨论、拆分、编写、交付以及跨语言通用的工程精简底线（`knit:standards/engineering.md`，声明 `stages: []`，默认不自动注入，需要时可在任务「相关资料」中按需点名引用）。具体语言习惯、代码怎么分层、测试怎么组织、哪些改动要独立审查或单独授权，由项目写在自己的 `.knit/standards/` 和 `AGENTS.md` 里。项目规范按自己的项目路径加载，同名文件也各自独立。需要调整内置规范时直接改内置文本。
 - 项目可在自己的规范中调整提问数量、提交文案语言等团队约定。任务状态、交付授权、受保护文件和报告字段仍由对应操作的代码核验。
 - 项目自己的开发规范由一个初始化任务带着写。`knit init` 运行时项目里一个任务都没有（归档的也算）就建这个任务：标题「完善项目的开发规范」，目录名里的名称 `bootstrap-standards`，状态 `draft`，验证方式 `self`，优先级 `P1`，正文是模板 `assets/templates/tasks/bootstrap-standards.md`。它只做一件事：照代码现在的做法（尚无业务源码时按已锁定设计与用户拍板的工程基线写最小护栏）写出 `.knit/standards/development.md`，避免与 `AGENTS.md`、内置 `engineering.md` 及设计文档明细重复，用户看过、同意后保存。这个任务不自动选中，不自动确认，不派给执行者，由主会话和用户一起做；`knit init` 的输出在最后一行给出它的标题、id 和路径。项目里已经有任务时不建，所以重复运行 `knit init` 不会多建，已经在用 Knit 的项目也不会收到；没有关掉它的选项。
 - 项目规范保存在 `.knit/standards/` 下，支持嵌套目录。普通规范在 Markdown 开头声明适用的环节。

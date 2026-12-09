@@ -16,6 +16,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "lint": "node scripts/lint-code.mjs",
     "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli/knit.js && npm run -s build:agy-tracker",
     "build:agy-tracker": "if [ \"$(uname -s)\" = Darwin ] && /usr/bin/xcode-select -p >/dev/null 2>&1; then /usr/bin/cc -O2 -Wall -Wextra -o dist/adapters/antigravity/command-processes src/adapters/antigravity/command-processes.c; fi",
     "test": "npm run -s build && node --test \"test/*.test.mjs\"",

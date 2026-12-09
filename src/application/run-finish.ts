@@ -8,7 +8,7 @@ import { withTaskRunLock } from "./run-lock.js";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { AgentRegistry } from "../contracts/agent.js";
-import { projectRelative } from "../infrastructure/paths.js";
+import { projectRelative } from "../contracts/primitives.js";
 import { reportedPaths } from "../domain/report.js";
 import { batchOf } from "../domain/progress.js";
 import { selectWorkflow, workflowPrompts, type WorkflowDefinition } from "../domain/workflow.js";
