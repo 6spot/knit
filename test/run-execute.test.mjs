@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -8,7 +8,7 @@ import { loadConfig } from "../dist/application/project-config.js";
 import { executeRun } from "../dist/application/run-execute.js";
 import { finishRun } from "../dist/application/run-finish.js";
 import { prepareRun } from "../dist/application/run-prepare.js";
-import { collectRunUsage, rememberUsageStart } from "../dist/application/run-usage.js";
+import { closeUsage, collectRunUsage, rememberUsageStart } from "../dist/application/run-usage.js";
 import { lastPassedReview, stageEntries } from "../dist/domain/progress.js";
 import { parseTaskRecord } from "../dist/domain/task.js";
 import { parseWorkflow } from "../dist/domain/workflow.js";
@@ -42,7 +42,65 @@ test("结算按 Pi 原生分组汇总有效条目，续聊从原文件的字节�
     ["p", "served", 36, 20], ["Tools", "summaries", 54, 30], ["q", "served", 18, 10],
   ]);
   assert.equal(groups[2].usage.reasoning, 3);
-  assert.deepEqual(collectRunUsage(dir, dir, run, join(dir, "missing.jsonl")), []);
+  assert.deepEqual(collectRunUsage(dir, dir, run, join(dir, "missing.jsonl")), groups);
+});
+
+for (const agent of ["antigravity", "pi"]) {
+  test(`${agent} 转录经符号链接和真实路径重复定位只计一次`, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "knit-alias-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "real"));
+    symlinkSync(join(dir, "real"), join(dir, "alias"));
+    const alias = join(dir, "alias/transcript.jsonl");
+    const pi = agent === "pi";
+    const row = pi ? { type: "usage", provider: "p", model: "m", usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0,
+      totalTokens: 15, cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 } } }
+      : { type: "PLANNER_RESPONSE", model: "m", step_index: 1, input_tokens: 100, output_tokens: 20 };
+    const line = JSON.stringify(row) + "\n";
+    writeFileSync(alias, line);
+    const real = realpathSync.native(alias);
+    if (pi) {
+      writeFileSync(join(dir, "resume-id.txt"), alias);
+      assert.deepEqual(collectRunUsage(dir, dir, { agent }, real), []);
+      assert.match(readFileSync(join(dir, "worker.log"), "utf8"), /缺少续聊用量起点/);
+    }
+    rememberUsageStart(dir, alias, 0, pi ? undefined : "conv-a");
+    closeUsage(dir);
+    const read = (file) => collectRunUsage(dir, dir, { agent }, file).map(({ model, usage }) => [model, usage.totalTokens, usage.cost.total]);
+    const expected = [["m", pi ? 15 : 120, pi ? 2 : 0]];
+    assert.deepEqual(read(real), expected);
+    appendFileSync(real, line);
+    assert.deepEqual(read(alias), expected);
+    rmSync(join(dir, "alias"));
+    assert.deepEqual(read(real), expected);
+  });
+}
+
+test("同一转录重叠的增量只计一次，封口后不追记，另一份转录丢失仍保留可读部分", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "knit-usage-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "first.jsonl");
+  const lost = join(dir, "lost.jsonl");
+  const line = JSON.stringify({ type: "usage", provider: "p", model: "m", usage, content: "保密" }) + "\n";
+  writeFileSync(file, line);
+  rememberUsageStart(dir, file);
+  appendFileSync(file, line.repeat(2));
+  closeUsage(dir);
+  rememberUsageStart(dir, file, Buffer.byteLength(line) * 2);
+  appendFileSync(file, line);
+  writeFileSync(lost, line);
+  rememberUsageStart(dir, lost, 0);
+  closeUsage(dir);
+  appendFileSync(file, line);
+  rmSync(lost);
+  for (let i = 0; i < 2; i++) {
+    closeUsage(dir);
+    assert.deepEqual(collectRunUsage(dir, dir, { agent: "pi" }, null).map(({ usage }) =>
+      [usage.totalTokens, usage.cost.total]), [[54, 30]]);
+  }
+  const log = readFileSync(join(dir, "worker.log"), "utf8");
+  assert.match(log, /无法读取用量/);
+  assert.doesNotMatch(log, /保密/);
 });
 
 test("AGY 后台同一对话只累计步骤一次，只有累计 result 时取末次有效统计", (t) => {
@@ -71,6 +129,39 @@ test("AGY 后台同一对话只累计步骤一次，只有累计 result 时取�
   resumed.result.model = "served";
   const [onlyNewStep] = read([done(4, steps[1]), resumed]);
   assert.deepEqual([onlyNewStep.model, onlyNewStep.usage.input, onlyNewStep.usage.output, onlyNewStep.usage.cacheRead], ["served", 278, 4, 30214]);
+  const transcript = join(dir, "transcript_full.jsonl");
+  const response = (step_index, usage) => JSON.stringify({ type: "PLANNER_RESPONSE", model: "served", step_index, ...usage }) + "\n";
+  writeFileSync(transcript, response(2, steps[0]));
+  rememberUsageStart(dir, transcript, undefined, "original");
+  appendFileSync(transcript, response(4, steps[1]));
+  assert.deepEqual(read([resumed]), [onlyNewStep]);
+  assert.deepEqual(read([done(4, steps[1]), resumed]), [onlyNewStep]);
+});
+
+test("回退用量：后台重复步骤和原生转录重叠，保留只在转录出现的步骤", (t) => {
+  const root = runProject(t);
+  const task = readyTask(root);
+  writeFileSync(join(root, ".knit/workflow.yaml"), [
+    "version: 1", "workflows: {feature: {stages: [review]}}", "stages:", "  review:",
+    "    agent: antigravity", "    tools: []", "    report: {verdict: [pass]}", "",
+  ].join("\n"));
+  const run = prepare(root, task);
+  const dir = join(root, run.dir);
+  const transcript = join(dir, "transcript_full.jsonl");
+  const shared = { conversation_id: "a", state: "DONE", model: "m", step_index: 7 };
+  const step = { event: "step_update", step_update: { ...shared, usage: { input_tokens: 10, output_tokens: 1 } } };
+  mkdirSync(join(dir, "session"), { recursive: true });
+  writeFileSync(join(dir, "session/agy.jsonl"), (JSON.stringify(step) + "\n").repeat(2));
+  writeFileSync(transcript, [
+    { type: "PLANNER_RESPONSE", ...shared, input_tokens: 10, output_tokens: 1 },
+    { type: "PLANNER_RESPONSE", ...shared, step_index: 8, input_tokens: 5, output_tokens: 2 },
+  ].map((row) => JSON.stringify(row)).join("\n"));
+  rememberUsageStart(dir, transcript, 0);
+  assert.deepEqual(finishRun({ agents, root, taskId: task.id, workflow: workflowOf(root), runId: run.id,
+    verdict: "pass", failure: null, sessionFile: transcript, resumeId: "a" }), []);
+  const ended = lastRun(root, task);
+  assert.equal(ended.failure, null);
+  assert.deepEqual(ended.usage.map(({ usage }) => usage.totalTokens), [18]);
 });
 
 const workflowOf = (dir) => parseWorkflow(readFileSync(join(dir, ".knit/workflow.yaml"), "utf8")).workflow;

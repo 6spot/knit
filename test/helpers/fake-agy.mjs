@@ -27,8 +27,9 @@ if (!existsSync(database)) {
   db.close();
 }
 const brain = join(homedir(), ".gemini/antigravity-cli/brain");
-mkdirSync(brain, { recursive: true });
-const transcriptPath = join(brain, `${conversationId}.jsonl`);
+const logs = script.nativeLogs ? join(brain, conversationId, ".system_generated/logs") : brain;
+mkdirSync(logs, { recursive: true });
+const transcriptPath = join(logs, script.nativeLogs ? "transcript_full.jsonl" : `${conversationId}.jsonl`);
 const row = (data) => appendFileSync(transcriptPath, `${JSON.stringify(data)}\n`);
 const hooksFile = ".agents/hooks.json";
 if (!lstatSync(hooksFile).isFile()) throw new Error("agy did not discover the Worktree hooks file");
@@ -65,6 +66,28 @@ row({ type: "INIT", args, cwd, settings, pid: process.pid,
   configReads: checkFiles(script.configReads, (file) => readFileSync(file)),
   configWrites: checkFiles(script.configWrites, (file) => appendFileSync(file, "")),
 });
+const unconfirmed = requestedId ? script.beforeResumeHook : script.beforeStartHook;
+if (unconfirmed) {
+  const log = args.indexOf("--log-file");
+  if (log >= 0) {
+    const created = `I1212 11:05:20.085687     347 server.go:1373] Created conversation ${conversationId} (backend=BACKEND_TYPE_UNSPECIFIED)`;
+    const streaming = `I1212 11:05:20.086725     347 conversation_manager.go:1788] Streaming conversation ${conversationId}`;
+    const forwarded = `I1212 11:05:26.511268     347 conversation_manager.go:1500] Forwarding user message to conversation ${conversationId} (items=1, media=0)`;
+    if (script.concurrentId) {
+      const other = join(brain, script.concurrentId, ".system_generated/logs");
+      mkdirSync(other, { recursive: true });
+      const db = new (process.getBuiltinModule("node:sqlite").DatabaseSync)(join(conversations, script.concurrentId + ".db"));
+      db.close();
+      writeFileSync(join(other, "transcript_full.jsonl"), JSON.stringify({ type: "PLANNER_RESPONSE", state: "DONE", model: "other", input_tokens: 999 }) + "\n");
+    }
+    const events = [!script.noCreate && created, streaming, !script.noForward && forwarded].filter(Boolean);
+    writeFileSync(args[log + 1], script.attemptLog ?? [...events, script.logNoise ?? ""].join("\n"));
+  }
+  row({ source: "MODEL", type: "PLANNER_RESPONSE", state: "DONE", ...unconfirmed });
+  if (script.truncateResume && requestedId) writeFileSync(transcriptPath, "{private-message");
+  if (script.timeout) await sleep(90_000);
+  process.kill(process.pid, "SIGTERM");
+}
 if (requestedId && script.resumeFailure) {
   if (script.confirmResume === "hook") hook("SessionStart");
   if (script.confirmResume === "event") console.log(JSON.stringify({ event: "init", conversation_id: requestedId }));
@@ -76,7 +99,10 @@ if (requestedId && script.resumeFailure) {
   process.exit(1);
 }
 hook("SessionStart", script.pathFromTool ? { transcriptPath: null } : {});
-if (script.pauseAfterStart) await sleep(60_000);
+if (script.pauseAfterStart) {
+  if (script.usage) row({ type: "PLANNER_RESPONSE", state: "DONE", ...script.usage });
+  await sleep(60_000);
+}
 
 function tools() {
   if (!script.tools) return;

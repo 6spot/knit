@@ -19,6 +19,7 @@ import { initProject } from "../dist/application/init.js";
 import { loadConfig } from "../dist/application/project-config.js";
 import { MAIN_SESSION_KEYS } from "../dist/infrastructure/process.js";
 import { finishRun } from "../dist/application/run-finish.js";
+import { appendBatchUsage } from "../dist/adapters/pi/bridge.js";
 import { collectRunUsage } from "../dist/application/run-usage.js";
 import { prepareRun } from "../dist/application/run-prepare.js";
 import { buildTaskStatus, statusLines } from "../dist/application/session-context.js";
@@ -86,7 +87,7 @@ function agyFixture(t, projectLifetime, { tools = "[read, write, exec]", agent =
   mkdirSync(state, { recursive: true });
   const agy = join(dir, "agy");
   const fake = fileURLToPath(new URL("./helpers/fake-agy.mjs", import.meta.url));
-  writeFileSync(agy, `#!/bin/sh\nif [ "$1" = --version ]; then echo 1.5.18; exit 0; fi\nexec '${process.execPath}' '${fake}' "$@"\n`);
+  writeFileSync(agy, `#!/bin/sh\nif [ "$1" = --version ]; then echo 1.5.29; exit 0; fi\nif [ "$1" = --help ]; then echo '  --log-file <path>'; exit 0; fi\nexec '${process.execPath}' '${fake}' "$@"\n`);
   chmodSync(agy, 0o755);
   const env = { ...environment, HOME: home, KNIT_AGY_BIN: agy };
   if (rex) {
@@ -372,7 +373,7 @@ test("窗格续聊经 PreInvocation 确认恢复 ID、拒绝不匹配 ID 并在 
     assert.equal(session.resumeId, "conv-resume-1");
     assert.equal(readFileSync(join(dir, "session-file.txt"), "utf8"), transcript);
     assert.equal(session.transcriptCursor, expectedCursor);
-    assert.deepEqual(JSON.parse(readFileSync(join(dir, "usage-start.json"), "utf8")), { file: transcript, start: expectedCursor });
+    assert.deepEqual(collectRunUsage(root, dir, { agent: "antigravity" }, transcript), []);
 
     // 超过 30 秒后不会误触发启动超时
     t.mock.timers.tick(35_000);
@@ -387,7 +388,7 @@ test("窗格续聊经 PreInvocation 确认恢复 ID、拒绝不匹配 ID 并在 
     const secondHook = await session.hook("PreInvocation", { conversationId: "conv-resume-1", transcriptPath: transcript });
     assert.deepEqual(secondHook, {});
     assert.equal(session.transcriptCursor, expectedCursor);
-    assert.deepEqual(JSON.parse(readFileSync(join(dir, "usage-start.json"), "utf8")), { file: transcript, start: expectedCursor });
+    assert.deepEqual(collectRunUsage(root, dir, { agent: "antigravity" }, transcript).map((group) => group.usage.totalTokens), [60]);
 
     fs.appendFileSync(transcript, line({
       source: "MODEL", type: "PLANNER_RESPONSE", content: 'KNIT_AGY_SUBMIT\n本轮新报告\n```json\n{"verdict":"pass"}\n```',
@@ -989,11 +990,191 @@ const configuredMcp = { mcpServers: { demo: { command: "/usr/bin/true" } } };
 const plugin = { name: "demo", version: "1.0.0" };
 const enabledPlugins = [{ name: "demo", enabled: true }];
 const externalHooks = { demo: { SessionStart: [{ type: "command", command: "/usr/bin/true" }] } };
+const retryReview = {
+  rex: true, tools: "[]",
+  options: "    resume: true\n    maxVisits: 20\n    onVerdict: {changes_requested: review}\n",
+};
+const repeatReview = 'KNIT_AGY_SUBMIT\n继续审查\n```json\n{"verdict":"changes_requested"}\n```';
+const neon = "gemini-4-neon-high";
+const nativeTokens = (input_tokens, output_tokens, step_index) => ({ model: neon, input_tokens, output_tokens, step_index, cache_read_tokens: 0 });
+const totals = (run) => run.usage?.map(({ provider, model, usage }) => [provider, model, usage.totalTokens]) ?? [];
+
 // 子进程各自继承夹具环境。父测试持有临时 KNIT_HOME，每个子测试有独立仓库和 Worktree。
 async function independentRuns(suite) {
   const cases = [];
   const check = (...args) => cases.push(suite.test(...args));
   const fixture = (t, options) => agyFixture(t, suite, options);
+
+  const concurrentId = "12223333-1234-4321-abcd-111122223333";
+  const prompt = [
+    `Created conversation ${concurrentId} (backend=local)`,
+    `Streaming conversation ${concurrentId}`,
+    `I1212 11:16:59.204000      22 conversation_manager.go:1500] private-message Forwarding user message to conversation ${concurrentId} (items=1, media=0)`,
+    `I1212 11:16:59.204000      22 server.go:1373] Created conversation ${concurrentId} (backend=local) private-message`,
+  ].join("\n");
+  for (const [mode, options] of [
+    ["多个对话", { logNoise: `I1212 11:16:59.204000      22 conversation_manager.go:1788] Streaming conversation ${concurrentId}` }],
+    ["未知文案", { attemptLog: "private-message" }],
+    ["不支持日志参数", {}],
+    ["缺少创建事件", { noCreate: true }],
+    ["缺少转发事件", { noForward: true }],
+    ["只有提示词提及并发对话", { concurrentId, attemptLog: prompt }],
+  ]) {
+    check(`回退用量：专属日志${mode}，只记可确认的续聊增量`, isolated, async (t) => {
+      const f = fixture(t, retryReview);
+      await f.start({ nativeLogs: true, usage: nativeTokens(100, 3, 1), responses: [repeatReview] });
+      const previous = await f.ended();
+      assert.equal(previous.failure, null);
+      if (mode === "不支持日志参数") {
+        const agy = f.env.KNIT_AGY_BIN;
+        writeFileSync(agy, readFileSync(agy, "utf8").replace("--log-file", "--other-option"));
+      }
+      await f.start({ nativeLogs: true, beforeResumeHook: nativeTokens(13, 4, 2), beforeStartHook: nativeTokens(7, 4, 1), ...options });
+      const run = await f.ended();
+      assert.match(run.failure, /窗格关掉了/);
+      assert.equal(run.sessionFile, null);
+      assert.deepEqual(totals(run), [["antigravity", neon, 17]]);
+      const log = readFileSync(join(runDir(f.root, run), "worker.log"), "utf8");
+      assert.equal(log.match(/无法从本次 Antigravity 日志确认新对话/g)?.length, 1);
+      assert.doesNotMatch(log, /private-message/);
+      const fresh = f.transcripts().find((file) => !file.includes(previous.resumeId) && !file.includes(concurrentId));
+      const [{ args }] = readRows(join(fresh, ".system_generated/logs/transcript_full.jsonl"));
+      assert.equal(args.includes("--log-file"), mode !== "不支持日志参数");
+      if (args.includes("--log-file")) assert.ok(!existsSync(args[args.indexOf("--log-file") + 1]));
+    });
+  }
+
+  check("回退用量：提示词提及并发对话不影响专属日志中的新建和转发事件", isolated, async (t) => {
+    const f = fixture(t, retryReview);
+    await f.start({ nativeLogs: true, beforeStartHook: nativeTokens(7, 4, 1), concurrentId, logNoise: prompt });
+    const run = await f.ended();
+    assert.match(run.failure, /窗格关掉了/);
+    assert.equal(run.sessionFile, null);
+    assert.deepEqual(totals(run), [["antigravity", neon, 11]]);
+    assert.doesNotMatch(readFileSync(join(runDir(f.root, run), "worker.log"), "utf8"), /private-message|无法从本次/);
+  });
+
+  check("回退用量：旧转录截断时保留新会话用量并提示缺口", isolated, async (t) => {
+    const f = fixture(t, retryReview);
+    await f.start({ nativeLogs: true, usage: nativeTokens(100, 3, 1), responses: [repeatReview] });
+    const previous = await f.ended();
+    assert.equal(previous.failure, null);
+    await f.start({ nativeLogs: true, beforeResumeHook: nativeTokens(13, 4, 2), truncateResume: true, usage: nativeTokens(7, 4, 1) });
+    const run = await f.ended();
+    assert.equal(run.failure, null);
+    assert.equal(run.verdict, "pass");
+    assert.equal(readFileSync(previous.sessionFile, "utf8"), "{private-message");
+    assert.deepEqual(totals(run), [["antigravity", neon, 11]]);
+    const log = readFileSync(join(runDir(f.root, run), "worker.log"), "utf8");
+    assert.doesNotMatch(log, /private-message/);
+    assert.match(log, /用量|usage/i);
+  });
+
+  check("回退用量：旧对话追加后换会话成功，只保留新对话的报告与恢复目标", isolated, async (t) => {
+    const f = fixture(t, retryReview);
+    await f.start({ nativeLogs: true, usage: nativeTokens(2300482, 0, 1), responses: [repeatReview] });
+    const previous = await f.ended();
+    assert.equal(previous.failure, null);
+    await f.start({ nativeLogs: true, beforeResumeHook: nativeTokens(180726, 430, 62), usage: { input_tokens: 7, output_tokens: 4 } });
+    const run = await f.ended();
+    assert.equal(run.failure, null);
+    assert.equal(run.verdict, "pass");
+    assert.ok(run.resumeId && run.resumeId !== previous.resumeId);
+    assert.ok(run.sessionFile.includes(run.resumeId));
+    assert.match(readFileSync(join(runDir(f.root, run), "report.md"), "utf8"), /审查完成/);
+    const resumed = readRows(previous.sessionFile);
+    assert.equal(resumed.at(-1).input_tokens, 180726);
+    assert.ok(!resumed.findLast((row) => row.type === "INIT").args.includes("--log-file"));
+    assert.doesNotMatch(readFileSync(join(runDir(f.root, run), "worker.log"), "utf8"), /无法从本次 Antigravity 日志确认新对话/);
+    assert.deepEqual(totals(run).sort(), [["antigravity", neon, 181156], ["antigravity", "test-model", 11]]);
+  });
+
+  check("回退用量：另一进程在续聊钩子前取消，只记本次增量", isolated, async (t) => {
+    const f = fixture(t, retryReview);
+    await f.start({ nativeLogs: true, usage: nativeTokens(50, 1, 1), responses: [repeatReview] });
+    const previous = await f.ended();
+    assert.equal(previous.failure, null);
+    await f.start({ nativeLogs: true, beforeResumeHook: nativeTokens(13, 4, 2), timeout: true });
+    await until(() => readRows(previous.sessionFile).at(-1).input_tokens === 13);
+    await f.run("run", "cancel", f.task.id);
+    const run = await f.ended();
+    assert.equal(run.failure, "已取消");
+    assert.deepEqual(totals(run), [["antigravity", neon, 17]]);
+    assert.doesNotMatch(readFileSync(join(runDir(f.root, run), "worker.log"), "utf8"), /无法从本次 Antigravity 日志确认新对话/);
+  });
+
+  check("回退用量：另一进程取消新会话，已结束的续聊不丢失", isolated, async (t) => {
+    const f = fixture(t, retryReview);
+    await f.start({ nativeLogs: true, usage: nativeTokens(50, 1, 1), responses: [repeatReview] });
+    const previous = await f.ended();
+    assert.equal(previous.failure, null);
+    await f.start({ nativeLogs: true, beforeResumeHook: nativeTokens(13, 4, 2), usage: nativeTokens(7, 4, 1), pauseAfterStart: true });
+    const locator = join(runDir(f.root, lastRun(f.root, f.task)), "session-file.txt");
+    await until(() => existsSync(locator) && readRows(readFileSync(locator, "utf8")).at(-1).input_tokens === 7);
+    await f.run("run", "cancel", f.task.id);
+    const run = await f.ended();
+    assert.equal(run.failure, "已取消");
+    assert.deepEqual(totals(run), [["antigravity", neon, 28]]);
+  });
+
+  check("回退用量：M3 逐次结算与 Pi 重复登记", isolated, async (t) => {
+    const f = fixture(t, retryReview);
+    // 历史基数只保留汇总数，六笔新增则按原响应的输入、输出和步骤号重放。
+    const cases = [
+      [624476, 624476],
+      [2780668, 2780668],
+      [4382851, 4382851],
+      [1461541, 1461541],
+      [0, 185025, nativeTokens(160046, 469, 56), nativeTokens(22771, 1739, 1)],
+      [1468717, 1468717],
+      [2300482, 2300482],
+      [1572274, 1753430, nativeTokens(180726, 430, 62)],
+      [345331, 490757, nativeTokens(145135, 291, 44)],
+      [227657, 273973, nativeTokens(45172, 1144, 25)],
+      [4006614, 4006614],
+      [2125695, 2371729, nativeTokens(245320, 714, 90)],
+      [5376745, 5376745],
+    ];
+    const settled = [];
+    for (const [base, , beforeResumeHook, beforeStartHook] of cases) {
+      const timeout = Boolean(beforeStartHook && process.env.KNIT_TEST_AGY_TIMEOUT === "1");
+      await f.start({ nativeLogs: true, beforeResumeHook, beforeStartHook, timeout, usage: nativeTokens(base, 0, 1),
+        responses: [repeatReview] }, ...(beforeResumeHook ? [] : ["--fresh"]));
+      if (timeout) await f.run("run", "wait", f.task.id, "--timeout", "80");
+      const run = await f.ended();
+      if (beforeStartHook) {
+        assert.equal(run.sessionFile, null);
+        assert.equal(run.resumeId, null);
+        assert.match(run.failure, timeout ? /30 秒内未收到客户端事件/ : /窗格关掉了/);
+        if (timeout) assert.match(readFileSync(join(runDir(f.root, run), "worker.log"), "utf8"), /等待 Antigravity 确认恢复的原生对话超时/);
+      } else {
+        assert.equal(run.failure, null);
+        assert.equal(run.verdict, "changes_requested");
+      }
+      settled.push(run);
+    }
+    const { runs } = JSON.parse(readFileSync(join(f.root, f.task.dir, "record.json"), "utf8"));
+    assert.deepEqual(runs, settled);
+    const sum = (groups) => groups.reduce((total, group) => total + group.usage.totalTokens, 0);
+    const files = f.transcripts().map((path) => join(path, ".system_generated/logs/transcript_full.jsonl"));
+    assert.equal(files.length, 13);
+    const native = files.flatMap((file) => collectRunUsage(f.root, f.dir, { agent: "antigravity" }, file));
+    assert.equal(sum(native), 27477008);
+    const entries = [];
+    const pi = { appendUsage: (group) => entries.push({ type: "usage", ...group }) };
+    const manager = { getEntries: () => entries };
+    appendBatchUsage(pi, manager, f.task.id, runs);
+    appendBatchUsage(pi, manager, f.task.id, runs);
+    const recorded = runs.flatMap((run) => run.usage ?? []);
+    t.diagnostic(`原生 ${sum(native)}，执行记录 ${sum(recorded)}，Pi ${sum(entries)}`);
+    assert.deepEqual(entries.map(({ note, usage }) => [note, usage.totalTokens]), runs.flatMap((run) =>
+      (run.usage ?? []).map(({ usage }) => [`${f.task.id} review ${run.id}`, usage.totalTokens])));
+    assert.deepEqual(runs.map(totals), cases.map(([, expected]) => [["antigravity", neon, expected]]));
+    const before = cases.reduce((total, [base]) => total + base, 0);
+    assert.equal(before, 26673051);
+    assert.equal(sum(recorded) - before, 803957);
+    assert.equal(sum(entries), 27477008);
+  });
 
   check("沙箱内的 agy --version 按数值检查最低版本，并保留失败诊断", isolated, (t) => {
     const f = fixture(t);

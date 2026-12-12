@@ -35,12 +35,15 @@ export default function paneWorker(pi: Pi): void {
   const declared = JSON.parse(process.env.KNIT_PANE_REPORT!) as Record<string, ReportFieldType>;
   const resume = process.env.KNIT_PANE_RESUME ? JSON.parse(process.env.KNIT_PANE_RESUME) as AgentLaunch["resume"] : undefined;
   const model = process.env.KNIT_PANE_MODEL!;
-  const pending: { resolve?: (result: AgentResult) => void; cursor: number } = { cursor: 0 };
+  const pending: { resolve?: (result: AgentResult) => void; cursor?: number } = {};
 
   pi.on("session_start", (event, ctx) => {
     if (event.reason !== "startup") return;
     const createSession = (): AgentSession => ({
-      get sessionFile() { return ctx.sessionManager.getSessionFile() ?? null; },
+      get sessionFile() {
+        // Pi 在首条消息发出前就分配路径，模型不可用时不会创建新转录。
+        return !resume && pending.cursor === undefined ? null : ctx.sessionManager.getSessionFile() ?? null;
+      },
       get resumeId() { return verifiedPiResumeId(this.sessionFile, ctx.sessionManager.getSessionId()); },
       async start() {
         if (resume && resume.resumeId !== this.resumeId) return { resumeFailure: "Pi 窗格未打开指定的原生会话" };

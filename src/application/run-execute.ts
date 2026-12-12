@@ -1,7 +1,7 @@
 /** Knit 共用执行入口：Worktree 中启动客户端，优先窗格、回退后台，最后结算执行。 */
 import { RUN_FILES, RUNS_DIR } from "../contracts/task.js";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import timers from "node:timers/promises";
 import { logSessionMode, logWorkerError, readSessionFile, SESSION_FILE_LOCATOR } from "./run-files.js";
 import type { AgentAdapter, AgentLaunch, AgentRegistry, AgentSession, PaneHost, PaneOptions } from "../contracts/agent.js";
@@ -12,7 +12,7 @@ import { recordedProcess } from "../infrastructure/process.js";
 import { atomicWrite } from "../infrastructure/fs.js";
 import { registerPane, stopPaneProcesses } from "./run-control.js";
 import { finishRun } from "./run-finish.js";
-import { rememberUsageStart } from "./run-usage.js";
+import { closeUsage, rememberUsageStart } from "./run-usage.js";
 import { findTask } from "./task-store.js";
 import { taskCheckout } from "./worktree.js";
 
@@ -67,6 +67,7 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
     await runAgentSession({ session: agent.createSession(attempt), resume: attempt.resume, declared: stage.report, dir: attempt.dir });
   const fresh = async (reason?: string) => {
     if (reason) {
+      closeUsage(dir);
       logSessionMode(dir, `已自动回退新会话（${reason}）`);
       // 两次尝试共用执行目录，上一会话的回执和清理错误只属于那次尝试。
       [RUN_FILES.paneFile, PANE_OUTCOME_FILE, SESSION_FILE_LOCATOR, ...(registration.attemptFiles ?? [])]
@@ -79,7 +80,13 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
   const issue = agent.checkResume ? agent.checkResume(resume.resumeId, launch.cwd) : "客户端不支持恢复";
   if (issue !== null) return fresh(issue);
 
-  if (run.agent === "pi") rememberUsageStart(launch.dir, resume.resumeId);
+  if (run.agent === "pi") rememberUsageStart(dir, resume.resumeId);
+  if (agent.resumeTranscript) {
+    const prior = stored.record.runs.findLast((item) => item.agent === run.agent && item.resumeId === resume.resumeId);
+    const file = prior?.sessionFile && !prior.sessionFile.endsWith("/session/agy.jsonl")
+      ? resolve(input.root, prior.sessionFile) : agent.resumeTranscript(resume.resumeId);
+    rememberUsageStart(dir, file, undefined, resume.resumeId);
+  }
   logSessionMode(launch.dir, "正在恢复原会话");
   const resumed = await execute({ ...launch, resume });
   const startupError = resumed.failure ?? "恢复启动失败";

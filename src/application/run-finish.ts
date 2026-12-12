@@ -13,7 +13,7 @@ import { reportedPaths } from "../domain/report.js";
 import { batchOf } from "../domain/progress.js";
 import { selectWorkflow, workflowPrompts, type WorkflowDefinition } from "../domain/workflow.js";
 import { atomicWrite } from "../infrastructure/fs.js";
-import { collectRunUsage } from "./run-usage.js";
+import { closeUsage, collectRunUsage } from "./run-usage.js";
 import { findTask, saveTask } from "./task-store.js";
 import { changesBetween, fingerprint, protectedChanges, takeSnapshot, type WorkspaceSnapshot } from "./workspace.js";
 import { taskCheckout } from "./worktree.js";
@@ -49,6 +49,7 @@ function finishAttempt(input: FinishRunInput, attemptsLeft: number, previousClea
   const stages = route instanceof Error ? [] : route.stages;
   const cwd = taskCheckout(root, stored.dir, stored.record.worktreeEnabled).path;
   const dir = join(root, RUNS_DIR, runId);
+  closeUsage(dir);
   const cleanupFailure = previousCleanupFailure === undefined
     ? cleanRun(input.agents[run.agent], cwd, dir)
     : previousCleanupFailure;

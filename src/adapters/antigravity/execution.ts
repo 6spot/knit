@@ -1,6 +1,6 @@
 import { RUN_FILES } from "../../contracts/task.js";
-import { SESSION_FILE_LOCATOR } from "../../application/run-files.js";
-import { spawn, type ChildProcess } from "node:child_process";
+import { logWorkerError, SESSION_FILE_LOCATOR } from "../../application/run-files.js";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -9,7 +9,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import type { AgentAdapter, AgentLaunch, AgentResult, AgentSession } from "../../contracts/agent.js";
 import { runPaneSession } from "../../application/run-execute.js";
-import { rememberUsageStart } from "../../application/run-usage.js";
+import { closeUsage, rememberUsageStart } from "../../application/run-usage.js";
 import { executorEnv, signalProcessGroup, withFileLock } from "../../infrastructure/process.js";
 import { atomicWrite } from "../../infrastructure/fs.js";
 import { AgyBroker } from "./broker.js";
@@ -20,6 +20,7 @@ import { type AgyObject, hasProtocolMarker, protocolErrorText, object, permissio
 const HOOK_TARGET = "agy-hooks.json";
 export const agyWorkspaceCopies = { [HOOKS]: HOOK_TARGET };
 const TEMP_PATH = "agy-temp-path";
+const NEW_SESSION = "new-session";
 export const CLEANUP_ERROR = "agy-cleanup-error";
 
 export class AntigravityExecutionAdapter implements AgentAdapter {
@@ -30,6 +31,8 @@ export class AntigravityExecutionAdapter implements AgentAdapter {
     const entry = lstatSync(join(homedir(), AGY_HOME_DIR, "conversations", `${resumeId}.db`), { throwIfNoEntry: false });
     return entry?.isFile() && entry.size > 0 ? null : "Antigravity 原生对话不存在或文件无效";
   }
+
+  resumeTranscript = transcriptPath;
 
   createSession(input: AgentLaunch): AgentSession {
     return new AgySession(input, agyExecutable(), false);
@@ -90,6 +93,43 @@ function updateHook(cwd: string, dir: string, install: boolean): void {
   }, () => { throw new Error(`无法取得 ${HOOKS} 的文件锁`); });
 }
 
+function transcriptPath(id: string): string {
+  return join(homedir(), AGY_HOME_DIR, "brain", id, ".system_generated/logs/transcript_full.jsonl");
+}
+
+function captureNewConversation(dir: string, temp: string): void {
+  try {
+    const log = readFileSync(join(temp, "cli.log"), "utf8");
+    const ids = new Set<string>();
+    let createdId: string | undefined;
+    let forwardedId: string | undefined;
+    for (const line of log.split(/\r?\n/)) {
+      const event = /^I\d{4} \d{2}:\d{2}:\d{2}\.\d{6} +\d+ (.+)$/.exec(line)?.[1];
+      if (!event) continue;
+      const creation = /^server\.go:\d+\] Created conversation (\S+) \(backend=\w+\)$/.exec(event)?.[1];
+      const forward = /^conversation_manager\.go:\d+\] Forwarding user message to conversation (\S+) \(items=\d+, media=\d+\)$/.exec(event)?.[1];
+      const id = creation ?? forward ?? /^conversation_manager\.go:\d+\] Streaming conversation (\S+)$/.exec(event)?.[1];
+      if (!id) continue;
+      ids.add(id);
+      createdId ??= creation;
+      forwardedId ??= forward;
+    }
+    const [id] = ids;
+    if (ids.size === 1 && id && id === createdId && id === forwardedId && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id) &&
+      ifPresent(() => readFileSync(join(dir, RUN_FILES.resumeIdFile), "utf8").trim()) !== id) {
+      const file = transcriptPath(id);
+      const entry = lstatSync(file);
+      const db = lstatSync(join(homedir(), AGY_HOME_DIR, "conversations", id + ".db"));
+      const created = statSync(temp).birthtimeMs;
+      if (db.isFile() && db.birthtimeMs >= created && entry.isFile() && entry.birthtimeMs >= created) {
+        rememberUsageStart(dir, file, 0, id);
+        return;
+      }
+    }
+  } catch { /* 专属日志或新转录可能未生成。 */ }
+  logWorkerError(dir, "无法从本次 Antigravity 日志确认新对话，用量可能不完整");
+}
+
 function removeAgyRuntime(cwd: string, dir: string): void {
   updateHook(cwd, dir, false);
   const locator = join(dir, TEMP_PATH);
@@ -97,6 +137,10 @@ function removeAgyRuntime(cwd: string, dir: string): void {
   if (path === undefined) return;
   const name = basename(path);
   const owned = path === `/private/tmp/${name}` && name.startsWith("knit-agy-");
+  if (owned && !existsSync(join(dir, SESSION_FILE_LOCATOR)) && existsSync(join(path, NEW_SESSION))) {
+    captureNewConversation(dir, path);
+  }
+  closeUsage(dir);
   if (owned && name.startsWith(COMMAND_TEMP_PREFIX)) {
     const problem = stopCommandProcesses(commandScope(path));
     if (problem !== null) {
@@ -146,6 +190,7 @@ class AgySession implements AgentSession {
     if (this.executable === null) return "找不到 agy";
     try {
       this.temp = mkdtempSync(`/private/tmp/${permits(this.input.capabilities, "exec") ? COMMAND_TEMP_PREFIX : "knit-agy-"}`);
+      if (!this.input.resume) writeFileSync(join(this.temp, NEW_SESSION), "");
       writeFileSync(join(this.input.dir, TEMP_PATH), this.temp, { mode: 0o600 });
       this.broker = new AgyBroker(this.input, join(this.temp, "tool.sock"), (event, payload) => this.hook(event, payload));
       await this.broker.start();
@@ -175,8 +220,6 @@ class AgySession implements AgentSession {
         ...(this.input.resume ? [] : [readFileSync(join(this.input.dir, RUN_FILES.systemFile), "utf8")]),
         TURN_INSTRUCTIONS, message,
       ].join("\n\n");
-      this.startupTimer = setTimeout(() => this.startupError(this.input.resume ? "等待 Antigravity 确认恢复的原生对话超时" :
-        "Antigravity 启动后 30 秒内未收到客户端事件，请检查 agy 登录状态和启动日志"), 30_000);
       this.launch(first);
       if (!this.pane) this.send(first);
     } else if (this.pane) {
@@ -261,7 +304,15 @@ class AgySession implements AgentSession {
       cli: { home: homedir(), temporary: this.temp!, external: permits(this.input.capabilities, "external") },
       network: true, write: permits(this.input.capabilities, "write") });
     const env = Object.fromEntries(Object.entries(executorEnv()).filter(([key]) => !key.startsWith("PI_")));
-    const child = spawn(SANDBOX, ["-p", profile, this.executable!, "--settings", join(this.temp!, AGY_SETTINGS),
+    const logArgs: string[] = [];
+    if (!this.input.resume) {
+      const help = spawnSync(SANDBOX, ["-p", "(version 1)(allow default)(deny file-write*)(deny network*)", this.executable!, "--help"],
+        { cwd: this.input.cwd, env, encoding: "utf8", timeout: 5000 });
+      if (help.status === 0 && /^\s*--log-file(?:\s|$)/m.test(help.stdout + help.stderr)) logArgs.push("--log-file", join(this.temp!, "cli.log"));
+    }
+    this.startupTimer = setTimeout(() => this.startupError(this.input.resume ? "等待 Antigravity 确认恢复的原生对话超时" :
+      "Antigravity 启动后 30 秒内未收到客户端事件，请检查 agy 登录状态和启动日志"), 30_000);
+    const child = spawn(SANDBOX, ["-p", profile, this.executable!, "--settings", join(this.temp!, AGY_SETTINGS), ...logArgs,
       ...(this.input.resume ? ["--conversation", this.input.resume.resumeId] : []),
       ...(this.input.model === null ? [] : [`--model=${this.input.model}`]),
       ...(this.input.thinking === null ? [] : [`--effort=${this.input.thinking}`]),
@@ -388,8 +439,8 @@ class AgySession implements AgentSession {
         this.nativeFile = file;
         this.transcriptCursor = this.input.resume && initialEvent && existsSync(file)
           ? statSync(file).size : 0;
-        if (this.pane && (initialEvent || !this.input.resume)) {
-          rememberUsageStart(this.input.dir, file, this.transcriptCursor);
+        if (initialEvent || !this.input.resume) {
+          rememberUsageStart(this.input.dir, file, this.transcriptCursor, this.conversationId ?? undefined);
         }
       }
     }

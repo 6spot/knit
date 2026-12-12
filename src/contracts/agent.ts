@@ -31,6 +31,8 @@ export interface AgentSession {
 export interface AgentAdapter {
   /** 返回原生恢复不可用的原因。缺省表示客户端不支持。 */
   checkResume?(resumeId: string, cwd: string): string | null;
+  /** 上次只保留后台事件流时，从原生对话定位续聊转录。 */
+  resumeTranscript?(resumeId: string): string;
   createSession(input: AgentLaunch): AgentSession;
   /** 交互客户端的完整启动命令；不支持交互时返回 null。 */
   paneCommand(input: AgentLaunch): readonly string[] | null;
