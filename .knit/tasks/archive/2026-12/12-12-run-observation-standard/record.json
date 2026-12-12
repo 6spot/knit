@@ -1,0 +1,8 @@
+{
+  "confirmedDigest": "efbae5924b9833ae8db22bb196941b40e7700ddc7557268960430554f2e7c171",
+  "changedPaths": [
+    ".knit/standards/run-observation.md"
+  ],
+  "runs": [],
+  "authorization": "用户已确认整理规范，随后明确要求「那就将最新版的提交归档，然后全局安装一下。」本次交付其确认的本仓库领域规范和对应任务记录，仅本地提交归档。"
+}
