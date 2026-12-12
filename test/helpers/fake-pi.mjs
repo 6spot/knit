@@ -85,6 +85,7 @@ async function onPrompt(id, message) {
   log({ message });
   if (script.exitOnPrompt) process.exit(1);
   respond(id);
+  send({ type: "message_start", message: { role: "user", content: message } });
   retryMessages.forEach((message, index) => {
     send({ type: "message_end", message });
     send({
@@ -144,6 +145,7 @@ if (!args.includes("--mode")) {
     pending = null;
     log({ message });
     branch.push({ type: "message", message: { role: "user", content: message } });
+    handlers.message_start?.({ type: "message_start", message: branch.at(-1).message }, ctx);
     if (aborted) {
       branch.push({ type: "message", message: { role: "assistant", content: [], stopReason: "aborted" } });
       handlers.agent_settled({ aborted: true }, ctx);

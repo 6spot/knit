@@ -1,0 +1,226 @@
+{
+  "confirmedDigest": "a32e152fa8bbe5d1019a1839b397b97756d77f5d4a903a1a53378014067264a9",
+  "worktreeEnabled": true,
+  "changedPaths": [
+    "docs/AGENT-INTEGRATION.md",
+    "docs/design/DESIGN.md",
+    "test/antigravity.test.mjs",
+    "test/bridge-run.test.mjs",
+    "test/bridge.test.mjs",
+    "test/helpers/fake-agy.mjs",
+    "test/helpers/fake-pi.mjs",
+    "test/run-pane.test.mjs"
+  ],
+  "runs": [
+    {
+      "id": "r-105fefcf1349",
+      "stage": "implement",
+      "agent": "pi",
+      "startedAt": "2026-12-12T05:19:10.959Z",
+      "endedAt": "2026-12-12T05:28:47.634Z",
+      "verdict": null,
+      "failure": "执行者被中止",
+      "requirementDigest": "a32e152fa8bbe5d1019a1839b397b97756d77f5d4a903a1a53378014067264a9",
+      "changedPaths": [],
+      "sessionFile": ".knit/.runtime/runs/r-105fefcf1349/session/2026-12-12T05-19-11-213Z_40181634-e239-402d-bf8d-f5b0853e074f.jsonl",
+      "resumeId": "/Users/me/IdeaProjects/knit/.knit/.runtime/runs/r-105fefcf1349/session/2026-12-12T05-19-11-213Z_40181634-e239-402d-bf8d-f5b0853e074f.jsonl",
+      "usage": [
+        {
+          "provider": "magpie",
+          "model": "remote/group/astra",
+          "usage": {
+            "input": 976722,
+            "output": 12096,
+            "cacheRead": 930048,
+            "cacheWrite": 0,
+            "reasoning": 2846,
+            "totalTokens": 1918866,
+            "cost": {
+              "input": 7.813775999999999,
+              "output": 0.48383999999999994,
+              "cacheRead": 0.3720192000000003,
+              "cacheWrite": 0,
+              "total": 8.669635199999998,
+              "totalFromProvider": false
+            }
+          }
+        },
+        {
+          "provider": "Tools",
+          "model": "summaries",
+          "usage": {
+            "input": 37301,
+            "output": 3452,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 1273,
+            "totalTokens": 40753,
+            "cost": {
+              "input": 0.00559515,
+              "output": 0.0020711999999999996,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0.00766635,
+              "totalFromProvider": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "r-3d4052cbb066",
+      "stage": "implement",
+      "agent": "pi",
+      "startedAt": "2026-12-12T05:29:45.494Z",
+      "endedAt": "2026-12-12T05:36:42.441Z",
+      "verdict": null,
+      "failure": "执行者被中止",
+      "requirementDigest": "a32e152fa8bbe5d1019a1839b397b97756d77f5d4a903a1a53378014067264a9",
+      "changedPaths": [
+        "src/adapters/antigravity/activity.ts",
+        "src/adapters/antigravity/broker.ts",
+        "src/adapters/antigravity/execution.ts",
+        "src/adapters/pi/bridge-context.ts",
+        "src/adapters/pi/bridge-monitor.ts",
+        "src/adapters/pi/bridge-tools.ts",
+        "src/adapters/pi/bridge.ts",
+        "src/adapters/pi/connection.ts",
+        "src/adapters/pi/execution.ts",
+        "src/adapters/pi/pane-worker.ts",
+        "src/adapters/pi/runtime.ts",
+        "src/application/host-command.ts",
+        "src/application/run-activity.ts",
+        "src/application/run-execute.ts",
+        "src/contracts/agent.ts",
+        "test/host-command.test.mjs"
+      ],
+      "sessionFile": ".knit/.runtime/runs/r-105fefcf1349/session/2026-12-12T05-19-11-213Z_40181634-e239-402d-bf8d-f5b0853e074f.jsonl",
+      "resumeId": "/Users/me/IdeaProjects/knit/.knit/.runtime/runs/r-105fefcf1349/session/2026-12-12T05-19-11-213Z_40181634-e239-402d-bf8d-f5b0853e074f.jsonl",
+      "usage": [
+        {
+          "provider": "magpie",
+          "model": "remote/group/astra",
+          "usage": {
+            "input": 39176,
+            "output": 9922,
+            "cacheRead": 1277056,
+            "cacheWrite": 0,
+            "reasoning": 735,
+            "totalTokens": 1326154,
+            "cost": {
+              "input": 0.313408,
+              "output": 0.3968799999999999,
+              "cacheRead": 0.5108224,
+              "cacheWrite": 0,
+              "total": 1.2211104000000004,
+              "totalFromProvider": false
+            }
+          }
+        },
+        {
+          "provider": "Tools",
+          "model": "summaries",
+          "usage": {
+            "input": 16276,
+            "output": 10081,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 4098,
+            "totalTokens": 26357,
+            "cost": {
+              "input": 0.0024414,
+              "output": 0.0060485999999999995,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0.008490000000000001,
+              "totalFromProvider": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "r-c18d1e5d2a47",
+      "stage": "implement",
+      "agent": "pi",
+      "startedAt": "2026-12-12T05:55:36.858Z",
+      "endedAt": "2026-12-12T05:57:17.676Z",
+      "verdict": null,
+      "failure": null,
+      "requirementDigest": "a32e152fa8bbe5d1019a1839b397b97756d77f5d4a903a1a53378014067264a9",
+      "changedPaths": [],
+      "sessionFile": ".knit/.runtime/runs/r-c18d1e5d2a47/session/2026-12-12T05-55-37-254Z_50341c3c-d8dd-4654-8ed3-8e766f92d2d3.jsonl",
+      "resumeId": "/Users/me/IdeaProjects/knit/.knit/.runtime/runs/r-c18d1e5d2a47/session/2026-12-12T05-55-37-254Z_50341c3c-d8dd-4654-8ed3-8e766f92d2d3.jsonl",
+      "usage": [
+        {
+          "provider": "magpie",
+          "model": "remote/group/astra",
+          "usage": {
+            "input": 24780,
+            "output": 4042,
+            "cacheRead": 115072,
+            "cacheWrite": 0,
+            "reasoning": 40,
+            "totalTokens": 143894,
+            "cost": {
+              "input": 0.19824000000000003,
+              "output": 0.16168,
+              "cacheRead": 0.0460288,
+              "cacheWrite": 0,
+              "total": 0.4059488,
+              "totalFromProvider": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "r-fed90300834c",
+      "stage": "review",
+      "agent": "antigravity",
+      "startedAt": "2026-12-12T05:57:18.954Z",
+      "endedAt": "2026-12-12T05:57:49.661Z",
+      "verdict": null,
+      "failure": "Antigravity 启动后 30 秒内未收到客户端事件，请检查 agy 登录状态和启动日志",
+      "requirementDigest": "a32e152fa8bbe5d1019a1839b397b97756d77f5d4a903a1a53378014067264a9",
+      "changedPaths": [],
+      "sessionFile": null,
+      "resumeId": null
+    },
+    {
+      "id": "r-ea87555e4a22",
+      "stage": "review",
+      "agent": "antigravity",
+      "startedAt": "2026-12-12T05:58:29.897Z",
+      "endedAt": "2026-12-12T06:06:23.485Z",
+      "verdict": "pass",
+      "failure": null,
+      "requirementDigest": "a32e152fa8bbe5d1019a1839b397b97756d77f5d4a903a1a53378014067264a9",
+      "changedPaths": [],
+      "sessionFile": ".knit/.runtime/runs/r-ea87555e4a22/session/agy.jsonl",
+      "resumeId": "e5e5ab6f-7d1b-48a9-a676-d7d447f87954",
+      "usage": [
+        {
+          "provider": "antigravity",
+          "model": "gemini-4-neon-high",
+          "usage": {
+            "input": 168677,
+            "output": 41181,
+            "cacheRead": 2372633,
+            "cacheWrite": 0,
+            "totalTokens": 2582491,
+            "reasoning": 29294,
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "authorization": "用户已全权授权该组五项按依赖顺序完成开发、验证、独立审查和逐项交付，包含合并本地 main 和清理工作树及任务分支，不推送。"
+}

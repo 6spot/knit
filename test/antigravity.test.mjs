@@ -12,6 +12,8 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { AntigravityExecutionAdapter, cleanAgyRuntime } from "../dist/adapters/antigravity/execution.js";
+import { observeAttempt, readActivity } from "../dist/application/run-activity.js";
+import { AgyActivity } from "../dist/adapters/antigravity/activity.js";
 import { AgyBroker } from "../dist/adapters/antigravity/broker.js";
 import { transcriptTurn } from "../dist/adapters/antigravity/protocol.js";
 import { WORKSPACE_CONTROL, agyPreflight, commandSandboxProfile, sandboxProfile } from "../dist/adapters/antigravity/isolation.js";
@@ -1037,6 +1039,167 @@ test("Broker 回收未结束时仍能答复钩子，命令等待回收且可提�
   }
 });
 
+const regionError = "E1209 20:30:02.079873     347 executor.go:355] agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): User location is not supported for the API use.: FAILED_PRECONDITION";
+const configWarning = "W1209 20:30:39.605187     347 config.go:358] AICode request for fetch_config failed (PERMISSION_DENIED (code 403))";
+
+function activityState(dir) {
+  const attempt = readFileSync(join(dir, "current-attempt"), "utf8");
+  const file = join(dir, "activity-" + attempt + ".json");
+  return existsSync(file) && JSON.parse(readFileSync(file, "utf8"));
+}
+
+test("中途提醒只观察本次尝试的完整记录，恢复、旧转录、配置警告和重复错误分别处理", async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "knit-activity-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "cli.log");
+  const file = join(dir, "transcript_full.jsonl");
+  const row = (type, content, conversation_id = "current") => JSON.stringify({ type, conversation_id, content }) + "\n";
+  writeFileSync(file, row("USER_INPUT", "历史输入"));
+  const offset = fs.statSync(file).size;
+  t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
+  const watch = (id) => {
+    const observed = new AgyActivity(dir, id);
+    observed.conversation(file, offset, "current");
+    observed.dedicatedLog(dir);
+    return observed;
+  };
+  let old;
+  await observeAttempt(dir, async (attempt) => {
+    old = watch(attempt);
+    writeFileSync(log, [configWarning, "HandleUserInput called with text: " + regionError, "private-token", ""].join("\n"));
+    fs.appendFileSync(file, row("USER_INPUT", "无关输入", "other") + row("HEARTBEAT", regionError));
+    t.mock.timers.tick(318_800);
+    old.poll();
+    assert.deepEqual(activityState(dir), { last: "start", since: 100_000 });
+    assert.ok(!readActivity(dir).reason);
+    fs.appendFileSync(log, regionError);
+    old.poll();
+    assert.equal(activityState(dir).blocked, undefined);
+    fs.appendFileSync(log, "\n");
+    old.poll();
+    t.mock.timers.tick(29_999);
+    fs.appendFileSync(log, regionError + "\n" + configWarning + "\n");
+    old.poll();
+    assert.ok(!readActivity(dir).reason);
+    t.mock.timers.tick(1);
+    assert.match(readActivity(dir).reason, /HTTP 400/);
+    fs.appendFileSync(file, row("USER_INPUT", "继续"));
+    old.poll();
+    assert.deepEqual(activityState(dir), { last: "input", since: Date.now() });
+    fs.appendFileSync(log, regionError + "\n");
+    old.poll();
+    t.mock.timers.tick(20_000);
+    fs.appendFileSync(file, JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", content: "private-message" }) + "\n");
+    old.poll();
+    t.mock.timers.tick(316_500);
+    assert.deepEqual(activityState(dir), { last: "model", since: Date.now() - 316_500 });
+    assert.ok(!readActivity(dir).reason);
+    fs.appendFileSync(log, regionError + "\n");
+    fs.appendFileSync(file, row("USER_INPUT", "恢复"));
+    old.poll();
+    t.mock.timers.tick(31_000);
+    assert.ok(!readActivity(dir).reason, "同次检查已有恢复证据，不发送迟到的阻断提醒");
+    renameSync(log, log + ".old");
+    writeFileSync(log, regionError + "\n");
+    old.poll();
+    assert.equal(activityState(dir).blocked, undefined, "不读取被替换的专属日志");
+  });
+  assert.equal(existsSync(join(dir, "current-attempt")), false);
+  await observeAttempt(dir, async (attempt) => {
+    const fresh = new AgyActivity(dir, attempt);
+    fresh.step({ step_type: "agent_response", step_index: 4, text_delta: "private-message" });
+    t.mock.timers.tick(600_000);
+    old.record.progress("input");
+    assert.match(readActivity(dir).reason, /600 秒.*模型响应/);
+    fresh.record.command(true);
+    t.mock.timers.tick(610_000);
+    assert.ok(!readActivity(dir).reason);
+    fresh.record.command(false);
+    t.mock.timers.tick(599_999);
+    assert.ok(!readActivity(dir).reason);
+    t.mock.timers.tick(1);
+    assert.match(readActivity(dir).reason, /600 秒.*工具结果/);
+  });
+});
+
+test("Pi 等待 Rex 中的 agy，重复地区限制只唤醒一次，恢复后按原等待交回修改意见和用量", isolated, async (t) => {
+  const f = agyFixture(t, t, { rex: true });
+  const bridge = await loadBridge(t, f.root, { withUsage: true });
+  f.configure();
+  const gate = join(worktreeOf(f.root, f.task), "release");
+  process.env.KNIT_FAKE_AGY = JSON.stringify({ nativeLogs: true, wait: gate,
+    responses: ['KNIT_AGY_SUBMIT\n请修正\n```json\n{"verdict":"changes_requested"}\n```'],
+    usage: { input_tokens: 100, output_tokens: 10, cache_read_tokens: 0, thinking_tokens: 0, total_tokens: 110 },
+  });
+  const intervals = t.mock.method(globalThis, "setInterval");
+  const start = await bridge.tool("knit_run", { action: "start", taskId: f.task.id, step: true });
+  assert.equal(start.isError, undefined, start.content[0].text);
+  const run = lastRun(f.root, f.task);
+  const dir = runDir(f.root, run);
+  const check = intervals.mock.calls.find(({ arguments: args }) => args[1] === 5000).arguments[0];
+  try {
+    await until(() => existsSync(join(dir, "current-attempt")) && activityState(dir)?.last === "model");
+    const temp = readFileSync(join(dir, "agy-temp-path"), "utf8");
+    fs.appendFileSync(join(temp, "cli.log"), [regionError, regionError, configWarning, "private-token", ""].join("\n"));
+    const blocked = await until(() => activityState(dir).blocked);
+    let now = blocked + 29_999;
+    const clock = t.mock.method(Date, "now", () => now);
+    check();
+    assert.deepEqual(bridge.messages, []);
+    now++;
+    check();
+    now += 2_122_000;
+    check();
+    assert.equal(bridge.messages.length, 1);
+    const { message, options } = bridge.messages[0];
+    assert.deepEqual(options, { deliverAs: "steer", triggerTurn: true });
+    assert.equal(message.customType, "knit.run-stalled");
+    const doc = readFileSync(new URL("../docs/design/DESIGN.md", import.meta.url), "utf8");
+    const example = doc.split("### 9.2 等待期间的中途提醒")[1].split("[KNIT WAKE]\n")[1].split("\n```")[0];
+    assert.equal(message.content, example.replace("greet 支持自定义问候语", "加问候语").replaceAll("k-9f53fcd7cbe6", f.task.id).replaceAll("r-1c8db8635ae7", run.id));
+    assert.equal(lastRun(f.root, f.task).endedAt, null);
+    assert.deepEqual(bridge.entries.filter((e) => e.type === "usage"), []);
+    await bridge.fire("message_end", { message: { ...message, role: "custom" } });
+    await bridge.fire("session_compact", { reason: "manual" });
+    assert.equal(bridge.messages.length, 1);
+    clock.mock.restore();
+  } finally { writeFileSync(gate, ""); }
+  const finished = await f.ended();
+  assert.equal(finished.verdict, "changes_requested", finished.failure);
+  assert.equal(existsSync(join(dir, "current-attempt")), false);
+  await until(() => bridge.messages.length === 2);
+  check();
+  assert.deepEqual(bridge.messages.map(({ message }) => message.customType), ["knit.run-stalled", "knit.run-ended"]);
+  assert.equal(bridge.entries.filter((e) => e.type === "usage").length, 1);
+});
+
+test("agy 后台 stream-json 进展传给 Pi，未知错误只报静默，取消后不再补发", isolated, async (t) => {
+  const f = agyFixture(t, t);
+  const bridge = await loadBridge(t, f.root);
+  f.configure();
+  process.env.KNIT_FAKE_AGY = JSON.stringify({ wait: join(worktreeOf(f.root, f.task), "never"), streamStep: true });
+  const intervals = t.mock.method(globalThis, "setInterval");
+  const start = await bridge.tool("knit_run", { action: "start", taskId: f.task.id });
+  assert.equal(start.isError, undefined, start.content[0].text);
+  const run = lastRun(f.root, f.task);
+  const dir = runDir(f.root, run);
+  await until(() => existsSync(join(dir, "current-attempt")) && activityState(dir)?.last === "model");
+  const observed = activityState(dir);
+  assert.deepEqual(Object.keys(observed).sort(), ["last", "since"]);
+  const clock = t.mock.method(Date, "now", () => observed.since + 600_000);
+  const check = intervals.mock.calls.find(({ arguments: args }) => args[1] === 5000).arguments[0];
+  check();
+  assert.equal(bridge.messages.length, 1);
+  assert.match(bridge.messages[0].message.content, /600 秒.*模型响应/);
+  assert.doesNotMatch(bridge.messages[0].message.content, /HTTP|地区|private-message/);
+  clock.mock.restore();
+  const cancelled = await bridge.tool("knit_run", { action: "cancel", taskId: f.task.id });
+  assert.equal(cancelled.isError, undefined, cancelled.content[0].text);
+  await bridge.fire("session_compact", { reason: "manual" });
+  check();
+  assert.equal(bridge.messages.length, 1);
+});
+
 test("后台同一 stream 会话只补报一次，省略 agy 参数，run wait 通知原 Pi", isolated, async (t) => {
   const f = agyFixture(t, t, { tools: "all" });
   const bridge = await loadBridge(t, f.root, { withUsage: true, onMessage: (message, options) => {
@@ -1131,6 +1294,7 @@ test("直接取消结束 agy、同组命令和已脱离父进程的服务，结�
   t.after(() => { if (alive(service)) process.kill(service, "SIGKILL"); });
   assert.ok(alive(service));
   assert.ok(alive(pid));
+  assert.equal(activityState(runDir(f.root, lastRun(f.root, f.task))).command, true);
   const cancelled = await bridge.tool("knit_run", { action: "cancel", taskId: f.task.id });
   assert.match(cancelled.content[0].text, /已取消/);
   assert.equal((await f.ended()).failure, "已取消");
@@ -1871,14 +2035,23 @@ async function independentRuns(suite) {
     const f = fixture(t, { rex: true });
     const cwd = worktreeOf(f.root, f.task);
     const pidFile = join(cwd, "child.pid");
-    await f.start({ pathFromTool: true, tools: [{ name: "run_command", args: { Cwd: cwd, CommandLine: "/bin/sleep 60 & echo $! > child.pid; wait" } }] });
+    // 必须由关窗结束转发。默认 7 秒超时在高并发下可能先让假客户端交回成功报告。
+    await f.start({ pathFromTool: true, tools: [{ name: "run_command", timeoutMs: 60_000,
+      args: { Cwd: cwd, CommandLine: "/bin/sleep 60 & echo $! > child.pid; wait" } }] });
     const pid = await until(() => existsSync(pidFile) && Number(readFileSync(pidFile, "utf8")));
-    const file = readdirSync(join(f.dir, "layers"))[0];
+    const dir = runDir(f.root, lastRun(f.root, f.task));
+    const activity = activityState(dir);
+    assert.equal(activity.command, true);
+    assert.ok(!readActivity(dir, activity.since + 610_000).reason, "代理仍有活跃命令时不提醒静默");
+    assert.ok(alive(pid));
+    const [file] = readdirSync(join(f.dir, "layers"));
+    assert.ok(file, "关窗前客户端及命令仍在运行");
     execFileSync(join(f.dir, "rex"), ["--autostart=false", "api", "call", "-s", f.env.REX_BLOCK, "session.close_layer", JSON.stringify({
       layer_id: `layer:${file.slice(0, -5)}`,
     })], { env: f.env });
     const run = await f.ended();
     assert.match(run.failure, /窗格关掉了/);
+    assert.equal(existsSync(join(dir, "current-attempt")), false);
     assert.ok(!alive(pid));
     assert.ok(!existsSync(join(cwd, ".agents/hooks.json")));
     assert.deepEqual(f.transcripts(), [run.sessionFile]);

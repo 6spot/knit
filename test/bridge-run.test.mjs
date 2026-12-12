@@ -418,6 +418,152 @@ test("两个任务同时执行，直接和嵌套 Bash 只通知发起会话", as
   assert.equal(bridge.messages.length, 3);
 });
 
+async function stalledBridge(t, { parallel = false, onMessage } = {}) {
+  const { dir, bridge, outside } = await bridged(t, (outside) => ({ waitFor: join(outside, "release"), nativeSession: true, usage,
+    texts: [parallel ? '```json\n{"verdict":"pass"}\n```' : "正常返回"] }), { withUsage: true, onMessage });
+  const task = readyTask(dir);
+  if (parallel) writeFileSync(join(dir, ".knit/workflow.yaml"), ["version: 1", "workflows: {feature: {stages: [review]}}", "stages:", "  review:", "    tools: [read]",
+    "    executors: [{id: first, model: fake/fast}, {id: second, model: fake/slow}]", "    report: {verdict: [pass, changes_requested]}", ""].join("\n"));
+  const intervals = t.mock.method(globalThis, "setInterval");
+  const start = await bridge.tool("knit_run", { action: "start", taskId: task.id, step: true });
+  assert.equal(start.isError, undefined, text(start));
+  const release = () => writeFileSync(join(outside, "release"), "");
+  const runs = JSON.parse(readFileSync(join(dir, task.dir, "record.json"))).runs;
+  const check = intervals.mock.calls.find(({ arguments: args }) => args[1] === 5000).arguments[0];
+  const activity = runs.map((run) => {
+    const folder = join(dir, RUNS_DIR, run.id);
+    const file = () => join(folder, "activity-" + readFileSync(join(folder, "current-attempt"), "utf8") + ".json");
+    return { run, file, state: () => JSON.parse(readFileSync(file(), "utf8")) };
+  });
+  try {
+    await waitUntil(() => activity.every(({ state }) => {
+      try { return state().last === "input"; } catch { return false; }
+    }), "真实后台 RPC 的用户输入已登记");
+  } catch (error) { release(); throw error; }
+  const since = Math.max(...activity.map(({ state }) => state().since));
+  let now = since;
+  const clock = t.mock.method(Date, "now", () => now);
+  return { dir, bridge, task, activity, since, checkAt: (elapsed) => { now = since + elapsed; check(); },
+    finish: () => { clock.mock.restore(); release(); } };
+}
+
+test("后台 Pi 并行成员各自计时，压缩仅补发仍有效的提醒，恢复后可再提醒", async (t) => {
+  const { dir, bridge, task, activity, since, checkAt, finish } = await stalledBridge(t, { parallel: true });
+  try {
+    const [busy, quiet] = activity;
+    const progress = (item, elapsed) => writeFileSync(item.file(), JSON.stringify({ since: since + elapsed, last: "result" }));
+    const offset = quiet.state().since - since;
+    checkAt(318_800);
+    progress(busy, 500_000);
+    checkAt(599_999 + offset);
+    assert.deepEqual(bridge.messages, []);
+    checkAt(600_000 + offset);
+    const sent = bridge.messages[0];
+    assert.deepEqual(sent.options, steer);
+    assert.equal(sent.message.customType, "knit.run-stalled");
+    assert.ok(sent.message.content.includes(quiet.run.id));
+    assert.ok(!sent.message.content.includes(busy.run.id));
+    assert.match(sent.message.content, /600 秒.*用户输入/);
+    assert.doesNotMatch(sent.message.content, /HTTP|地区/);
+    await bridge.fire("session_compact", { reason: "threshold" });
+    assert.equal(bridge.messages.length, 1);
+    await bridge.fire("agent_settled", { aborted: false });
+    await bridge.fire("session_compact", { reason: "manual" });
+    assert.deepEqual(bridge.messages, [sent, sent]);
+    progress(quiet, 620_000);
+    progress(busy, 1_000_000);
+    checkAt(1_219_999);
+    assert.equal(bridge.messages.length, 2);
+    checkAt(1_220_000);
+    assert.equal(bridge.messages.length, 3);
+    assert.notEqual(bridge.messages[2].message.details.notificationId, sent.message.details.notificationId);
+    progress(quiet, 1_221_000);
+    await bridge.fire("agent_settled", { aborted: true });
+    assert.equal(bridge.messages.length, 3, "恢复后的旧停滞不补发");
+    assert.equal(waitersOf(task).length, 1);
+    assert.equal(lastRun(dir, task).endedAt, null);
+  } finally { finish(); }
+  await waitUntil(() => bridge.messages.some(({ message }) => message.customType === "knit.run-ended"), "整批审查结束通知");
+  checkAt(2_200_000);
+  assert.equal(bridge.messages.length, 4);
+  assert.equal(bridge.entries.filter((entry) => entry.type === "usage").length, 2);
+});
+
+test("取消未决时不抢发，取消失败后恢复提醒，成功后不补发", async (t) => {
+  const { dir, bridge, task, checkAt, finish } = await stalledBridge(t);
+  try {
+    const event = { toolName: "bash", toolCallId: "cancel", input: { command: "knit run cancel " + task.id } };
+    await bridge.fire("tool_call", event);
+    checkAt(700_000);
+    assert.deepEqual(bridge.messages, []);
+    await bridge.fire("tool_result", { ...event, content: [], isError: true });
+    checkAt(705_000);
+    assert.equal(bridge.messages.length, 1);
+    const cancel = await bridge.tool("knit_run", { action: "cancel", taskId: task.id });
+    assert.equal(cancel.isError, undefined, text(cancel));
+    await bridge.fire("session_compact", { reason: "manual" });
+    checkAt(2_161_000);
+    assert.equal(bridge.messages.length, 1);
+    assert.equal(lastRun(dir, task).failure, "已取消");
+    await waitUntil(() => !waitersOf(task).length, "取消清除等待进程");
+  } finally { finish(); }
+});
+
+test("活动文件读取和中途消息投递异常不吞掉原结束通知", async (t) => {
+  let rejected = 0;
+  const { bridge, activity, checkAt, finish } = await stalledBridge(t, { onMessage(message) {
+    if (message.customType === "knit.run-stalled") { rejected++; throw new Error("模拟提醒投递异常"); }
+  } });
+  try {
+    const file = activity[0].file();
+    const data = readFileSync(file);
+    writeFileSync(file, "{");
+    checkAt(700_000);
+    assert.equal(rejected, 0);
+    writeFileSync(file, data);
+    checkAt(705_000);
+    assert.equal(rejected, 1);
+    assert.deepEqual(bridge.messages, []);
+  } finally { finish(); }
+  await waitUntil(() => bridge.messages.length === 1, "原等待正常返回");
+  assert.equal(bridge.messages[0].message.customType, "knit.run-ended");
+  assert.equal(bridge.entries.filter((entry) => entry.type === "usage").length, 1);
+});
+
+test("连续推进进入审查后只核对当前成员，旧批次回调和已入账中途消息不再唤醒", async (t) => {
+  const { dir, bridge, outside } = await bridged(t, (outside) => ({ nativeSession: true, usage,
+    commands: [["cp", join(outside, "review.json"), join(outside, "script.json")]], texts: ["已实现"] }), { withUsage: true });
+  const task = readyTask(dir);
+  const gate = join(outside, "release");
+  writeFileSync(join(outside, "review.json"), JSON.stringify({ waitFor: gate, nativeSession: true, usage, texts: ['```json\n{"verdict":"pass"}\n```'] }));
+  const intervals = t.mock.method(globalThis, "setInterval");
+  const start = await bridge.tool("knit_run", { action: "start", taskId: task.id });
+  assert.equal(start.isError, undefined, text(start));
+  const runs = () => JSON.parse(readFileSync(join(dir, task.dir, "record.json"))).runs;
+  const check = intervals.mock.calls.find(({ arguments: args }) => args[1] === 5000).arguments[0];
+  try {
+    await waitUntil(() => runs()[1] && existsSync(join(dir, RUNS_DIR, runs()[1].id, "current-attempt")) &&
+      readFileSync(join(outside, "pi.jsonl"), "utf8").split("\n").filter((line) => line.startsWith('{"message"')).length === 2, "进入审查");
+    const [first, second] = runs();
+    assert.equal(first.stage, "implement");
+    assert.equal(second.stage, "review");
+    const future = Date.now() + 700_000;
+    const clock = t.mock.method(Date, "now", () => future);
+    check();
+    const [{ message }] = bridge.messages;
+    assert.ok(message.content.includes(second.id));
+    assert.ok(!message.content.includes(first.id));
+    bridge.switchBranch([...bridge.entries, { ...message, type: "custom_message" }]);
+    await bridge.fire("session_compact", { reason: "manual" });
+    assert.equal(bridge.messages.length, 1);
+    clock.mock.restore();
+  } finally { writeFileSync(gate, ""); }
+  await waitUntil(() => bridge.messages.length === 2, "连续推进结束");
+  check();
+  assert.deepEqual(bridge.messages.map(({ message }) => message.customType), ["knit.run-stalled", "knit.run-ended"]);
+  assert.deepEqual(bridge.entries.filter((e) => e.type === "usage").map((e) => e.note), runs().map((r) => task.id + " " + r.stage + " " + r.id));
+});
+
 test("并行审查结束后通知一次，裁决用 stage 指定实现环节", async (t) => {
   const { dir, bridge, outside, task } = await notificationBridge(t, () => ({ nativeSession: true, usage, texts: ['```json\n{"verdict":"pass"}\n```'] }));
   const gate = join(outside, "release");
@@ -629,13 +775,15 @@ test("会话关闭停止等待和计时，重开时从已选任务上下文恢�
   const started = await bridge.tool("knit_run", { action: "start", step: true, taskId: task.id });
   assert.equal(started.isError, undefined, text(started));
   await waitUntil(() => waitersOf(task).length === 1 && statusText(dir, task).includes("正在跑:"), "桥接等待执行中的任务");
-  assert.deepEqual(intervals.mock.calls.map((call) => call.arguments[1]), [80, 15_000]);
-  assert.deepEqual(intervals.mock.calls.map((call) => call.result.hasRef()), [false, false]);
+  assert.deepEqual(intervals.mock.calls.map((call) => call.arguments[1]), [5000, 80, 15_000]);
+  assert.deepEqual(intervals.mock.calls.map((call) => call.result.hasRef()), [false, false, false]);
   await bridge.fire("session_shutdown", { reason: "reload" });
   assert.deepEqual(bridge.widgets.at(-1), ["knit", undefined]);
   assert.equal(bridge.widgetRender(), undefined);
   const clearedTimers = cleared.mock.calls.map((call) => call.arguments[0]);
   for (const call of intervals.mock.calls) assert.ok(clearedTimers.includes(call.result));
+  intervals.mock.calls[0].arguments[0]();
+  assert.deepEqual(bridge.messages, []);
   const afterClose = bridge.widgets.length;
   const rendersAfterClose = bridge.widgetRenders;
   intervals.mock.restore();

@@ -808,7 +808,7 @@ test("Pi 实际卡片显示一次唤醒标题，并完整渲染通知正文", as
   const loaded = await loadExtensions([join(dir, BRIDGE)], dir);
   assert.deepEqual(loaded.errors, []);
   const renderers = loaded.extensions[0].messageRenderers;
-  assert.deepEqual([...renderers.keys()], ["knit.run-ended"]);
+  assert.deepEqual([...renderers.keys()], ["knit.run-ended", "knit.run-stalled"]);
   initTheme("dark");
   const id = "k-9f53fcd7cbe6";
   const fixture = (file) => readFileSync(new URL(`./fixtures/pi-notice/${file}`, import.meta.url), "utf8");
@@ -830,9 +830,11 @@ test("Pi 实际卡片显示一次唤醒标题，并完整渲染通知正文", as
   const notice = await received.promise;
   assert.equal(notice.content, `任务：${id}\n执行：尚未收到执行结果。\n主会话下一步：运行 knit run status ${id} 核对任务状态。\n等待命令报错：没有任务 ${id}；用 knit task list 查看现有任务`);
   const parts = completed.split("\n").map((line) => ({ type: "text", text: line }));
-  for (const content of [completed, notice.content, parts]) {
+  const stalled = doc.split("### 9.2 等待期间的中途提醒")[1].match(/```text\n\[KNIT WAKE\]\n([^]*?)\n```/)[1];
+  for (const content of [completed, notice.content, parts, stalled]) {
     const body = typeof content === "string" ? content : completed;
-    const message = { role: "custom", ...notice, content, timestamp: 0 };
+    const customType = content === stalled ? "knit.run-stalled" : notice.customType;
+    const message = { role: "custom", ...notice, customType, content, timestamp: 0 };
     const card = new CustomMessageComponent(message, renderers.get(message.customType));
     const visible = (width) => card.render(width).map((line) => stripVTControlCharacters(line).trimEnd()).join("\n").trim();
     assert.deepEqual(visible(180).split("\n").map((line) => line.trimStart()), ["[KNIT WAKE]", ...body.split("\n")]);

@@ -125,7 +125,7 @@ function tools() {
         const client = spawn(entry, [], { env: { ...process.env, KNIT_AGY_REQUEST: assignment.split("=")[1] }, stdio: "ignore" });
         return { decision: result.decision, pid: client.pid };
       }
-      const command = spawnSync("/bin/sh", ["-c", result.overwrite.CommandLine], { encoding: "utf8", timeout: 7000 });
+      const command = spawnSync("/bin/sh", ["-c", result.overwrite.CommandLine], { encoding: "utf8", timeout: spec.timeoutMs ?? 7000 });
       return { decision: result.decision, stdout: command.stdout, stderr: command.stderr, code: command.status };
     }
     try {
@@ -184,6 +184,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line).message.content;
   messages.push(message);
   turn(message);
+  if (script.streamStep) emit({ event: "step_update", conversation_id: conversationId, step_update: {
+    conversation_id: conversationId, step_index: 1, step_type: "agent_response", text_delta: "private-message", state: "RUNNING",
+  } });
   if (script.wait) while (!existsSync(script.wait)) await sleep(30);
   if (messages.length === 1) tools();
   if (script.long) {

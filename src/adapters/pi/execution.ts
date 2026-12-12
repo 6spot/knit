@@ -7,6 +7,7 @@ import type { AgentAdapter, AgentLaunch, AgentResult, AgentSession } from "../..
 import type { ToolCapability } from "../../contracts/workflow.js";
 import { modelFailure } from "../../domain/report.js";
 import { inspectNativeSessionFile, piResumeSystemPrompt, verifiedPiResumeId } from "./native-file.js";
+import { activityRecorder } from "../../application/run-activity.js";
 import { interactivePiCommand, PiAgentRuntime, type PiRuntimeOptions } from "./runtime.js";
 
 const BUILTIN_TOOLS = {
@@ -39,7 +40,7 @@ export class PiExecutionAdapter implements AgentAdapter {
   }
 
   createSession(input: AgentLaunch): AgentSession {
-    return new PiExecutionSession(new PiAgentRuntime(this.options(input)), input.resume?.resumeId);
+    return new PiExecutionSession(new PiAgentRuntime({ ...this.options(input), onEvent: piActivity(input.dir, input.attemptId) }), input.resume?.resumeId);
   }
 
   paneCommand(input: AgentLaunch): readonly string[] {
@@ -48,6 +49,7 @@ export class PiExecutionAdapter implements AgentAdapter {
       extensionPaths: [fileURLToPath(new URL("./pane-worker.js", import.meta.url))],
     }, {
       KNIT_PANE_DIR: input.dir,
+      KNIT_PANE_ATTEMPT: input.attemptId ?? "",
       KNIT_PANE_MODEL: input.model!,
       KNIT_PANE_REPORT: JSON.stringify(input.report),
       KNIT_PANE_RESUME: input.resume ? JSON.stringify(input.resume) : "",
@@ -95,6 +97,20 @@ class PiExecutionSession implements AgentSession {
   }
 
   async stop(): Promise<void> { await this.runtime.dispose(); }
+}
+
+export const activityEvents = ["message_start", "message_update", "message_end", "tool_execution_start", "tool_execution_end"] as const;
+
+export function piActivity(dir: string, attempt?: string) {
+  const activity = activityRecorder(dir, attempt);
+  return (event: { type: string; message?: unknown }) => {
+    if (event.type === "tool_execution_start") activity.progress("tool");
+    if (event.type === "tool_execution_end") activity.progress("result");
+    if (event.type !== "message_start" && event.type !== "message_update" && event.type !== "message_end") return;
+    const message = event.message as { role?: string; stopReason?: string } | undefined;
+    if (message?.role === "user" && event.type === "message_start") activity.progress("input");
+    if (message?.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted" && event.type !== "message_start") activity.progress("model");
+  };
 }
 
 function runtimeTools(capabilities: readonly ToolCapability[] | null): Pick<PiRuntimeOptions, "capabilities" | "tools" | "toolAdditions" | "excludeTools"> {

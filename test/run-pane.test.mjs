@@ -439,6 +439,9 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
 
     const run = await start(rex, dir, task);
     await waitUntil(() => rex.piLog().some((line) => line.notify !== undefined), "扩展提示执行者被中止");
+    const activityDir = join(dir, RUNS_DIR, run.id);
+    const attempt = readFileSync(join(activityDir, "current-attempt"), "utf8");
+    assert.equal(JSON.parse(readFileSync(join(activityDir, `activity-${attempt}.json`), "utf8")).last, "input");
     await sleep(300);
 
     assert.equal(lastRun(dir, task).endedAt, null);
@@ -449,6 +452,7 @@ test("独立窗格中的派发、续聊与补报", { concurrency: 6 }, async (su
     writeFileSync(resume, "");
     const ended = await finished(dir, task, run.id);
     assert.equal(ended.failure, null);
+    assert.equal(existsSync(join(activityDir, "current-attempt")), false);
     assert.equal(readFileSync(join(dir, RUNS_DIR, run.id, "report.md"), "utf8"), "接着做完了。");
     assert.equal(rex.piLog().filter((line) => line.args !== undefined).length, 1);
     assert.equal(ended.sessionFile, `${RUNS_DIR}/${run.id}/session/fake.jsonl`);

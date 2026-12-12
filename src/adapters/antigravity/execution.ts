@@ -1,4 +1,5 @@
 import { RUN_FILES } from "../../contracts/task.js";
+import { AgyActivity } from "./activity.js";
 import { logWorkerError, SESSION_FILE_LOCATOR } from "../../application/run-files.js";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -188,12 +189,15 @@ class AgySession implements AgentSession {
   private readonly backgroundResponses = new Map<number, { text: string; done: boolean }>();
   private denied: readonly unknown[] = [];
   private transcriptCursor = 0;
+  private readonly activity: AgyActivity;
+  private activityTimer?: NodeJS.Timeout;
   private closing: Promise<void> | null = null;
   private readonly input: AgentLaunch;
   private readonly original: AgentLaunch;
 
   constructor(input: AgentLaunch, private readonly executable: string | null, private readonly pane: boolean) {
     this.original = input;
+    this.activity = new AgyActivity(input.dir, input.attemptId);
     this.input = { ...input, cwd: realpathSync.native(input.cwd), root: realpathSync.native(input.root), dir: realpathSync.native(input.dir) };
   }
 
@@ -207,7 +211,7 @@ class AgySession implements AgentSession {
       this.temp = mkdtempSync(`/private/tmp/${permits(this.input.capabilities, "exec") ? COMMAND_TEMP_PREFIX : "knit-agy-"}`);
       if (!this.input.resume) writeFileSync(join(this.temp, NEW_SESSION), "");
       writeFileSync(join(this.input.dir, TEMP_PATH), this.temp, { mode: 0o600 });
-      this.broker = new AgyBroker(this.input, join(this.temp, "tool.sock"), (event, payload) => this.hook(event, payload));
+      this.broker = new AgyBroker(this.input, join(this.temp, "tool.sock"), (event, payload) => this.hook(event, payload), this.activity.record.command);
       await this.broker.start();
       this.writeSettings();
       const command = (event: string) => ({ type: "command", command: this.broker!.hookCommand(event), timeout: 10 });
@@ -251,6 +255,7 @@ class AgySession implements AgentSession {
   }
 
   private async close(): Promise<void> {
+    clearInterval(this.activityTimer);
     clearTimeout(this.startupTimer);
     this.stopReply?.resolve({});
     this.broker?.stop();
@@ -337,9 +342,13 @@ class AgySession implements AgentSession {
     ], { cwd: this.input.cwd, detached: !this.pane, env: { ...env, ...this.broker!.hookEnv,
       TMPDIR: this.temp!, AGY_CLI_DISABLE_AUTO_UPDATE: "true" }, stdio: this.pane ? "inherit" : "pipe" });
     this.child = child;
+    if (this.input.attemptId) {
+      if (logArgs.length) this.activity.dedicatedLog(this.temp!);
+      this.activityTimer = setInterval(() => this.activity.poll(), 1000).unref();
+    }
     const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
     this.exit = new Promise<void>((resolve) => {
-      const exited = () => { this.childExited = true; resolve(); };
+      const exited = () => { clearInterval(this.activityTimer); this.childExited = true; resolve(); };
       child.once("exit", exited);
       child.once("error", (error) => { exited(); this.startupError(`Antigravity 启动失败：${error.message}`); });
     });
@@ -460,6 +469,7 @@ class AgySession implements AgentSession {
       const error = protocolErrorText(object(step.tool_info)?.error);
       if (error) this.backgroundErrors.push(error);
     }
+    if (event.event === "step_update" && step) this.activity.step(step);
     if (event?.event === "step_update" && step?.step_type === "agent_response") this.recordBackgroundResponse(step);
     if (event.event !== "result") return;
     if (this.input.resume && !this.conversationId && !ranBeforeFailure) return this.startupError(error || "Antigravity 未确认原生对话 ID");
@@ -501,6 +511,11 @@ class AgySession implements AgentSession {
         }
       }
     }
+    if (this.pane && this.input.attemptId && this.conversationId && /^[\w-]+$/.test(this.conversationId)) {
+      const file = transcriptPath(this.conversationId);
+      if (file === this.nativeFile) this.activity.conversation(file, this.transcriptCursor, this.conversationId);
+    }
+    if (event === "PreToolUse") this.activity.record.progress("tool");
     if (!this.pane || event !== "Stop" || payload.fullyIdle !== true) return {};
     const reason = protocolErrorText(payload.error);
     const termination = typeof payload.terminationReason === "string" ? payload.terminationReason : "";

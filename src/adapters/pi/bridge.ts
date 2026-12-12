@@ -8,7 +8,7 @@ export { appendBatchUsage } from "./bridge-monitor.js";
 export async function registerPiBridge(pi: Pi, root: string, loadPiTui?: LoadPiTui): Promise<void> {
   const Text = await loadText(loadPiTui);
   if (Text && pi.registerMessageRenderer) {
-    pi.registerMessageRenderer("knit.run-ended", (message, { outputPad }, theme) => {
+    for (const type of ["knit.run-ended", "knit.run-stalled"] as const) pi.registerMessageRenderer(type, (message, { outputPad }, theme) => {
       const body = typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
       return new Text(`${theme.fg("customMessageLabel", "[KNIT WAKE]")}\n${body}`, outputPad, 1, (line) => theme.bg("customMessageBg", line));
     });

@@ -1,15 +1,18 @@
+import { join } from "node:path";
+import { readActivity } from "../../application/run-activity.js";
+import { recordedProcess } from "../../infrastructure/process.js";
 import { readRound } from "../../application/run-files.js";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { canSkipHostCommand, type RunAction } from "../../application/host-command.js";
 import { findTask } from "../../application/task-store.js";
-import { RUN_ID_PATTERN, type TaskRun } from "../../contracts/task.js";
+import { RUN_FILES, RUN_ID_PATTERN, RUNS_DIR, type TaskRun } from "../../contracts/task.js";
 import { batchOf } from "../../domain/progress.js";
 import type { Context, Pi, PiText, WidgetFactory } from "./bridge-context.js";
 import { startKnit, waitingHint, type CommandResult } from "./bridge-tools.js";
 
 export interface RunNotice {
-  customType: "knit.run-ended";
+  customType: "knit.run-ended" | "knit.run-stalled";
   details: { taskId: string; notificationId: string };
   content: string;
   display: true;
@@ -18,6 +21,7 @@ export interface RunNotice {
 interface PendingNotice {
   message: RunNotice;
   retried: boolean;
+  retryRequested?: boolean;
 }
 
 const steer = { deliverAs: "steer", triggerTurn: true } as const;
@@ -100,15 +104,19 @@ export function registerMonitor(pi: Pi, root: string, Text?: PiText) {
     }, { placement: "aboveEditor" });
     widget.timer = setInterval(() => refreshStatus(ui), 15_000).unref();
   };
-  const trackRun = (action: RunAction["action"] | "status", taskId: string) => {
+  const trackRun = (action: RunAction["action"] | "status", taskId: string, member = false) => {
     const batch = action === "cancel" ? waiting.get(taskId) : undefined;
     const cancel = batch && Promise.withResolvers<void>();
-    if (batch && cancel) batch.cancel = Promise.all([batch.cancel, cancel.promise]);
+    if (batch && cancel) {
+      const barrier = Promise.all([batch.cancel, cancel.promise]);
+      batch.cancel = barrier;
+      void barrier.then(() => { if (batch.cancel === barrier) delete batch.cancel; });
+    }
     return (ok: boolean, lines: string[] = [], ctx?: Context, needsReceipt = false) => {
       const receipt = ok && action === "start" ? parseDispatchReceipt(lines, taskId) : undefined;
       const success = ok && (!needsReceipt || (action === "start" ? !!receipt : lines.some((line) =>
         line.includes(`（${taskId}）的执行 `) || line.includes(`（${taskId}）的连续推进`))));
-      if (success && action === "cancel" && !session.closed && (!batch || waiting.get(taskId) === batch)) {
+      if (success && action === "cancel" && !member && !session.closed && (!batch || waiting.get(taskId) === batch)) {
         recordUsage(taskId);
         stopWaiting(waiting, taskId);
         if (widget.observed?.taskId === taskId) delete widget.observed;
@@ -120,7 +128,7 @@ export function registerMonitor(pi: Pi, root: string, Text?: PiText) {
         recordUsage(taskId);
         const charge = pi.appendUsage && ctx && usageForDispatch(root, pi, ctx, taskId, receipt);
         if (charge) usageByTask.set(taskId, charge);
-        notifyWhenEnded(root, pi, waiting, pending, taskId, receipt, () => refreshStatus(ctx?.ui), () => recordUsage(taskId));
+        notifyWhenEnded(root, pi, waiting, pending, taskId, receipt, ctx?.sessionManager, () => refreshStatus(ctx?.ui), () => recordUsage(taskId));
       }
       return success;
     };
@@ -136,7 +144,7 @@ export function registerMonitor(pi: Pi, root: string, Text?: PiText) {
     if (!response) return { block: true, reason: "Knit 命令检查返回了无效结果。" };
     event.input.command = response.command;
     if (response.runActions?.length && !session.closed) {
-      shellCalls.set(event.toolCallId, response.runActions.map((run) => ({ run, finish: trackRun(run.action, run.taskId) })));
+      shellCalls.set(event.toolCallId, response.runActions.map((run) => ({ run, finish: trackRun(run.action, run.taskId, run.member) })));
     }
   });
 
@@ -171,9 +179,14 @@ export function registerMonitor(pi: Pi, root: string, Text?: PiText) {
         return;
       }
       if (notice.retried) return;
+      if (notice.message.customType === "knit.run-stalled") {
+        notice.retryRequested = true;
+        return;
+      }
       notice.retried = true;
       pi.sendMessage(notice.message, steer);
     });
+    waiting.forEach((batch) => batch.watch?.check(ctx.sessionManager.getSessionId()));
   };
   pi.on("agent_settled", (event, ctx) => {
     if (event.aborted || session.checkAfterCompaction) recover(ctx);
@@ -212,7 +225,7 @@ export function registerMonitor(pi: Pi, root: string, Text?: PiText) {
 
 function notificationId(message: { customType?: string; details?: unknown }): string {
   const details = message.details;
-  if (message.customType !== "knit.run-ended" || !details || typeof details !== "object" || !("notificationId" in details)) return "";
+  if ((message.customType !== "knit.run-ended" && message.customType !== "knit.run-stalled") || !details || typeof details !== "object" || !("notificationId" in details)) return "";
   return typeof details.notificationId === "string" ? details.notificationId : "";
 }
 
@@ -221,7 +234,7 @@ function parseHookResult(stdout: string): { command: string; runActions?: RunAct
     const result = JSON.parse(stdout);
     if (typeof result?.command !== "string") return;
     if (result.runActions !== undefined && !(Array.isArray(result.runActions) && result.runActions.every((run: Partial<RunAction> | null) =>
-      run && (run.action === "start" || run.action === "cancel") && typeof run.taskId === "string" && (run.needsReceipt === undefined || run.needsReceipt === true)))) return;
+      run && (run.action === "start" || run.action === "cancel") && typeof run.taskId === "string" && (run.member === undefined || run.member === true) && (run.needsReceipt === undefined || run.needsReceipt === true)))) return;
     return result;
   } catch {
     return;
@@ -260,6 +273,7 @@ interface BatchWait extends RunningTask {
   firstId?: string;
   child: ChildProcess;
   cancel?: Promise<unknown>;
+  watch?: ReturnType<typeof watchStalls>;
 }
 
 interface DispatchReceipt {
@@ -280,15 +294,83 @@ function parseDispatchReceipt(lines: string[], taskId: string): DispatchReceipt 
   return { title: line.slice(prefix.length, boundary), dispatch, stage: dispatch.slice(0, run?.index), runId: run?.[1] };
 }
 
+function watchStalls(root: string, pi: Pi, batch: BatchWait, receipt: DispatchReceipt, manager: Context["sessionManager"], pending: Map<string, PendingNotice>) {
+  const owner = manager.getSessionId();
+  const { taskId, firstId } = batch;
+  const sent = new Map<string, { segment: string; id: string }>();
+  let stopped = false;
+  const forget = (runId: string) => {
+    const previous = sent.get(runId);
+    if (previous) pending.delete(previous.id);
+    sent.delete(runId);
+  };
+  const check = (sessionId = owner) => {
+    if (stopped || batch.cancel || sessionId !== owner || batch.child.exitCode !== null || batch.child.signalCode !== null) return;
+    try {
+      if (manager.getSessionId() !== owner) return;
+      const task = findTask(root, taskId, { includeWorktrees: false })?.record;
+      if (!task) return;
+      const round = readRound(root, firstId!);
+      const members = round ? task.runs.filter((run) => round.runIds.includes(run.id)) : batchOf(task, task.runs.find((run) => run.id === firstId));
+      const active = members.filter((run) => run.endedAt === null);
+      for (const id of sent.keys()) if (!active.some((run) => run.id === id)) forget(id);
+      for (const run of active) {
+        try {
+          const dir = join(root, RUNS_DIR, run.id);
+          const activity = readActivity(dir);
+          const previous = sent.get(run.id);
+          if (previous && activity && previous.segment !== activity.segment) forget(run.id);
+          if (!activity?.reason) continue;
+          const prior = sent.get(run.id);
+          const retry = prior && pending.get(prior.id);
+          if (prior && (!retry?.retryRequested || retry.retried)) continue;
+          if (!recordedProcess(join(dir, RUN_FILES.workerFile))) continue;
+          if (retry) {
+            retry.retried = true;
+            if (manager.getBranch().some((entry) => entry.type === "custom_message" && notificationId(entry) === retry.message.details.notificationId)) {
+              pending.delete(retry.message.details.notificationId);
+              continue;
+            }
+            pi.sendMessage(retry.message, steer);
+            continue;
+          }
+          const id = randomUUID();
+          const message: RunNotice = {
+            customType: "knit.run-stalled", details: { taskId, notificationId: id }, display: true,
+            content: [
+              `任务：${receipt.title}（${taskId}）`,
+              `环节：${run.stage}（${run.id}）仍在运行，Knit 继续等待。`,
+              activity.reason,
+              `请向用户说明情况，查看 Rex 窗格或运行 knit run status ${taskId} 核查。保留原等待，勿自动输入、重试、切换模型或取消。`,
+              `诊断目录：${RUNS_DIR}/${run.id}/`,
+            ].join("\n"),
+          };
+          sent.set(run.id, { segment: activity.segment, id });
+          pending.set(id, { message, retried: false });
+          pi.sendMessage(message, steer);
+        } catch { /* 单个成员的观察或提醒失败不影响其余成员。 */ }
+      }
+    } catch { /* 原 wait 仍负责结束通知。 */ }
+  };
+  const timer = setInterval(check, 5_000).unref();
+  return { check, stop() {
+    stopped = true;
+    clearInterval(timer);
+    sent.forEach((_, id) => forget(id));
+  } };
+}
+
 /** run wait 等到整批成员入账，stdout 包含各自的报告路径和结果。每次派发只启动一个等待进程。 */
-function notifyWhenEnded(root: string, pi: Pi, waiting: Map<string, BatchWait>, pending: Map<string, PendingNotice>, taskId: string, receipt: DispatchReceipt | undefined, refreshStatus: () => void, recordUsage: () => void): void {
+function notifyWhenEnded(root: string, pi: Pi, waiting: Map<string, BatchWait>, pending: Map<string, PendingNotice>, taskId: string, receipt: DispatchReceipt | undefined, manager: Context["sessionManager"] | undefined, refreshStatus: () => void, recordUsage: () => void): void {
   // 上一批可能已结算而 wait 回调还未执行。
   stopWaiting(waiting, taskId);
   const wait = startKnit(root, ["run", "wait", taskId, "--pi-notice"]);
   const batch: BatchWait = { taskId, firstId: receipt?.runId, stage: receipt?.stage, startedAt: Date.now(), child: wait.child };
   waiting.set(taskId, batch);
+  if (receipt?.runId && manager) batch.watch = watchStalls(root, pi, batch, receipt, manager, pending);
   refreshStatus();
   void wait.result.then(async (ended) => {
+    batch.watch?.stop();
     // 等待与整批取消可能同时结束，先让取消结果决定是否通知。
     if (batch.cancel) await batch.cancel;
     if (waiting.get(taskId) !== batch) return;
@@ -358,6 +440,7 @@ function waitErrorNotice(taskId: string, receipt: DispatchReceipt | undefined, e
 function stopWaiting(waiting: Map<string, BatchWait>, taskId: string): void {
   const batch = waiting.get(taskId);
   waiting.delete(taskId);
+  batch?.watch?.stop();
   batch?.child.kill();
 }
 

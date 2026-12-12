@@ -9,6 +9,7 @@ import type { ReportFieldType } from "../contracts/workflow.js";
 import { reportOutcome, reportRetryMessage, type ReportOutcome } from "../domain/report.js";
 import { selectWorkflow, workflowPrompts, type WorkflowDefinition } from "../domain/workflow.js";
 import { recordedProcess } from "../infrastructure/process.js";
+import { observeAttempt } from "./run-activity.js";
 import { atomicWrite } from "../infrastructure/fs.js";
 import { registerPane, stopPaneProcesses } from "./run-control.js";
 import { finishRun } from "./run-finish.js";
@@ -63,8 +64,10 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
   const registration = input.agents[run.agent];
   const agent = registration.createAdapter();
   const execute = async (attempt: AgentLaunch) =>
-    (input.paneHost ? await runInPane({ host: input.paneHost, runId: run.id, launch: attempt, agent }) : null) ??
-    await runAgentSession({ session: agent.createSession(attempt), resume: attempt.resume, declared: stage.report, dir: attempt.dir });
+    (input.paneHost ? await observeAttempt(dir, (attemptId) =>
+      runInPane({ host: input.paneHost!, runId: run.id, launch: { ...attempt, attemptId }, agent })) : null) ??
+    await observeAttempt(dir, (attemptId) => runAgentSession({ session: agent.createSession({ ...attempt, attemptId }),
+      resume: attempt.resume, declared: stage.report, dir }));
   const fresh = async (reason?: string) => {
     if (reason) {
       closeUsage(dir);

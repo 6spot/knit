@@ -2,6 +2,7 @@
 import type { AgentName, ReportFieldType, ToolCapability } from "./workflow.js";
 
 export interface AgentLaunch {
+  readonly attemptId?: string;
   readonly model: string | null;
   readonly thinking: string | null;
   readonly capabilities: readonly ToolCapability[] | null;

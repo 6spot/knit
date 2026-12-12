@@ -59,6 +59,7 @@ export class PiRpcConnection {
   private stderrSnapshot: { tail: string; truncated: boolean } | null = null;
   private readonly stderrWaiters: Array<() => void> = [];
   private readonly eventLimit: number;
+  private readonly onEvent?: (event: PiRpcRecord) => void;
   private sequence = 0;
   private lastSettled: { sequence: number; aborted: boolean } | null = null;
   private readonly settledWaiters = new Set<(aborted: boolean | null) => void>();
@@ -71,9 +72,10 @@ export class PiRpcConnection {
   constructor(
     executablePath: string,
     args: string[],
-    options: { cwd: string; env: Record<string, string>; eventLimit?: number },
+    options: { cwd: string; env: Record<string, string>; eventLimit?: number; onEvent?: (event: PiRpcRecord) => void },
   ) {
     this.eventLimit = options.eventLimit ?? 0;
+    this.onEvent = options.onEvent;
     this.child = spawn(executablePath, args, {
       cwd: options.cwd,
       env: options.env,
@@ -213,6 +215,7 @@ export class PiRpcConnection {
       }
       return;
     }
+    this.onEvent?.(typed);
     this.sequence++;
     if (this.eventLimit > 0) {
       this.events.push(typed);

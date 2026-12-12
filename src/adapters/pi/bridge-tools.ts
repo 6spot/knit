@@ -113,9 +113,9 @@ export function registerTools(pi: Pi, root: string, trackRun: RunMonitor["trackR
       required: ["action", "taskId"],
     },
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
-      const finish = params.action === "cancel" && params.runId !== undefined ? undefined : trackRun(params.action, params.taskId);
+      const finish = trackRun(params.action, params.taskId, params.runId !== undefined);
       const result = await run(root, params, ctx);
-      finish?.(!result.isError, result.content[0]!.text.split("\n"), ctx);
+      finish(!result.isError, result.content[0]!.text.split("\n"), ctx);
       if (!result.isError && params.action === "start") result.content[0]!.text += `\n${waitingHint}`;
       return result;
     },

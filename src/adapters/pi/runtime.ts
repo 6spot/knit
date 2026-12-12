@@ -45,6 +45,7 @@ export interface PiRuntimeOptions {
   sessionFile?: string;
   env?: Record<string, string>;
   eventLimit?: number;
+  onEvent?: (event: PiRpcRecord) => void;
   /** 为真时启动的是交互界面：不带 `--mode rpc`，也不带 `--no-themes`（界面要用户设置的主题）。 */
   interactive?: boolean;
 }
@@ -202,6 +203,7 @@ export class PiAgentRuntime {
     const connection = new PiRpcConnection(this.options.executablePath, buildPiArgs(this.options), {
       cwd: this.options.cwd,
       eventLimit: this.options.eventLimit,
+      onEvent: this.options.onEvent,
       env: this.options.env ? { ...this.options.env, ...PI_EXECUTOR_ENV } : isolatedEnv(undefined, { offline: switches.offline }),
     });
     this.connection = connection;

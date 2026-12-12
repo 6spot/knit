@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import type { CallExpr, Node, Word, WordPart } from "sh-syntax";
 import { shellQuote } from "../infrastructure/process.js";
 
-export type RunAction = { action: "start" | "cancel"; taskId: string; needsReceipt?: true };
+export type RunAction = { action: "start" | "cancel"; taskId: string; member?: true; needsReceipt?: true };
 
 type HostCommand =
   | { kind: "session"; offset: number }
@@ -125,7 +125,10 @@ function inspectCall(call: CallExpr, source: string, context: string, index: (by
   const { operands, flags, directories } = knitArguments(words, run
     ? ["--model", "--thinking", "--instruction", "--instruction-file", "--stage", "--dir", "--run"] : undefined);
   const taskId = operands[2];
-  if (run && taskId && operands.length === 3 && taskId !== "-h" && !flags.has("--help") && !flags.has("--run")) onRun({ action, taskId });
+  if (run && taskId && operands.length === 3 && taskId !== "-h" && !flags.has("--help")) {
+    if (!flags.has("--run")) onRun({ action, taskId });
+    else if (action === "cancel") onRun({ action, taskId, member: true });
+  }
   if (operands[0] === "deliver") {
     return { kind: "delivery", edits: directories.map((arg) => ({
       start: index(arg.word.start), end: index(arg.word.end), text: `"${arg.raw}"`,

@@ -31,6 +31,7 @@ export class AgyBroker {
     private readonly launch: AgentLaunch,
     private readonly socketPath: string,
     private readonly handle: (event: string, payload: AgyObject) => Promise<AgyObject>,
+    private readonly commandActivity?: (active: boolean) => void,
   ) {
     this.profile = commandSandboxProfile({ cwd: launch.cwd, dir: launch.dir, paths: launch.protectedPaths ?? [],
       command: { socket: socketPath, temporary: this.commandTemp }, network: permits(launch.capabilities, "network"), write: permits(launch.capabilities, "write") });
@@ -187,6 +188,7 @@ exec ${client} "$KNIT_AGY_REQUEST"
       env: { ...env, PWD: request.cwd, TMPDIR: this.commandTemp },
     });
     this.commands.add(child);
+    this.commandActivity?.(true);
     const resume = () => { child.stdout.resume(); child.stderr.resume(); };
     const forward = (channel: "stdout" | "stderr", data: Buffer) => {
       if (socket.destroyed || socket.writableEnded) return;
@@ -220,10 +222,12 @@ exec ${client} "$KNIT_AGY_REQUEST"
     });
     child.once("error", (error) => {
       this.commands.delete(child);
+      this.commandActivity?.(this.commands.size > 0);
       if (!socket.destroyed && !socket.writableEnded) socket.end(`${JSON.stringify({ error: error.message })}\n`);
     });
     child.once("close", async (code) => {
       this.commands.delete(child);
+      this.commandActivity?.(this.commands.size > 0);
       socket.removeListener("close", disconnect);
       const error = await cleanup;
       if (socket.destroyed || socket.writableEnded) {

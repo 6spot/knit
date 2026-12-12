@@ -17,7 +17,7 @@ interface NoticeComponent {
 }
 
 export interface Pi {
-  registerMessageRenderer?(customType: "knit.run-ended", renderer: (
+  registerMessageRenderer?(customType: RunNotice["customType"], renderer: (
     message: { content: string | { type: string; text?: string }[] }, options: { outputPad: number },
     theme: { fg(color: "customMessageLabel", text: string): string; bg(color: "customMessageBg", text: string): string },
   ) => NoticeComponent): void;

@@ -1,6 +1,6 @@
 /** Pi 窗格扩展：采集原生事件，通过执行接口交给 Knit 共用会话流程。 */
 import { logWorkerError } from "../../application/run-files.js";
-import { splitPiModel } from "./execution.js";
+import { activityEvents, piActivity, splitPiModel } from "./execution.js";
 import { verifiedPiResumeId } from "./native-file.js";
 import type { AgentLaunch, AgentResult, AgentSession } from "../../contracts/agent.js";
 import type { ReportFieldType } from "../../contracts/workflow.js";
@@ -24,6 +24,7 @@ interface Context {
   shutdown(): void;
 }
 interface Pi {
+  on(event: typeof activityEvents[number], handler: ReturnType<typeof piActivity>): void;
   on(event: "session_start", handler: (event: { reason: string }, ctx: Context) => void): void;
   on(event: "agent_settled", handler: (event: { aborted: boolean }, ctx: Context) => void): void;
   on(event: "session_before_switch" | "session_before_fork", handler: () => { cancel: true }): void;
@@ -32,6 +33,8 @@ interface Pi {
 
 export default function paneWorker(pi: Pi): void {
   const dir = process.env.KNIT_PANE_DIR!;
+  const record = piActivity(dir, process.env.KNIT_PANE_ATTEMPT);
+  for (const event of activityEvents) pi.on(event, record);
   const declared = JSON.parse(process.env.KNIT_PANE_REPORT!) as Record<string, ReportFieldType>;
   const resume = process.env.KNIT_PANE_RESUME ? JSON.parse(process.env.KNIT_PANE_RESUME) as AgentLaunch["resume"] : undefined;
   const model = process.env.KNIT_PANE_MODEL!;
