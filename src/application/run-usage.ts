@@ -32,6 +32,14 @@ function ranges(dir: string): Range[] {
   }).map((range: Range) => ({ ...range, file: transcriptPath(range.file) }));
 }
 
+export function openUsageRange(dir: string, conversation: string) {
+  try {
+    const current = ranges(dir).at(-1);
+    if (current?.conversation === conversation && current.end === undefined) return current;
+  } catch { logWorkerError(dir, "无法读取续聊用量起点"); }
+  return undefined;
+}
+
 /** 切换转录时一次发布前一个终点和新起点，取消进程也能读到完整边界。 */
 export function closeUsage(dir: string, next?: Range): void {
   try {

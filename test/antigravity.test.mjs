@@ -20,7 +20,7 @@ import { loadConfig } from "../dist/application/project-config.js";
 import { MAIN_SESSION_KEYS } from "../dist/infrastructure/process.js";
 import { finishRun } from "../dist/application/run-finish.js";
 import { appendBatchUsage } from "../dist/adapters/pi/bridge.js";
-import { collectRunUsage } from "../dist/application/run-usage.js";
+import { collectRunUsage, openUsageRange, rememberUsageStart } from "../dist/application/run-usage.js";
 import { prepareRun } from "../dist/application/run-prepare.js";
 import { buildTaskStatus, statusLines } from "../dist/application/session-context.js";
 import { ensureWorktree, taskWorktree } from "../dist/application/worktree.js";
@@ -337,19 +337,58 @@ test("后台流 step_update agent_response 采集、多轮缓存隔离与权限�
   }
 });
 
+function makePaneSession(root, dir, resumeId) {
+  mkdirSync(dir, { recursive: true });
+  const session = new AntigravityExecutionAdapter().createSession({
+    root, cwd: root, dir, capabilities: ["read"], model: null, thinking: null, resume: { resumeId },
+  });
+  session.pane = true;
+  session.turn = Promise.withResolvers();
+  return session;
+}
+
+for (const repeatInvocation of [false, true]) {
+  const events = repeatInvocation ? "重复 PreInvocation 后 Stop" : "首次回调为 Stop";
+  test(`窗格续聊转录路径别名不重置读取位置（${events}）`, async (t) => {
+    const report = (text, input) => `${JSON.stringify({
+      source: "MODEL", type: "PLANNER_RESPONSE", content: `KNIT_AGY_SUBMIT\n${text}`,
+      model: "test-model", input_tokens: input, output_tokens: 10, cache_read_tokens: 0,
+    })}\n`;
+    for (const pathKind of ["真实路径", "符号链接别名", "另一份转录"]) {
+      const root = agyTempDir();
+      t.after(() => rmSync(root, { recursive: true, force: true }));
+      const dir = join(root, "run");
+      const file = join(root, "transcript.jsonl");
+      const alias = join(root, "alias.jsonl");
+      const conversationId = "conv-resume-alias";
+      const session = makePaneSession(root, dir, conversationId);
+      writeFileSync(file, report("上一轮旧报告", 100));
+      const other = pathKind === "另一份转录";
+      const target = other ? join(root, "other.jsonl") : file;
+      if (other) writeFileSync(target, report("上一轮旧报告", 100) + report("其他对话报告", 200));
+      symlinkSync(target, alias);
+      writeFileSync(join(dir, "resume-id.txt"), conversationId);
+      rememberUsageStart(dir, file, undefined, conversationId);
+      session.resumeRange = openUsageRange(dir, conversationId);
+      if (repeatInvocation) await session.hook("PreInvocation", { conversationId, transcriptPath: file });
+      fs.appendFileSync(file, report("本轮新报告", 50));
+      const payload = { conversationId, transcriptPath: pathKind === "真实路径" ? file : alias };
+      if (repeatInvocation) await session.hook("PreInvocation", payload);
+      const stop = session.hook("Stop", { ...payload, fullyIdle: true });
+      const outcome = await Promise.race([session.turn.promise, new Promise((resolve) => setImmediate(resolve, "pending"))]);
+      session.stopReply?.resolve({});
+      await stop;
+      const usage = collectRunUsage(root, dir, { agent: "antigravity" }, session.sessionFile);
+      assert.deepEqual(usage.map((group) => group.usage.totalTokens), [60], pathKind);
+      assert.deepEqual(outcome, other ? "pending" : { report: "本轮新报告", failure: null }, pathKind);
+    }
+  });
+}
+
 test("窗格续聊经 PreInvocation 确认恢复 ID、拒绝不匹配 ID 并在 Stop 时正确结算本轮报告与用量", async (t) => {
   const root = agyTempDir();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const line = (row) => `${JSON.stringify(row)}\n`;
-  const makePaneSession = (dir, resumeId) => {
-    mkdirSync(dir, { recursive: true });
-    const session = new AntigravityExecutionAdapter().createSession({
-      root, cwd: root, dir, capabilities: ["read"], model: null, thinking: null, resume: { resumeId },
-    });
-    session.pane = true;
-    session.turn = Promise.withResolvers();
-    return session;
-  };
 
   // 场景 1 + 场景 3（USER_INPUT 在 PreInvocation 之后写入，以及同轮多次 PreInvocation 不重置游标和用量起点）
   for (const userInputBeforePreInvocation of [false, true]) {
@@ -364,7 +403,7 @@ test("窗格续聊经 PreInvocation 确认恢复 ID、拒绝不匹配 ID 并在 
       fs.appendFileSync(transcript, line({ type: "USER_INPUT", content: "本轮续聊输入" }));
     }
     const expectedCursor = fs.statSync(transcript).size;
-    const session = makePaneSession(dir, "conv-resume-1");
+    const session = makePaneSession(root, dir, "conv-resume-1");
     t.mock.timers.enable({ apis: ["setTimeout"] });
     session.startupTimer = setTimeout(() => session.startupError("等待 Antigravity 确认恢复的原生对话超时"), 30_000);
 
@@ -409,14 +448,128 @@ test("窗格续聊经 PreInvocation 确认恢复 ID、拒绝不匹配 ID 并在 
   // 场景 2：PreInvocation 回调的 conversationId 与请求恢复的 ID 不一致
   {
     const dir = join(root, "runs/resume-mismatch");
-    const session = makePaneSession(dir, "conv-expected");
+    const session = makePaneSession(root, dir, "conv-expected");
     const reply = await session.hook("PreInvocation", { conversationId: "conv-other", transcriptPath: join(root, "other.jsonl") });
     assert.deepEqual(reply, { decision: "deny", reason: "恢复的对话 ID 不匹配" });
     const outcome = await session.turn.promise;
     assert.equal(outcome.report, null);
-    assert.equal(outcome.startupFailure, true);
-    assert.match(outcome.failure, /conv-other.*与请求不一致/);
+    assert.equal(outcome.startupFailure, undefined);
+    assert.match(outcome.failure, /身份冲突/);
+    assert.doesNotMatch(outcome.failure, /conv-other|未激活/);
     assert.equal(session.resumeId, null);
+  }
+});
+
+test("窗格启动时钟：本轮活动只用于诊断，钩子核验身份，迟到事件与后续尝试隔离", isolated, async (t) => {
+  const f = agyFixture(t, t);
+  const id = "12345678-abcd-1234-abcd-123456789abc";
+  const file = join(f.brain, id, ".system_generated/logs/transcript_full.jsonl");
+  mkdirSync(dirname(file), { recursive: true });
+  const append = (row) => fs.appendFileSync(file, JSON.stringify(row) + "\n");
+  const response = { source: "MODEL", type: "PLANNER_RESPONSE", state: "DONE" };
+  append({ ...response, content: repeatReview, ...nativeTokens(2300482, 0, 1) });
+  const payload = { conversationId: id, transcriptPath: file };
+  const confirmation = 'I1212 21:20:48.100000     347 client.go:217] Surfacing tool confirmation: "Bash" at step 60';
+  const tool = JSON.stringify({ ...payload, toolCall: { name: "update_steps", args: {} } });
+  let prior;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const mode of ["response", "silent", "other", "confirmation", "forward", "fresh", "fresh-silent", "conflict", "SessionStart", "PreInvocation"]) {
+    const fresh = mode.startsWith("fresh");
+    const dir = join(f.root, "runs", mode);
+    mkdirSync(dir, { recursive: true });
+    if (fresh) writeFileSync(join(dir, "system.md"), "private-system");
+    if (!fresh) {
+      writeFileSync(join(dir, "resume-id.txt"), id);
+      rememberUsageStart(dir, file, undefined, id);
+    }
+    const session = new AntigravityExecutionAdapter().createSession({
+      root: f.root, cwd: f.root, dir, capabilities: ["read"], model: null, thinking: null,
+      ...(!fresh && { resume: { resumeId: id } }),
+    });
+    session.pane = true;
+    assert.equal(await session.start(), null);
+    t.after(() => session.stop());
+    const env = session.broker.hookEnv;
+    const silent = mode.endsWith("silent") || mode === "other";
+    const logOnly = mode === "confirmation" || mode === "forward";
+    const log = join(dirname(env.KNIT_AGY_SOCKET), "cli.log");
+    const logNoise = mode === "forward" ? "private-key" : confirmation;
+    process.env.KNIT_FAKE_AGY = JSON.stringify({ nativeLogs: true, timeout: true,
+      beforeResumeHook: silent ? "silent" : logOnly ? "log" : nativeTokens(180726, 430, 62),
+      beforeStartHook: silent ? "silent" : nativeTokens(22771, 1739, 1),
+      noForward: mode === "confirmation", logNoise,
+    });
+    const bin = f.env.KNIT_AGY_BIN;
+    const cli = readFileSync(bin, "utf8");
+    if (mode === "response") writeFileSync(bin, cli.replace("--log-file", "--other-option"));
+    const pending = session.prompt("private-message");
+    const pid = session.child.pid;
+    await until(() => f.transcripts().some((path) => {
+      const transcript = join(path, ".system_generated/logs/transcript_full.jsonl");
+      if (!existsSync(transcript)) return false;
+      const rows = readRows(transcript);
+      if (rows.findLast((row) => row.type === "INIT")?.pid !== pid) return false;
+      if (logOnly) return existsSync(log) && readFileSync(log, "utf8").endsWith(logNoise);
+      return silent || rows.at(-1).type === "PLANNER_RESPONSE";
+    }));
+    if (mode === "response") {
+      writeFileSync(bin, cli);
+      assert.ok(!readRows(file).findLast((row) => row.type === "INIT").args.includes("--log-file"));
+    }
+    if (mode === "other") {
+      const other = "87654321-abcd-1234-abcd-123456789abc";
+      append({ ...response, conversation_id: other, content: repeatReview });
+      append({ type: "USER_INPUT", content: JSON.stringify(response) });
+      writeFileSync(log, [
+        `I1212 11:05:26.511268     347 conversation_manager.go:1500] Forwarding user message to conversation ${other} (items=1, media=0)`,
+        `I1212 11:05:26.511268     347 conversation_manager.go:1500] private-key Forwarding user message to conversation ${id} (items=1, media=0)`,
+        confirmation,
+      ].join("\n"));
+    }
+    if (mode === "silent") {
+      assert.equal(JSON.parse((await hookClient(prior, "PreToolUse", tool)).stdout).decision, "deny");
+      assert.equal(JSON.parse((await hookClient(env, "PreToolUse")).stdout).decision, "deny");
+    }
+    t.mock.timers.tick(29_999);
+    assert.equal(await Promise.race([pending, Promise.resolve("waiting")]), "waiting", mode);
+    assert.equal(session.resumeId, null);
+    assert.ok(alive(pid));
+    if (mode === "SessionStart" || mode === "PreInvocation") {
+      assert.deepEqual(await session.hook(mode, payload), {});
+      t.mock.timers.tick(35_000);
+      assert.deepEqual(await session.hook("PreInvocation", payload), {});
+      assert.equal(session.resumeId, id);
+      const write = JSON.stringify({ ...payload, toolCall: { name: "edit_file", args: { Path: "fix.ts" } } });
+      assert.equal(JSON.parse((await hookClient(env, "PreToolUse", write)).stdout).decision, "deny");
+      append({ ...response, content: "KNIT_AGY_SUBMIT\n本轮报告", ...nativeTokens(7, 4, 63) });
+      const stop = session.hook("Stop", { ...payload, fullyIdle: true });
+      assert.deepEqual(await pending, { report: "本轮报告", failure: null });
+      await session.stop();
+      await stop;
+    } else {
+      if (mode === "conflict") {
+        const wrong = JSON.stringify({ ...JSON.parse(tool), conversationId: "wrong-private-id" });
+        assert.equal(JSON.parse((await hookClient(env, "PreToolUse", wrong)).stdout).decision, "deny");
+      } else t.mock.timers.tick(1);
+      const result = await Promise.race([pending, Promise.resolve("waiting")]);
+      assert.equal(result.report, null, mode);
+      assert.equal(result.startupFailure, silent && !fresh ? true : undefined, mode);
+      assert.match(result.failure, silent ? /启动静默/ : mode === "conflict" ? /身份冲突/ : /Antigravity 钩子控制通道未激活/, mode);
+      if (mode === "confirmation") assert.match(result.failure, /工具确认/);
+      if (mode === "forward") assert.match(result.failure, /消息转发/);
+      assert.doesNotMatch(result.failure, /private|Bash|继续审查|登录状态/);
+      assert.equal(JSON.parse((await hookClient(env, "PreToolUse", tool)).stdout).decision, "deny");
+      assert.equal((await session.hook("Stop", { ...payload, fullyIdle: true })).decision, "deny");
+      assert.equal(session.resumeId, null);
+      assert.equal(session.sessionFile, null);
+      await session.stop();
+    }
+    assert.ok(!alive(pid));
+    assert.ok(!existsSync(dirname(env.KNIT_AGY_SOCKET)));
+    const usage = collectRunUsage(f.root, dir, { agent: "antigravity" }, session.sessionFile);
+    const expected = { response: 181156, conflict: 181156, fresh: 24510, SessionStart: 181167, PreInvocation: 181167 }[mode];
+    assert.deepEqual(usage.map((group) => group.usage.totalTokens), expected ? [expected] : [], mode);
+    prior = env;
   }
 });
 
@@ -1020,7 +1173,7 @@ async function independentRuns(suite) {
     ["缺少转发事件", { noForward: true }],
     ["只有提示词提及并发对话", { concurrentId, attemptLog: prompt }],
   ]) {
-    check(`回退用量：专属日志${mode}，只记可确认的续聊增量`, isolated, async (t) => {
+    check(`回退用量：专属日志${mode}，静默回退后跳过无法归属的用量`, isolated, async (t) => {
       const f = fixture(t, retryReview);
       await f.start({ nativeLogs: true, usage: nativeTokens(100, 3, 1), responses: [repeatReview] });
       const previous = await f.ended();
@@ -1029,12 +1182,13 @@ async function independentRuns(suite) {
         const agy = f.env.KNIT_AGY_BIN;
         writeFileSync(agy, readFileSync(agy, "utf8").replace("--log-file", "--other-option"));
       }
-      await f.start({ nativeLogs: true, beforeResumeHook: nativeTokens(13, 4, 2), beforeStartHook: nativeTokens(7, 4, 1), ...options });
+      await f.start({ nativeLogs: true, beforeResumeHook: "silent", beforeStartHook: nativeTokens(7, 4, 1), ...options });
       const run = await f.ended();
       assert.match(run.failure, /窗格关掉了/);
       assert.equal(run.sessionFile, null);
-      assert.deepEqual(totals(run), [["antigravity", neon, 17]]);
+      assert.deepEqual(totals(run), []);
       const log = readFileSync(join(runDir(f.root, run), "worker.log"), "utf8");
+      assert.equal(log.match(/已自动回退新会话/g)?.length, 1);
       assert.equal(log.match(/无法从本次 Antigravity 日志确认新对话/g)?.length, 1);
       assert.doesNotMatch(log, /private-message/);
       const fresh = f.transcripts().find((file) => !file.includes(previous.resumeId) && !file.includes(concurrentId));
@@ -1048,7 +1202,7 @@ async function independentRuns(suite) {
     const f = fixture(t, retryReview);
     await f.start({ nativeLogs: true, beforeStartHook: nativeTokens(7, 4, 1), concurrentId, logNoise: prompt });
     const run = await f.ended();
-    assert.match(run.failure, /窗格关掉了/);
+    assert.match(run.failure, /Antigravity 钩子控制通道未激活（消息转发）/);
     assert.equal(run.sessionFile, null);
     assert.deepEqual(totals(run), [["antigravity", neon, 11]]);
     assert.doesNotMatch(readFileSync(join(runDir(f.root, run), "worker.log"), "utf8"), /private-message|无法从本次/);
@@ -1059,7 +1213,7 @@ async function independentRuns(suite) {
     await f.start({ nativeLogs: true, usage: nativeTokens(100, 3, 1), responses: [repeatReview] });
     const previous = await f.ended();
     assert.equal(previous.failure, null);
-    await f.start({ nativeLogs: true, beforeResumeHook: nativeTokens(13, 4, 2), truncateResume: true, usage: nativeTokens(7, 4, 1) });
+    await f.start({ nativeLogs: true, beforeResumeHook: nativeTokens(13, 4, 2), truncateResume: true, noForward: true, usage: nativeTokens(7, 4, 1) });
     const run = await f.ended();
     assert.equal(run.failure, null);
     assert.equal(run.verdict, "pass");
@@ -1070,24 +1224,64 @@ async function independentRuns(suite) {
     assert.match(log, /用量|usage/i);
   });
 
-  check("回退用量：旧对话追加后换会话成功，只保留新对话的报告与恢复目标", isolated, async (t) => {
+  check("窗格续聊无钩子：旧对话已有本轮响应，终止且只记本轮增量", isolated, async (t) => {
     const f = fixture(t, retryReview);
     await f.start({ nativeLogs: true, usage: nativeTokens(2300482, 0, 1), responses: [repeatReview] });
     const previous = await f.ended();
     assert.equal(previous.failure, null);
-    await f.start({ nativeLogs: true, beforeResumeHook: nativeTokens(180726, 430, 62), usage: { input_tokens: 7, output_tokens: 4 } });
+    const timeout = process.env.KNIT_TEST_AGY_TIMEOUT === "1";
+    await f.start({ nativeLogs: true, beforeResumeHook: nativeTokens(180726, 430, 62), timeout,
+      logNoise: 'I1212 21:20:48.100000     347 client.go:217] Surfacing tool confirmation: "Bash" at step 60' });
+    if (timeout) await f.run("run", "wait", f.task.id, "--timeout", "50");
     const run = await f.ended();
-    assert.equal(run.failure, null);
-    assert.equal(run.verdict, "pass");
-    assert.ok(run.resumeId && run.resumeId !== previous.resumeId);
-    assert.ok(run.sessionFile.includes(run.resumeId));
-    assert.match(readFileSync(join(runDir(f.root, run), "report.md"), "utf8"), /审查完成/);
+    const dir = runDir(f.root, run);
+    assert.match(run.failure, /Antigravity 钩子控制通道未激活（PLANNER_RESPONSE）/);
+    assert.equal(run.verdict, null);
+    assert.equal(run.resumeId, null);
+    assert.equal(run.sessionFile, null);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "outcome.json"), "utf8")), {
+      failure: run.failure, verdict: null, sessionFile: null, resumeId: null,
+    });
+    assert.ok(!existsSync(join(dir, "report.md")) && !existsSync(join(dir, "session/agy.jsonl")));
+    assert.equal(f.transcripts().length, 1);
     const resumed = readRows(previous.sessionFile);
+    assert.equal(resumed.filter((row) => row.type === "INIT").length, 2);
     assert.equal(resumed.at(-1).input_tokens, 180726);
-    assert.ok(!resumed.findLast((row) => row.type === "INIT").args.includes("--log-file"));
-    assert.doesNotMatch(readFileSync(join(runDir(f.root, run), "worker.log"), "utf8"), /无法从本次 Antigravity 日志确认新对话/);
-    assert.deepEqual(totals(run).sort(), [["antigravity", neon, 181156], ["antigravity", "test-model", 11]]);
+    const { args, pid } = resumed.findLast((row) => row.type === "INIT");
+    assert.ok(args.includes("--log-file"));
+    assert.ok(!existsSync(args[args.indexOf("--log-file") + 1]));
+    assert.ok(!alive(pid));
+    const log = readFileSync(join(dir, "worker.log"), "utf8");
+    assert.match(log, /Antigravity 钩子控制通道未激活/);
+    assert.doesNotMatch(log, /已自动回退|转后台|登录状态|private-message|继续审查|无法从本次/);
+    assert.deepEqual(totals(run), [["antigravity", neon, 181156]]);
   });
+
+  for (const conflict of [true, false]) {
+    check(conflict ? "窗格身份冲突立即终止" : "窗格静默只回退一次，新会话有活动无钩子时终止", isolated, async (t) => {
+      const f = fixture(t, retryReview);
+      await f.start({ nativeLogs: true, responses: [repeatReview] });
+      const previous = await f.ended();
+      assert.equal(previous.failure, null);
+      const timeout = !conflict && process.env.KNIT_TEST_AGY_TIMEOUT === "1";
+      await f.start({ nativeLogs: true, ignoreResume: conflict, timeout,
+        ...(!conflict && { beforeResumeHook: "silent", beforeStartHook: nativeTokens(22771, 1739, 1) }) });
+      if (timeout) await f.run("run", "wait", f.task.id, "--timeout", "80");
+      const run = await f.ended();
+      const dir = runDir(f.root, run);
+      assert.match(run.failure, conflict ? /身份冲突/ : /Antigravity 钩子控制通道未激活/);
+      assert.equal(run.verdict, null);
+      assert.equal(run.resumeId, null);
+      assert.equal(run.sessionFile, null);
+      assert.ok(!existsSync(join(dir, "report.md")) && !existsSync(join(dir, "session/agy.jsonl")));
+      assert.equal(f.transcripts().length, 2);
+      assert.deepEqual(totals(run), conflict ? [] : [["antigravity", neon, 24510]]);
+      const log = readFileSync(join(dir, "worker.log"), "utf8");
+      assert.equal((log.match(/已自动回退新会话/g) ?? []).length, conflict ? 0 : 1);
+      if (timeout) assert.match(log, /启动静默/);
+      if (conflict) assert.doesNotMatch(log, /未激活/);
+    });
+  }
 
   check("回退用量：另一进程在续聊钩子前取消，只记本次增量", isolated, async (t) => {
     const f = fixture(t, retryReview);
@@ -1103,18 +1297,18 @@ async function independentRuns(suite) {
     assert.doesNotMatch(readFileSync(join(runDir(f.root, run), "worker.log"), "utf8"), /无法从本次 Antigravity 日志确认新对话/);
   });
 
-  check("回退用量：另一进程取消新会话，已结束的续聊不丢失", isolated, async (t) => {
+  check("回退用量：另一进程取消静默回退的新会话，只记新会话用量", isolated, async (t) => {
     const f = fixture(t, retryReview);
     await f.start({ nativeLogs: true, usage: nativeTokens(50, 1, 1), responses: [repeatReview] });
     const previous = await f.ended();
     assert.equal(previous.failure, null);
-    await f.start({ nativeLogs: true, beforeResumeHook: nativeTokens(13, 4, 2), usage: nativeTokens(7, 4, 1), pauseAfterStart: true });
+    await f.start({ nativeLogs: true, beforeResumeHook: "silent", usage: nativeTokens(7, 4, 1), pauseAfterStart: true });
     const locator = join(runDir(f.root, lastRun(f.root, f.task)), "session-file.txt");
     await until(() => existsSync(locator) && readRows(readFileSync(locator, "utf8")).at(-1).input_tokens === 7);
     await f.run("run", "cancel", f.task.id);
     const run = await f.ended();
     assert.equal(run.failure, "已取消");
-    assert.deepEqual(totals(run), [["antigravity", neon, 28]]);
+    assert.deepEqual(totals(run), [["antigravity", neon, 11]]);
   });
 
   check("回退用量：M3 逐次结算与 Pi 重复登记", isolated, async (t) => {
@@ -1136,22 +1330,34 @@ async function independentRuns(suite) {
       [5376745, 5376745],
     ];
     const settled = [];
-    for (const [base, , beforeResumeHook, beforeStartHook] of cases) {
-      const timeout = Boolean(beforeStartHook && process.env.KNIT_TEST_AGY_TIMEOUT === "1");
-      await f.start({ nativeLogs: true, beforeResumeHook, beforeStartHook, timeout, usage: nativeTokens(base, 0, 1),
-        responses: [repeatReview] }, ...(beforeResumeHook ? [] : ["--fresh"]));
-      if (timeout) await f.run("run", "wait", f.task.id, "--timeout", "80");
-      const run = await f.ended();
-      if (beforeStartHook) {
-        assert.equal(run.sessionFile, null);
-        assert.equal(run.resumeId, null);
-        assert.match(run.failure, timeout ? /30 秒内未收到客户端事件/ : /窗格关掉了/);
-        if (timeout) assert.match(readFileSync(join(runDir(f.root, run), "worker.log"), "utf8"), /等待 Antigravity 确认恢复的原生对话超时/);
-      } else {
-        assert.equal(run.failure, null);
-        assert.equal(run.verdict, "changes_requested");
+    const input = { root: f.root, taskId: f.task.id, workflow: parseWorkflow(readFileSync(join(f.root, ".knit/workflow.yaml"), "utf8")).workflow };
+    const append = (file, usage) => fs.appendFileSync(file, JSON.stringify({
+      source: "MODEL", type: "PLANNER_RESPONSE", state: "DONE", ...usage,
+    }) + "\n");
+    for (const [base, , resumed, fresh] of cases) {
+      const prepared = prepareRun({ ...input, config: loadConfig(f.root).config, model: null, fresh: !resumed });
+      assert.deepEqual(prepared.problems, []);
+      const dir = join(f.root, prepared.run.dir);
+      const ranges = [];
+      if (resumed) {
+        const { sessionFile: file, resumeId: conversation } = settled.at(-1);
+        assert.equal(readFileSync(join(dir, "resume-id.txt"), "utf8"), conversation);
+        const start = fs.statSync(file).size;
+        rememberUsageStart(dir, file, undefined, conversation);
+        append(file, resumed);
+        ranges.push({ file, conversation, start, end: fs.statSync(file).size });
       }
-      settled.push(run);
+      const id = prepared.run.id;
+      const file = join(f.brain, id, ".system_generated/logs/transcript_full.jsonl");
+      mkdirSync(dirname(file), { recursive: true });
+      rememberUsageStart(dir, file, 0, id);
+      append(file, fresh ?? nativeTokens(base, 0, 1));
+      ranges.push({ file, conversation: id, start: 0, end: fs.statSync(file).size });
+      if (!fresh) writeFileSync(join(dir, "report.md"), repeatReview);
+      assert.deepEqual(finishRun({ ...input, agents, runId: id, sessionFile: fresh ? null : file, resumeId: fresh ? null : id,
+        verdict: fresh ? null : "changes_requested", failure: fresh ? "历史启动超时" : null }), []);
+      assert.deepEqual(JSON.parse(readFileSync(join(dir, "usage-ranges.json"), "utf8")), ranges);
+      settled.push(lastRun(f.root, f.task));
     }
     const { runs } = JSON.parse(readFileSync(join(f.root, f.task.dir, "record.json"), "utf8"));
     assert.deepEqual(runs, settled);

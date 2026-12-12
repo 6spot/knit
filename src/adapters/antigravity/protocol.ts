@@ -45,11 +45,11 @@ export function resultOf(response: unknown, errors: readonly string[], denied: r
   return null;
 }
 
-export function transcriptTurn(path: string, cursor: number) {
+export function transcriptRows(path: string, cursor: number, onTruncation: "restart" | "skip") {
   const fd = openSync(path, "r");
   try {
     const size = fstatSync(fd).size;
-    const start = cursor <= size ? cursor : 0;
+    const start = cursor <= size ? cursor : onTruncation === "restart" ? 0 : size;
     const buffer = Buffer.allocUnsafe(size - start);
     let length = 0;
     while (length < buffer.length) {
@@ -61,12 +61,13 @@ export function transcriptTurn(path: string, cursor: number) {
     const lastLine = bytes.lastIndexOf(10) + 1;
     // 接受没有换行的完整末行；写到一半的 JSON 留到下一次 Stop。
     const end = lastLine === length || object(bytes.toString("utf8", lastLine)) ? length : lastLine;
-    return parseTurn(bytes.toString("utf8", 0, end), start + end);
+    const rows = bytes.toString("utf8", 0, end).split("\n").filter(Boolean).map(object).filter((row) => row !== null);
+    return { rows, cursor: start + end };
   } finally { closeSync(fd); }
 }
 
-function parseTurn(text: string, cursor: number) {
-  const rows = text.split("\n").filter(Boolean).map(object).filter((row) => row !== null);
+export function transcriptTurn(path: string, offset: number) {
+  const { rows, cursor } = transcriptRows(path, offset, "restart");
   const turn = rows.slice(rows.findLastIndex((row) => row.type === "USER_INPUT") + 1);
   return {
     cursor,

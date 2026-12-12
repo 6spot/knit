@@ -9,13 +9,14 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import type { AgentAdapter, AgentLaunch, AgentResult, AgentSession } from "../../contracts/agent.js";
 import { runPaneSession } from "../../application/run-execute.js";
-import { closeUsage, rememberUsageStart } from "../../application/run-usage.js";
+import { closeUsage, openUsageRange, rememberUsageStart } from "../../application/run-usage.js";
 import { executorEnv, signalProcessGroup, withFileLock } from "../../infrastructure/process.js";
 import { atomicWrite } from "../../infrastructure/fs.js";
+import { resolveWithMissingTail } from "../../infrastructure/paths.js";
 import { AgyBroker } from "./broker.js";
 import { errorText } from "../../contracts/primitives.js";
 import { AGY_HOME_DIR, AGY_SETTINGS, agyExecutable, COMMAND_TEMP_PREFIX, commandScope, handoffReadPaths, HOOKS, permits, SANDBOX, sandboxProfile, stopCommandProcesses } from "./isolation.js";
-import { type AgyObject, hasProtocolMarker, protocolErrorText, object, permissionError, resultOf, SUBMIT, transcriptTurn, TURN_INSTRUCTIONS } from "./protocol.js";
+import { type AgyObject, hasProtocolMarker, protocolErrorText, object, permissionError, resultOf, SUBMIT, transcriptRows, transcriptTurn, TURN_INSTRUCTIONS } from "./protocol.js";
 
 const HOOK_TARGET = "agy-hooks.json";
 export const agyWorkspaceCopies = { [HOOKS]: HOOK_TARGET };
@@ -97,15 +98,17 @@ function transcriptPath(id: string): string {
   return join(homedir(), AGY_HOME_DIR, "brain", id, ".system_generated/logs/transcript_full.jsonl");
 }
 
-function captureNewConversation(dir: string, temp: string): void {
+function attemptLog(temp: string) {
   try {
     const log = readFileSync(join(temp, "cli.log"), "utf8");
     const ids = new Set<string>();
     let createdId: string | undefined;
     let forwardedId: string | undefined;
+    let confirmation = false;
     for (const line of log.split(/\r?\n/)) {
       const event = /^I\d{4} \d{2}:\d{2}:\d{2}\.\d{6} +\d+ (.+)$/.exec(line)?.[1];
       if (!event) continue;
+      if (/^\w+\.go:\d+\] Surfacing tool confirmation: "[\w.-]+" at step \d+$/.test(event)) confirmation = true;
       const creation = /^server\.go:\d+\] Created conversation (\S+) \(backend=\w+\)$/.exec(event)?.[1];
       const forward = /^conversation_manager\.go:\d+\] Forwarding user message to conversation (\S+) \(items=\d+, media=\d+\)$/.exec(event)?.[1];
       const id = creation ?? forward ?? /^conversation_manager\.go:\d+\] Streaming conversation (\S+)$/.exec(event)?.[1];
@@ -115,8 +118,18 @@ function captureNewConversation(dir: string, temp: string): void {
       forwardedId ??= forward;
     }
     const [id] = ids;
-    if (ids.size === 1 && id && id === createdId && id === forwardedId && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id) &&
-      ifPresent(() => readFileSync(join(dir, RUN_FILES.resumeIdFile), "utf8").trim()) !== id) {
+    if (ids.size === 1 && id && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)) {
+      return { id, created: id === createdId, forwarded: id === forwardedId, confirmation };
+    }
+  } catch { /* 客户端可能不支持专属日志，或尚未写入。 */ }
+  return undefined;
+}
+
+function captureNewConversation(dir: string, temp: string): void {
+  const log = attemptLog(temp);
+  try {
+    if (log?.created && log.forwarded && ifPresent(() => readFileSync(join(dir, RUN_FILES.resumeIdFile), "utf8").trim()) !== log.id) {
+      const { id } = log;
       const file = transcriptPath(id);
       const entry = lstatSync(file);
       const db = lstatSync(join(homedir(), AGY_HOME_DIR, "conversations", id + ".db"));
@@ -159,6 +172,8 @@ class AgySession implements AgentSession {
   private nativeFile: string | null = null;
   private conversationId: string | null = null;
   private startupTimer?: NodeJS.Timeout;
+  private resumeRange?: ReturnType<typeof openUsageRange>;
+  private paneFailed = false;
   private streamFile: string | null = null;
   private stream?: ReturnType<typeof createWriteStream>;
   private childExited = false;
@@ -211,7 +226,7 @@ class AgySession implements AgentSession {
   }
 
   prompt(message: string): Promise<AgentResult> {
-    if (this.childExited || this.closing) return Promise.resolve({ report: null, failure: "Antigravity 会话已退出，无法继续发送消息" });
+    if (this.childExited || this.closing || this.paneFailed) return Promise.resolve({ report: null, failure: "Antigravity 会话已退出，无法继续发送消息" });
     this.requestedSubmit = false;
     this.backgroundResponses.clear();
     this.turn = Promise.withResolvers<AgentResult>();
@@ -305,13 +320,15 @@ class AgySession implements AgentSession {
       network: true, write: permits(this.input.capabilities, "write") });
     const env = Object.fromEntries(Object.entries(executorEnv()).filter(([key]) => !key.startsWith("PI_")));
     const logArgs: string[] = [];
-    if (!this.input.resume) {
+    if (this.pane && this.input.resume) this.resumeRange = openUsageRange(this.input.dir, this.input.resume.resumeId);
+    if (this.pane || !this.input.resume) {
       const help = spawnSync(SANDBOX, ["-p", "(version 1)(allow default)(deny file-write*)(deny network*)", this.executable!, "--help"],
         { cwd: this.input.cwd, env, encoding: "utf8", timeout: 5000 });
       if (help.status === 0 && /^\s*--log-file(?:\s|$)/m.test(help.stdout + help.stderr)) logArgs.push("--log-file", join(this.temp!, "cli.log"));
     }
-    this.startupTimer = setTimeout(() => this.startupError(this.input.resume ? "等待 Antigravity 确认恢复的原生对话超时" :
-      "Antigravity 启动后 30 秒内未收到客户端事件，请检查 agy 登录状态和启动日志"), 30_000);
+    this.startupTimer = setTimeout(() => this.startupEnded(this.pane ? "Antigravity 窗格启动静默（30 秒内未收到有效钩子）" :
+      this.input.resume ? "等待 Antigravity 确认恢复的原生对话超时" :
+        "Antigravity 启动后 30 秒内未收到客户端事件，请检查 agy 登录状态和启动日志"), 30_000);
     const child = spawn(SANDBOX, ["-p", profile, this.executable!, "--settings", join(this.temp!, AGY_SETTINGS), ...logArgs,
       ...(this.input.resume ? ["--conversation", this.input.resume.resumeId] : []),
       ...(this.input.model === null ? [] : [`--model=${this.input.model}`]),
@@ -331,7 +348,7 @@ class AgySession implements AgentSession {
       const timeout = setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); }, 250);
       await closed;
       clearTimeout(timeout);
-      this.startupError(this.pane && (child.exitCode === 0 || child.signalCode === "SIGHUP" || child.signalCode === "SIGTERM")
+      this.startupEnded(this.pane && (child.exitCode === 0 || child.signalCode === "SIGHUP" || child.signalCode === "SIGTERM")
         ? "执行者的窗格关掉了，没有交报告" : `Antigravity 会话退出（${child.signalCode ?? child.exitCode}）${this.stderr.trim() ? `：${this.stderr.trim()}` : ""}`);
     });
     if (!this.pane) {
@@ -356,15 +373,48 @@ class AgySession implements AgentSession {
     }
   }
 
-  private startupError(failure: string): void {
-    this.turn.resolve({ report: null, failure, ...(this.input.resume && !this.conversationId ? { startupFailure: true } : {}) });
+  private startupEnded(failure: string): void {
+    if (this.pane && !this.conversationId && !this.closing && !this.paneFailed) {
+      const activity = this.paneActivity();
+      if (activity) return this.startupError(`执行者启动失败：Antigravity 钩子控制通道未激活（${activity}）`, false);
+    }
+    this.startupError(failure);
+  }
+
+  private paneActivity(): string | undefined {
+    const id = this.input.resume?.resumeId;
+    if (this.resumeRange) {
+      const { file, start } = this.resumeRange;
+      try {
+        const { rows } = transcriptRows(file, start, "skip");
+        if (rows.some((row) => row.type === "PLANNER_RESPONSE" && row.source === "MODEL" &&
+          (row.conversation_id === undefined || row.conversation_id === id) &&
+          (row.state === "DONE" || typeof row.content === "string" && row.content.trim()))) return "PLANNER_RESPONSE";
+      } catch { /* 转录不可读时仍可核对本次专属日志。 */ }
+    }
+    const log = attemptLog(this.temp!);
+    if (!log || (id ? log.id !== id : !log.created)) return undefined;
+    if (log.confirmation) return "工具确认";
+    return log.forwarded ? "消息转发" : undefined;
+  }
+
+  private startupError(failure: string, allowFallback = true): void {
+    if (this.pane) {
+      this.paneFailed = true;
+      clearTimeout(this.startupTimer);
+    }
+    this.turn.resolve({ report: null, failure, ...(allowFallback && this.input.resume && !this.conversationId ? { startupFailure: true } : {}) });
   }
 
   private observeConversation(id: unknown): boolean {
-    if (!this.input.resume) clearTimeout(this.startupTimer);
-    if (typeof id !== "string" || !id.trim()) return true;
-    if (this.input.resume && id !== this.input.resume.resumeId) {
-      this.startupError(`Antigravity 打开的原生对话 ${id} 与请求不一致`);
+    if (typeof id !== "string" || !id.trim()) {
+      if (!this.input.resume && !this.pane) clearTimeout(this.startupTimer);
+      return true;
+    }
+    const expected = this.input.resume?.resumeId ?? (this.pane ? this.conversationId : null);
+    if (expected && id !== expected) {
+      if (this.pane) this.startupError("执行者启动失败：Antigravity 原生对话身份冲突，钩子对话 ID 与请求不一致", false);
+      else this.startupError(`Antigravity 打开的原生对话 ${id} 与请求不一致`);
       return false;
     }
     clearTimeout(this.startupTimer);
@@ -430,25 +480,28 @@ class AgySession implements AgentSession {
   }
 
   private async hook(event: string, payload: AgyObject): Promise<AgyObject> {
+    if (this.pane && (this.paneFailed || this.closing || this.childExited)) return { decision: "deny", reason: "窗格执行已结束" };
+    if (this.pane && !this.conversationId && (typeof payload.conversationId !== "string" || !payload.conversationId.trim())) {
+      return { decision: "deny", reason: "Antigravity 窗格未确认原生对话 ID" };
+    }
     if (!this.observeConversation(payload.conversationId)) return { decision: "deny", reason: "恢复的对话 ID 不匹配" };
     if (typeof payload.transcriptPath === "string" && payload.transcriptPath.trim()) {
-      const file = resolve(this.input.cwd, payload.transcriptPath.replace(/^~\//, `${homedir()}/`));
+      const path = resolve(this.input.cwd, payload.transcriptPath.replace(/^~\//, `${homedir()}/`));
+      const file = this.pane && this.input.resume ? resolveWithMissingTail(path) ?? path : path;
       if (file !== this.nativeFile) {
         const initialEvent = event === "SessionStart" || event === "PreInvocation";
         atomicWrite({ path: join(this.input.dir, SESSION_FILE_LOCATOR), data: Buffer.from(file) });
         this.nativeFile = file;
-        this.transcriptCursor = this.input.resume && initialEvent && existsSync(file)
-          ? statSync(file).size : 0;
+        this.transcriptCursor = 0;
+        if (this.input.resume && (initialEvent || this.pane) && existsSync(file)) {
+          this.transcriptCursor = !initialEvent && this.resumeRange?.file === file ? this.resumeRange.start : statSync(file).size;
+        }
         if (initialEvent || !this.input.resume) {
           rememberUsageStart(this.input.dir, file, this.transcriptCursor, this.conversationId ?? undefined);
         }
       }
     }
     if (!this.pane || event !== "Stop" || payload.fullyIdle !== true) return {};
-    if (this.input.resume && !this.conversationId) {
-      this.startupError("Antigravity 窗格未确认原生对话 ID");
-      return {};
-    }
     const reason = protocolErrorText(payload.error);
     const termination = typeof payload.terminationReason === "string" ? payload.terminationReason : "";
     if (/abort|cancel|interrupt/i.test(termination)) return {};

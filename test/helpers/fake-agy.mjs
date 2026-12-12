@@ -68,6 +68,7 @@ row({ type: "INIT", args, cwd, settings, pid: process.pid,
 });
 const unconfirmed = requestedId ? script.beforeResumeHook : script.beforeStartHook;
 if (unconfirmed) {
+  if (unconfirmed !== "silent") row({ type: "USER_INPUT", content: "private-message" });
   const log = args.indexOf("--log-file");
   if (log >= 0) {
     const created = `I1212 11:05:20.085687     347 server.go:1373] Created conversation ${conversationId} (backend=BACKEND_TYPE_UNSPECIFIED)`;
@@ -80,10 +81,10 @@ if (unconfirmed) {
       db.close();
       writeFileSync(join(other, "transcript_full.jsonl"), JSON.stringify({ type: "PLANNER_RESPONSE", state: "DONE", model: "other", input_tokens: 999 }) + "\n");
     }
-    const events = [!script.noCreate && created, streaming, !script.noForward && forwarded].filter(Boolean);
-    writeFileSync(args[log + 1], script.attemptLog ?? [...events, script.logNoise ?? ""].join("\n"));
+    const events = [!requestedId && !script.noCreate && created, streaming, !script.noForward && forwarded].filter(Boolean);
+    if (unconfirmed !== "silent") writeFileSync(args[log + 1], script.attemptLog ?? [...events, script.logNoise ?? ""].join("\n"));
   }
-  row({ source: "MODEL", type: "PLANNER_RESPONSE", state: "DONE", ...unconfirmed });
+  if (typeof unconfirmed === "object") row({ source: "MODEL", type: "PLANNER_RESPONSE", state: "DONE", ...unconfirmed });
   if (script.truncateResume && requestedId) writeFileSync(transcriptPath, "{private-message");
   if (script.timeout) await sleep(90_000);
   process.kill(process.pid, "SIGTERM");
