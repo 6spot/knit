@@ -689,6 +689,7 @@ Pi 会话中的 Knit 通知使用下列英文标题，保留大写和方括号�
 任务：greet 支持自定义问候语（k-9f53fcd7cbe6）
 审查（pi，r-1c8db8635ae7）：审查通过
 依据：node --test → tests 2 / pass 2 / fail 0，退出码 0，符合要求。
+留意：仅验收了临时 Git 仓库。 · 还需核对生产配置。
 主会话下一步：核对之后运行 knit_task action=close taskId=k-9f53fcd7cbe6 result=<总结>
 报告：.knit/.runtime/runs/r-1c8db8635ae7/report.md
 ```

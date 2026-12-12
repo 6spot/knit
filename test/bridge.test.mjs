@@ -777,17 +777,26 @@ test("压缩后首个请求补足缺块，投影随分支、再次压缩和恢�
   assert.deepEqual(rebuilt.at(-1), first.at(-1));
 });
 
-function installedPiPackage() {
+function installedPiPackage(t) {
   const pi = findExecutable("pi");
-  if (!pi || spawnSync(pi, ["--version"], { encoding: "utf8" }).stdout?.trim() !== "1.7.0") return;
+  if (!pi) return t.skip("PATH 中找不到 pi 可执行文件");
+  const { error, status, stdout, stderr } = spawnSync(pi, ["--version"], { encoding: "utf8" });
+  assert.ifError(error);
+  assert.equal(status, 0, `${pi} --version 查询失败（退出码 ${status}）${stderr.trim()}`);
+  const version = stdout.trim();
+  assert.match(version, /^[\w][\w.+-]*$/, "pi --version 未返回有效版本号");
   const launcher = realpathSync(pi);
-  const release = join(dirname(launcher), "../install/releases/1.7.0");
-  return findPackageJSON("@earendil-works/pi-coding-agent", pathToFileURL(existsSync(release) ? join(release, "index.js") : launcher));
+  const release = join(dirname(launcher), "../install/releases", version);
+  const pkg = findPackageJSON("@earendil-works/pi-coding-agent", pathToFileURL(existsSync(release) ? join(release, "index.js") : launcher));
+  assert.ok(pkg, `无法从 ${launcher} 定位 Pi ${version} 的安装包`);
+  assert.equal(JSON.parse(readFileSync(pkg)).version, version, `${pkg} 的版本与 pi --version (${version}) 不一致`);
+  t.diagnostic(`Pi ${version} · ${pkg}`);
+  return pkg;
 }
 
-test("Pi 1.7.0 实际卡片显示一次唤醒标题，并完整渲染通知正文", async (t) => {
-  const pkg = installedPiPackage();
-  if (!pkg) return t.skip("需要本机 Pi 1.7.0 的消息渲染器");
+test("Pi 实际卡片显示一次唤醒标题，并完整渲染通知正文", async (t) => {
+  const pkg = installedPiPackage(t);
+  if (!pkg) return;
   const dist = join(dirname(pkg), "dist");
   const { loadExtensions } = await import(pathToFileURL(join(dist, "core/extensions/loader.js")));
   const { CustomMessageComponent } = await import(pathToFileURL(join(dist, "modes/interactive/components/custom-message.js")));
@@ -810,7 +819,7 @@ test("Pi 1.7.0 实际卡片显示一次唤醒标题，并完整渲染通知正�
   const doc = readFileSync(new URL("../docs/design/DESIGN.md", import.meta.url), "utf8");
   const example = doc.split("### 9.1 Pi 通知标题")[1].match(/```text\n([^]*?)\n```/)[1];
   const completed = (await piNoticeLines(dir, {
-    frontmatter: { id, title: "greet 支持自定义问候语" }, stageName: "审查", status: "active", next: { kind: "close" },
+    frontmatter: { id, title: "greet 支持自定义问候语" }, stageName: "审查", status: "active", draft: null, next: { kind: "close" },
     members: [{ run, report, workerLog: null }],
   })).join("\n");
   assert.equal(`[KNIT WAKE]\n${completed}`, example);
@@ -832,9 +841,9 @@ test("Pi 1.7.0 实际卡片显示一次唤醒标题，并完整渲染通知正�
   }
 });
 
-test("Pi 1.7.0 离线工具批次先返回全部结果，随后在下一次请求前消费 steer", async (t) => {
-  const pkg = installedPiPackage();
-  if (!pkg) return t.skip("需要本机 Pi 1.7.0 的消息队列");
+test("Pi 离线工具批次先返回全部结果，随后在下一次请求前消费 steer", async (t) => {
+  const pkg = installedPiPackage(t);
+  if (!pkg) return;
   const core = findPackageJSON("@earendil-works/pi-agent-core", pathToFileURL(pkg));
   const { Agent } = await import(pathToFileURL(join(dirname(core), "dist/agent.js")));
   const { AgentSession } = await import(pathToFileURL(join(dirname(pkg), "dist/core/agent-session.js")));
@@ -879,10 +888,9 @@ test("Pi 1.7.0 离线工具批次先返回全部结果，随后在下一次请�
   assert.deepEqual(agent.state.messages.slice(-2).map((m) => m.customType ?? m.stopReason), ["knit.run-ended", "stop"]);
 });
 
-test("Pi 1.7.0 Responses 离线重放多次请求的前缀与工具声明", async (t) => {
-  const agent = installedPiPackage();
-  if (!agent) return t.skip("需要本机 Pi 1.7.0 的 Responses 转换器");
-  assert.equal(JSON.parse(readFileSync(agent)).version, "1.7.0");
+test("Pi Responses 离线重放多次请求的前缀与工具声明", async (t) => {
+  const agent = installedPiPackage(t);
+  if (!agent) return;
   const ai = findPackageJSON("@earendil-works/pi-ai", pathToFileURL(agent));
   const { prepareResponsesPrompt } = await import(pathToFileURL(join(dirname(ai), "dist/api/openai-responses-shared.js")));
   const { convertToLlm } = await import(pathToFileURL(join(dirname(agent), "dist/core/messages.js")));
