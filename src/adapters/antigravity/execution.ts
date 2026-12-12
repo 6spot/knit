@@ -1,5 +1,6 @@
 import { RUN_FILES } from "../../contracts/task.js";
-import { AgyActivity } from "./activity.js";
+import { rexSubmission } from "../rex-submit.js";
+import { AgyActivity, startupLog } from "./activity.js";
 import { logWorkerError, SESSION_FILE_LOCATOR } from "../../application/run-files.js";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -42,12 +43,12 @@ export class AntigravityExecutionAdapter implements AgentAdapter {
 
   paneCommand(input: AgentLaunch): readonly string[] | null {
     const bin = agyExecutable();
-    return bin === null ? null : [process.execPath, fileURLToPath(new URL("./client.js", import.meta.url)), "pane", bin, JSON.stringify(input)];
+    return bin === null ? null : [process.execPath, fileURLToPath(new URL("./client.js", import.meta.url)), "pane", bin, JSON.stringify(input), process.env.REX_BLOCK ?? ""];
   }
 }
 
-export async function runAgyPane(input: AgentLaunch, executable: string): Promise<void> {
-  await runPaneSession({ dir: input.dir, declared: input.report, resume: input.resume, createSession: () => new AgySession(input, executable, true) });
+export async function runAgyPane(input: AgentLaunch, executable: string, parentBlock?: string): Promise<void> {
+  await runPaneSession({ dir: input.dir, declared: input.report, resume: input.resume, createSession: () => new AgySession(input, executable, true, parentBlock) });
 }
 
 export function cleanAgyRuntime(cwd: string, dir: string): void {
@@ -172,9 +173,13 @@ class AgySession implements AgentSession {
   private temp: string | null = null;
   private nativeFile: string | null = null;
   private conversationId: string | null = null;
+  private activatedPaneId: string | null = null;
   private startupTimer?: NodeJS.Timeout;
   private resumeRange?: ReturnType<typeof openUsageRange>;
-  private paneFailed = false;
+  private phase: "idle" | "refresh" | "sending" | "sent" | "active" | "failed" = "idle";
+  private refreshTimer?: NodeJS.Timeout;
+  private readStartup?: ReturnType<typeof startupLog>;
+  private submission?: { child: ChildProcess; result: Promise<string | null> };
   private streamFile: string | null = null;
   private stream?: ReturnType<typeof createWriteStream>;
   private childExited = false;
@@ -195,13 +200,13 @@ class AgySession implements AgentSession {
   private readonly input: AgentLaunch;
   private readonly original: AgentLaunch;
 
-  constructor(input: AgentLaunch, private readonly executable: string | null, private readonly pane: boolean) {
+  constructor(input: AgentLaunch, private readonly executable: string | null, private readonly pane: boolean, private readonly parentBlock?: string) {
     this.original = input;
     this.activity = new AgyActivity(input.dir, input.attemptId);
     this.input = { ...input, cwd: realpathSync.native(input.cwd), root: realpathSync.native(input.root), dir: realpathSync.native(input.dir) };
   }
 
-  get resumeId() { return this.conversationId; }
+  get resumeId() { return this.pane ? this.activatedPaneId : this.conversationId; }
 
   get sessionFile(): string | null { return this.streamFile ?? this.nativeFile; }
 
@@ -230,7 +235,7 @@ class AgySession implements AgentSession {
   }
 
   prompt(message: string): Promise<AgentResult> {
-    if (this.childExited || this.closing || this.paneFailed) return Promise.resolve({ report: null, failure: "Antigravity 会话已退出，无法继续发送消息" });
+    if (this.childExited || this.closing || this.phase === "failed") return Promise.resolve({ report: null, failure: "Antigravity 会话已退出，无法继续发送消息" });
     this.requestedSubmit = false;
     this.backgroundResponses.clear();
     this.turn = Promise.withResolvers<AgentResult>();
@@ -256,7 +261,9 @@ class AgySession implements AgentSession {
 
   private async close(): Promise<void> {
     clearInterval(this.activityTimer);
+    clearInterval(this.refreshTimer);
     clearTimeout(this.startupTimer);
+    if (this.phase === "sending") this.submission?.child.kill("SIGKILL");
     this.stopReply?.resolve({});
     this.broker?.stop();
     const child = this.child;
@@ -269,6 +276,7 @@ class AgySession implements AgentSession {
       clearTimeout(force);
       if (!this.pane) signal("SIGKILL");
     }
+    await this.submission?.result;
     await this.drained;
     this.stdoutLines?.close();
     if (this.stream) {
@@ -331,6 +339,9 @@ class AgySession implements AgentSession {
         { cwd: this.input.cwd, env, encoding: "utf8", timeout: 5000 });
       if (help.status === 0 && /^\s*--log-file(?:\s|$)/m.test(help.stdout + help.stderr)) logArgs.push("--log-file", join(this.temp!, "cli.log"));
     }
+    if (this.pane && !logArgs.length) return this.startupError("Antigravity 窗格就绪检测失败：无法确认 agy 支持 --log-file，任务尚未发送");
+    const submit = this.pane ? rexSubmission(this.parentBlock) : undefined;
+    if (typeof submit === "string") return this.startupError(`Antigravity 窗格首条提交不可用：${submit}，任务尚未发送`);
     this.startupTimer = setTimeout(() => this.startupEnded(this.pane ? "Antigravity 窗格启动静默（30 秒内未收到有效钩子）" :
       this.input.resume ? "等待 Antigravity 确认恢复的原生对话超时" :
         "Antigravity 启动后 30 秒内未收到客户端事件，请检查 agy 登录状态和启动日志"), 30_000);
@@ -338,19 +349,47 @@ class AgySession implements AgentSession {
       ...(this.input.resume ? ["--conversation", this.input.resume.resumeId] : []),
       ...(this.input.model === null ? [] : [`--model=${this.input.model}`]),
       ...(this.input.thinking === null ? [] : [`--effort=${this.input.thinking}`]),
-      ...(this.pane ? ["--prompt-interactive", first] : ["--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json"]),
+      ...(this.pane ? [] : ["--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json"]),
     ], { cwd: this.input.cwd, detached: !this.pane, env: { ...env, ...this.broker!.hookEnv,
       TMPDIR: this.temp!, AGY_CLI_DISABLE_AUTO_UPDATE: "true" }, stdio: this.pane ? "inherit" : "pipe" });
     this.child = child;
+    if (submit) {
+      this.phase = "refresh";
+      const read = startupLog(this.temp!, this.input.resume?.resumeId);
+      this.readStartup = read;
+      this.refreshTimer = setInterval(() => {
+        if (this.phase !== "refresh" || this.closing || this.childExited || child.exitCode !== null || child.signalCode !== null) return;
+        const event = read();
+        if (!event) return;
+        clearInterval(this.refreshTimer);
+        if (event !== "ready") return this.refreshFailed(event);
+        this.phase = "sending";
+        try {
+          this.submission = submit(first);
+        } catch {
+          return this.startupError("Antigravity 首条提交失败：无法启动 rex send，任务尚未发送");
+        }
+        void this.submission.result.then((error) => {
+          if (this.closing || this.phase !== "sending") return;
+          if (error) return this.startupError(`Antigravity 首条提交失败：${error}`);
+          this.phase = "sent";
+        });
+      }, 100);
+    }
     if (this.input.attemptId) {
       if (logArgs.length) this.activity.dedicatedLog(this.temp!);
       this.activityTimer = setInterval(() => this.activity.poll(), 1000).unref();
     }
     const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
     this.exit = new Promise<void>((resolve) => {
-      const exited = () => { clearInterval(this.activityTimer); this.childExited = true; resolve(); };
+      const exited = () => {
+        this.childExited = true;
+        clearInterval(this.refreshTimer);
+        clearInterval(this.activityTimer);
+        resolve();
+      };
       child.once("exit", exited);
-      child.once("error", (error) => { exited(); this.startupError(`Antigravity 启动失败：${error.message}`); });
+      child.once("error", (error) => { exited(); this.startupEnded(`Antigravity 启动失败：${error.message}`); });
     });
     this.drained = this.exit.then(async () => {
       // 给日志尾行一次排空机会，脱离进程组的后代也可能继续持有管道。
@@ -382,10 +421,28 @@ class AgySession implements AgentSession {
     }
   }
 
+  private refreshFailed(event: "ready" | "failed" | "missing" | undefined, failure?: string): void {
+    if (event === "missing" && !this.conversationId && !this.paneActivity()) {
+      return this.startupError("Antigravity 确认原对话不存在，任务尚未发送", true);
+    }
+    const reason = event === "failed" ? "首次实验配置刷新失败" : event === "missing" ? "恢复对话状态冲突" :
+      failure ?? (event === "ready" ? "启动到期前未能提交" : "30 秒内未识别到实验配置刷新成功日志");
+    this.startupError(`Antigravity 窗格等待就绪失败：${reason}，任务尚未发送`);
+  }
+
   private startupEnded(failure: string): void {
-    if (this.pane && !this.conversationId && !this.closing && !this.paneFailed) {
+    if (!this.pane) return this.startupError(failure);
+    if (this.closing || this.phase === "failed") return;
+    if (this.phase === "refresh") {
+      return this.refreshFailed(this.readStartup!(), this.childExited ? failure : undefined);
+    }
+    if (this.phase === "sent" || this.phase === "sending") {
       const activity = this.paneActivity();
-      if (activity) return this.startupError(`执行者启动失败：Antigravity 钩子控制通道未激活（${activity}）`, false);
+      if (activity) return this.startupError(`执行者启动失败：Antigravity 钩子控制通道未激活（${activity}）`);
+      if (this.phase === "sending") {
+        return this.startupError(`Antigravity 首条提交未确认：${this.childExited ? failure : "启动超时"}，任务送达未知`);
+      }
+      if (this.childExited) return this.startupError(`Antigravity 窗格启动静默（任务已提交，未收到有效钩子）：${failure}`);
     }
     this.startupError(failure);
   }
@@ -407,9 +464,11 @@ class AgySession implements AgentSession {
     return log.forwarded ? "消息转发" : undefined;
   }
 
-  private startupError(failure: string, allowFallback = true): void {
+  private startupError(failure: string, allowFallback = !this.pane): void {
     if (this.pane) {
-      this.paneFailed = true;
+      if (this.phase === "sending") this.submission?.child.kill("SIGKILL");
+      this.phase = "failed";
+      clearInterval(this.refreshTimer);
       clearTimeout(this.startupTimer);
     }
     this.turn.resolve({ report: null, failure, ...(allowFallback && this.input.resume && !this.conversationId ? { startupFailure: true } : {}) });
@@ -422,11 +481,11 @@ class AgySession implements AgentSession {
     }
     const expected = this.input.resume?.resumeId ?? (this.pane ? this.conversationId : null);
     if (expected && id !== expected) {
-      if (this.pane) this.startupError("执行者启动失败：Antigravity 原生对话身份冲突，钩子对话 ID 与请求不一致", false);
+      if (this.pane) this.startupError("执行者启动失败：Antigravity 原生对话身份冲突，钩子对话 ID 与请求不一致");
       else this.startupError(`Antigravity 打开的原生对话 ${id} 与请求不一致`);
       return false;
     }
-    clearTimeout(this.startupTimer);
+    if (!this.pane) clearTimeout(this.startupTimer);
     this.conversationId = id;
     return true;
   }
@@ -489,12 +548,33 @@ class AgySession implements AgentSession {
     this.send(`后台无法接收交互输入。请完成工作，在回复第一行写 ${SUBMIT}，其余行输出完整报告。`);
   }
 
+  private get paneEnded() {
+    return this.phase === "idle" || this.phase === "failed" || !!this.closing || this.childExited;
+  }
+
   private async hook(event: string, payload: AgyObject): Promise<AgyObject> {
-    if (this.pane && (this.paneFailed || this.closing || this.childExited)) return { decision: "deny", reason: "窗格执行已结束" };
-    if (this.pane && !this.conversationId && (typeof payload.conversationId !== "string" || !payload.conversationId.trim())) {
-      return { decision: "deny", reason: "Antigravity 窗格未确认原生对话 ID" };
+    if (this.pane) {
+      if (this.paneEnded) return { decision: "deny", reason: "窗格执行已结束" };
+      if (typeof payload.conversationId !== "string" || !/^[\w-]+$/.test(payload.conversationId)) {
+        return { decision: "deny", reason: "Antigravity 窗格未确认原生对话 ID" };
+      }
+      if (event !== "SessionStart" && event !== "PreInvocation" && event !== "PreToolUse" && event !== "Stop") {
+        return { decision: "deny", reason: "无法识别的 Antigravity 钩子" };
+      }
+      if (this.phase === "refresh" && event !== "SessionStart" && event !== "PreInvocation") {
+        return { decision: "deny", reason: "Antigravity 窗格任务尚未发送" };
+      }
     }
     if (!this.observeConversation(payload.conversationId)) return { decision: "deny", reason: "恢复的对话 ID 不匹配" };
+    if (this.pane && this.phase !== "refresh") {
+      if (this.phase === "sending") {
+        const failure = await this.submission!.result;
+        if (failure || this.paneEnded) return { decision: "deny", reason: "窗格首条提交未确认" };
+      }
+      clearTimeout(this.startupTimer);
+      this.phase = "active";
+      this.activatedPaneId = this.conversationId;
+    }
     if (typeof payload.transcriptPath === "string" && payload.transcriptPath.trim()) {
       const path = resolve(this.input.cwd, payload.transcriptPath.replace(/^~\//, `${homedir()}/`));
       const file = this.pane && this.input.resume ? resolveWithMissingTail(path) ?? path : path;
@@ -511,7 +591,7 @@ class AgySession implements AgentSession {
         }
       }
     }
-    if (this.pane && this.input.attemptId && this.conversationId && /^[\w-]+$/.test(this.conversationId)) {
+    if (this.pane && this.input.attemptId && this.conversationId) {
       const file = transcriptPath(this.conversationId);
       if (file === this.nativeFile) this.activity.conversation(file, this.transcriptCursor, this.conversationId);
     }

@@ -63,9 +63,10 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
   };
   const registration = input.agents[run.agent];
   const agent = registration.createAdapter();
-  const execute = async (attempt: AgentLaunch) =>
+  const execute = async (attempt: AgentLaunch, fallback = false) =>
     (input.paneHost ? await observeAttempt(dir, (attemptId) =>
-      runInPane({ host: input.paneHost!, runId: run.id, launch: { ...attempt, attemptId }, agent })) : null) ??
+      runInPane({ host: input.paneHost!, runId: run.id, launch: { ...attempt, attemptId }, agent,
+        requirePane: run.agent === "antigravity" && (fallback || !!attempt.resume) })) : null) ??
     await observeAttempt(dir, (attemptId) => runAgentSession({ session: agent.createSession({ ...attempt, attemptId }),
       resume: attempt.resume, declared: stage.report, dir }));
   const fresh = async (reason?: string) => {
@@ -76,7 +77,7 @@ async function executeSession<Pane>(input: ExecuteRunInput<Pane>, dir: string): 
       [RUN_FILES.paneFile, PANE_OUTCOME_FILE, SESSION_FILE_LOCATOR, ...(registration.attemptFiles ?? [])]
         .forEach((file) => rmSync(join(dir, file), { force: true }));
     }
-    return execute(launch);
+    return execute(launch, reason !== undefined);
   };
   const resume = readResume(launch.dir);
   if (!resume) return fresh();
@@ -103,6 +104,7 @@ const START_TIMEOUT_MS = 20_000;
 
 export interface RunInPaneInput<Pane> {
   readonly host: PaneHost<Pane>;
+  readonly requirePane?: boolean;
   readonly runId: string;
   readonly launch: AgentLaunch;
   readonly agent: AgentAdapter;
@@ -121,7 +123,8 @@ export async function runInPane<Pane>(input: RunInPaneInput<Pane>): Promise<Sess
 async function executeInPane<Pane>(input: RunInPaneInput<Pane>): Promise<SessionOutcome | null> {
   const host = input.host;
   const dir = input.launch.dir;
-  const fallBack = (reason: string): null => {
+  const fallBack = (reason: string): SessionOutcome | null => {
+    if (input.requirePane) return { verdict: null, failure: `Rex 窗格启动失败（${reason}），任务尚未发送`, resumeId: null, sessionFile: null };
     process.stderr.write(`Rex 窗格用不了（${reason}），改在后台执行\n`);
     return null;
   };
@@ -158,7 +161,7 @@ async function executeInPane<Pane>(input: RunInPaneInput<Pane>): Promise<Session
     await stopPaneProcesses(dir);
   }
   if (!existsSync(started)) {
-    if (input.launch.resume) return { verdict: null, failure: "恢复时执行者没有在窗格里开始", startupFailure: true, resumeId: null, sessionFile: null };
+    if (input.launch.resume && !input.requirePane) return { verdict: null, failure: "恢复时执行者没有在窗格里开始", startupFailure: true, resumeId: null, sessionFile: null };
     return fallBack("执行者没有在窗格里开始");
   }
   const outcome = join(dir, PANE_OUTCOME_FILE);

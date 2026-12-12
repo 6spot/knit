@@ -37,12 +37,12 @@ async function hook(event: string, timeoutMs: number): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const [kind, target, argument] = process.argv.slice(2);
+  const [kind, target, argument, parentBlock] = process.argv.slice(2);
   if (kind === "pane") {
     // Rex delivers terminal interrupts to the native client in the same process group.
     process.on("SIGINT", () => {});
     const { runAgyPane } = await import("./execution.js");
-    return runAgyPane(JSON.parse(argument!) as AgentLaunch, target!);
+    return runAgyPane(JSON.parse(argument!) as AgentLaunch, target!, parentBlock);
   }
 
   if (kind === "hook") {

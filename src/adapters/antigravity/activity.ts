@@ -40,6 +40,26 @@ function tail(file: string, offset: number, consume: (line: string) => void) {
   };
 }
 
+export function startupLog(temp: string, resumeId?: string) {
+  let result: "ready" | "failed" | "missing" | undefined;
+  const read = tail(join(temp, "cli.log"), 0, (line) => {
+    const event = /^([IWE])\d{4} \d{2}:\d{2}:\d{2}\.\d{6} +\d+ (\w+\.go):\d+\] (.+)$/.exec(line);
+    if (!event) return;
+    const [, level, source, message] = event;
+    if (result !== "failed" && resumeId && source === "projectresolve.go" && level === "W" &&
+        message === `Conversation ${resumeId} not found, ignoring --conversation flag`) {
+      result = "missing";
+    }
+    if (result || source !== "experiment_manager.go") return;
+    if (level === "I" && message === "Experiments refreshed after login") result = "ready";
+    if (level !== "I" && message?.startsWith("Failed to refresh experiments: ")) result = "failed";
+  });
+  return () => {
+    read();
+    return result;
+  };
+}
+
 export class AgyActivity {
   readonly record;
   private transcript?: () => void;

@@ -66,9 +66,37 @@ row({ type: "INIT", args, cwd, settings, pid: process.pid,
   configReads: checkFiles(script.configReads, (file) => readFileSync(file)),
   configWrites: checkFiles(script.configWrites, (file) => appendFileSync(file, "")),
 });
+const interactive = !args.includes("--input-format");
+let first;
+if (interactive) {
+  assert.ok(!args.includes("--prompt-interactive"));
+  assert.ok(args.includes("--log-file"));
+  const log = args[args.indexOf("--log-file") + 1];
+  const time = "1212 11:05:20.085687     347 ";
+  const refresh = `I${time}experiment_manager.go:82] Experiments refreshed after login\n`;
+  if (requestedId && script.missingResume) {
+    if (script.truncateResume) writeFileSync(transcriptPath, "{private-message");
+    appendFileSync(log, `W${time}projectresolve.go:70] Conversation ${requestedId} not found, ignoring --conversation flag\n` + refresh);
+    await sleep(90_000);
+  }
+  if (script.early) hook("SessionStart");
+  appendFileSync(log, ["Auto mode", `I${time}experiment_manager.go:80] Refreshing experiments`,
+    `W${time}experiment_manager.go:82] Experiments refreshed after login`, `I${time}other.go:82] Experiments refreshed after login`,
+    `I${time}experiment_manager.go:82] output: Experiments refreshed after login`, "Experiments refreshed after login", ""].join("\n"));
+  if (script.refreshFailure) appendFileSync(log, `E${time}experiment_manager.go:81] Failed to refresh experiments: secret\n` + refresh);
+  if (script.gate) {
+    row({ type: "UI_READY" });
+    while (!existsSync(script.gate)) await sleep(10);
+  }
+  appendFileSync(log, refresh.repeat(2));
+  const file = join(process.env.KNIT_FAKE_REX, process.env.REX_BLOCK);
+  while (!existsSync(file)) await sleep(10);
+  first = readFileSync(file, "utf8");
+  if (script.hang || script.lost) await sleep(90_000);
+}
 const unconfirmed = requestedId ? script.beforeResumeHook : script.beforeStartHook;
 if (unconfirmed) {
-  if (unconfirmed !== "silent") row({ type: "USER_INPUT", content: "private-message" });
+  row(unconfirmed === "silent" ? { type: "SILENT" } : { type: "USER_INPUT", content: "private-message" });
   const log = args.indexOf("--log-file");
   if (log >= 0) {
     const created = `I1212 11:05:20.085687     347 server.go:1373] Created conversation ${conversationId} (backend=BACKEND_TYPE_UNSPECIFIED)`;
@@ -82,10 +110,9 @@ if (unconfirmed) {
       writeFileSync(join(other, "transcript_full.jsonl"), JSON.stringify({ type: "PLANNER_RESPONSE", state: "DONE", model: "other", input_tokens: 999 }) + "\n");
     }
     const events = [!requestedId && !script.noCreate && created, streaming, !script.noForward && forwarded].filter(Boolean);
-    if (unconfirmed !== "silent") writeFileSync(args[log + 1], script.attemptLog ?? [...events, script.logNoise ?? ""].join("\n"));
+    if (unconfirmed !== "silent") appendFileSync(args[log + 1], script.attemptLog ?? [...events, script.logNoise ?? ""].join("\n"));
   }
   if (typeof unconfirmed === "object") row({ source: "MODEL", type: "PLANNER_RESPONSE", state: "DONE", ...unconfirmed });
-  if (script.truncateResume && requestedId) writeFileSync(transcriptPath, "{private-message");
   if (script.timeout) await sleep(90_000);
   process.kill(process.pid, "SIGTERM");
 }
@@ -99,7 +126,7 @@ if (requestedId && script.resumeFailure) {
   } })}\n`);
   process.exit(1);
 }
-hook("SessionStart", script.pathFromTool ? { transcriptPath: null } : {});
+hook(script.preInvocation || script.early ? "PreInvocation" : "SessionStart", script.pathFromTool ? { transcriptPath: null } : {});
 if (script.pauseAfterStart) {
   if (script.usage) row({ type: "PLANNER_RESPONSE", state: "DONE", ...script.usage });
   await sleep(60_000);
@@ -155,9 +182,8 @@ const stop = (response, executionNum) => {
   row({ source: "MODEL", type: "PLANNER_RESPONSE", content: response, ...(script.usage && { model: "test-model", ...script.usage }) });
   return hook("Stop", { fullyIdle: true, executionNum, terminationReason: "NO_TOOL_CALL" });
 };
-const interactive = args.includes("--prompt-interactive");
 if (interactive) {
-  turn(args[args.indexOf("--prompt-interactive") + 1]);
+  turn(first);
   tools();
   if (script.exit) process.exit(0);
   if (script.wait) {

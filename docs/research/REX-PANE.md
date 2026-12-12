@@ -6,7 +6,7 @@
 
 ## 1. 怎么知道在 Rex 里
 
-Rex `0.1.0-preview.25` 向终端注入 `REX_BLOCK`（`block:…`），标识主会话所在的块。桥接启动的 `knit` 和后台 worker 继承这个值。Knit 只用 `REX_BLOCK` 判断是否启用窗格，缺少或为空时直接走后台。本机终端还提供 `TERM_PROGRAM=rex`、`REX_SERVER` 和 `REX_BIN_DIR`，可以从 `PATH` 调用 `rex`。
+Rex `0.1.0-preview.25` 向终端注入 `REX_BLOCK`（`block:…`），标识主会话所在的块。桥接启动的 `knit` 和后台 worker 继承这个值。Knit 用主块的 `REX_BLOCK` 判断是否启用窗格，缺少或为空时直接走后台。本机终端还提供 `TERM_PROGRAM=rex`、`REX_SERVER` 和 `REX_BIN_DIR`，可以从 `PATH` 调用 `rex`。
 
 ## 2. 调用 Rex
 
@@ -19,6 +19,12 @@ rex --autostart=false api call -s "$REX_BLOCK" session.describe_block \
 - 成功时标准输出是一个 JSON 对象，退出码 0。失败时标准错误是 `Error: …`，退出码不是 0（关一个不存在的层是 3）。
 - `--autostart=false`：没有 Rex 服务时不去启动它，直接失败。
 - 一次调用约 0.07 秒。
+
+启动 Antigravity 交互客户端前，窗格内的 Knit 使用 Rex 注入的子块 `REX_BLOCK`。共享入口 `src/adapters/rex-submit.ts` 检查子块与主块不同，并通过 `rex --autostart=false send --help` 确认本机支持下列参数。配置刷新成功后整段多行文本作为一个参数提交一次，目标与焦点无关。`--` 结束选项解析，避免 Rex 把以 `-` 开头的系统说明当成命令选项。本机 Rex 1.0.2-preview.3 的帮助说明指出，`--submit` 会去掉文本末尾的一个换行，再粘贴并按回车。发送进程退出不代表客户端已经回调钩子。
+
+```sh
+rex --autostart=false send --block "$REX_BLOCK" --submit -- "$text"
+```
 
 用到的四个方法：
 
