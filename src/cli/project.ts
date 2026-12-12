@@ -44,7 +44,7 @@ export function registerInitCommand(program: Command): void {
 }
 
 export function registerUpgradeCommand(program: Command): void {
-  withDirOption(withHostOptions(program.command("upgrade").description("升级已有项目的桥接与配置，保留定制流程和角色文件")))
+  withDirOption(withHostOptions(program.command("upgrade").description("升级桥接、配置和内置角色，保留项目流程与自定义角色")))
     .action(async (options: HostOptions & { dir: string }) => {
       const { upgradeProject } = await import("../application/upgrade.js");
       try {
@@ -55,6 +55,8 @@ export function registerUpgradeCommand(program: Command): void {
           ...section("已合并", result.merged.flatMap((item) => [item.target,
             ...item.details.map((detail) => `  ${detail}`), `  原件 ${result.backupDir}/${item.target}`])),
           ...section("已保留", result.kept),
+          ...section("已保留用户自定义角色（与当前内置模板不同）", result.customized),
+          ...section("已跳过符号链接管理的角色", result.linked),
           result.backupDir ? `备份目录 ${result.backupDir}/` : "本次无需备份",
         ];
         process.stdout.write(`${lines.join("\n")}\n`);

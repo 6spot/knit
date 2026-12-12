@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { HostOptions, SharedSettings } from "../contracts/host.js";
-import { isRecord, parseJson } from "../contracts/primitives.js";
+import { isRecord, parseJson, sha256Bytes } from "../contracts/primitives.js";
 import { CONFIG_PATH } from "../contracts/task.js";
 import { applyTemplates, hasLauncherHook, isLauncherHook, type ProjectTemplate } from "./init.js";
 import { mergeConfig, readWorkflow } from "./project-config.js";
@@ -15,7 +15,18 @@ export function upgradeProject(root: string, hosts: HostOptions = {}) {
   return { ...plan, workflowProblems: readWorkflow(root).problems };
 }
 
+// latin1 逐字节往返，避免解码时改动 CRLF 以外的内容。
+function agentHash(data: Buffer): string {
+  return sha256Bytes(Buffer.from(data.toString("latin1").replaceAll("\r\n", "\n"), "latin1"));
+}
+
 function upgradeTemplate(item: ProjectTemplate, current: Buffer, template: Buffer) {
+  if (item.agentHashes) {
+    const hash = agentHash(current);
+    if (hash === agentHash(template)) return { data: current, details: [] };
+    if (!item.agentHashes.includes(hash)) return "customized";
+    return { data: template, details: [] };
+  }
   if (item.template === "gitignore") {
     const original = current.toString("utf8");
     const lines = new Set(original.split(/\r?\n/));

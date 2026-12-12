@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -11,6 +11,7 @@ import { loadConfig, loadStandards } from "../dist/application/project-config.js
 import { createTask, scanTasks } from "../dist/application/task-store.js";
 import { upgradeProject } from "../dist/application/upgrade.js";
 import { HOST_SPECS } from "../dist/contracts/host.js";
+import { sha256Text } from "../dist/contracts/primitives.js";
 import { parseTaskDocument } from "../dist/domain/task.js";
 import { parseWorkflow } from "../dist/domain/workflow.js";
 import { knit, project } from "./helpers/cli.mjs";
@@ -418,6 +419,100 @@ test("流程模板通过校验", () => {
   assert.notEqual(template("agents/review.md").trim(), "");
 });
 
+test("内置角色模板的当前 SHA-256 必须登记在各自的历史表中", () => {
+  const files = readdirSync(new URL("../assets/templates/agents/", import.meta.url));
+  for (const file of files.filter((name) => name.endsWith(".md"))) {
+    const path = "agents/" + file;
+    const item = CORE_TEMPLATES.find((item) => item.template === path);
+    const hash = sha256Text(template(path).replaceAll("\r\n", "\n"));
+    assert.ok(item?.agentHashes?.includes(hash), path + " 缺少指纹 " + hash);
+  }
+});
+
+function upgradeFixture(t) {
+  const dir = emptyDir(t);
+  mkdirSync(join(dir, ".knit"));
+  upgradeProject(dir);
+  return dir;
+}
+
+const oldImplement = readFileSync(new URL("fixtures/agents/implement-d039afe.md", import.meta.url), "utf8");
+const oldReview = readFileSync(new URL("fixtures/agents/review-8397d81.md", import.meta.url), "utf8");
+
+test("upgrade 在无 Git 项目按原字节备份并更新旧角色，重复升级无变更", (t) => {
+  const dir = upgradeFixture(t);
+  const originals = {
+    ".knit/agents/implement.md": oldImplement.replace(/\r?\n/g, "\r\n"),
+    ".knit/agents/review.md": oldReview,
+  };
+  for (const [path, value] of Object.entries(originals)) writeFileSync(join(dir, path), value);
+  const first = upgradeProject(dir);
+  assert.deepEqual(first.updated, Object.keys(originals));
+  assert.ok(first.backupDir.startsWith(".knit/.runtime/backups/"));
+  assert.deepEqual(filesUnder(join(dir, first.backupDir)), Object.keys(originals));
+  for (const [path, value] of Object.entries(originals)) {
+    assert.deepEqual(readFileSync(join(dir, first.backupDir, path)), Buffer.from(value));
+    assert.equal(readFileSync(join(dir, path), "utf8"), template(path.slice(".knit/".length)));
+  }
+  const repeated = upgradeProject(dir);
+  assert.deepEqual(repeated.kept, targets);
+  assert.equal(repeated.backupDir, null);
+  assert.equal(readdirSync(join(dir, ".knit/.runtime/backups")).length, 1);
+});
+
+test("upgrade 保留当前版角色的 CRLF，补齐缺失角色，无自定义提示和备份", (t) => {
+  const dir = upgradeFixture(t);
+  const current = template("agents/review.md").replace(/\r?\n/g, "\r\n");
+  writeFileSync(join(dir, ".knit/agents/review.md"), current);
+  rmSync(join(dir, ".knit/agents/repro.md"));
+  const result = upgradeProject(dir);
+  assert.deepEqual(result.created, [".knit/agents/repro.md"]);
+  assert.ok(result.kept.includes(".knit/agents/review.md"));
+  assert.deepEqual(result.customized, []);
+  assert.equal(result.backupDir, null);
+  assert.equal(readFileSync(join(dir, ".knit/agents/review.md"), "utf8"), current);
+  assert.equal(readFileSync(join(dir, ".knit/agents/repro.md"), "utf8"), template("agents/repro.md"));
+});
+
+test("upgrade 保留跨角色拷贝、空格、尾行和未知字节差异，不做备份", (t) => {
+  const dir = upgradeFixture(t);
+  const custom = {
+    ".knit/agents/implement.md": Buffer.from(oldReview),
+    ".knit/agents/review.md": Buffer.from(oldReview + " "),
+    ".knit/agents/repro.md": Buffer.from(template("agents/repro.md") + "\n"),
+    ".knit/agents/investigate.md": Buffer.from([0xff, 0x0d, 0x0a]),
+  };
+  for (const [path, data] of Object.entries(custom)) writeFileSync(join(dir, path), data);
+  const result = upgradeProject(dir);
+  assert.deepEqual(result.customized, Object.keys(custom));
+  assert.equal(result.backupDir, null);
+  for (const [path, data] of Object.entries(custom)) assert.deepEqual(readFileSync(join(dir, path)), data);
+});
+
+test("upgrade 跳过角色文件链接、悬空链接和链接目录下的旧版及缺失项", (t) => {
+  const dir = upgradeFixture(t);
+  const external = emptyDir(t);
+  const agents = join(dir, ".knit/agents");
+  writeFileSync(join(external, "implement.md"), oldImplement);
+  for (const file of ["implement.md", "review.md"]) {
+    rmSync(join(agents, file));
+    symlinkSync(join(external, file), join(agents, file));
+  }
+  const files = upgradeProject(dir);
+  assert.deepEqual(files.linked, [".knit/agents/implement.md", ".knit/agents/review.md"]);
+  assert.equal(files.backupDir, null);
+  for (const file of ["implement.md", "review.md"]) assert.equal(readlinkSync(join(agents, file)), join(external, file));
+  assert.equal(readFileSync(join(external, "implement.md"), "utf8"), oldImplement);
+  rmSync(agents, { recursive: true });
+  symlinkSync(external, agents, "dir");
+  const directory = upgradeProject(dir);
+  assert.deepEqual(directory.linked, targets.filter((path) => path.startsWith(".knit/agents/")));
+  assert.equal(directory.backupDir, null);
+  assert.equal(readlinkSync(agents), external);
+  assert.deepEqual(readdirSync(external), ["implement.md"]);
+  assert.equal(readFileSync(join(external, "implement.md"), "utf8"), oldImplement);
+});
+
 test("upgrade 从子目录升级已安装的四种宿主，保留项目定制，再次升级无新备份", (t) => {
   const dir = project(t);
   initProject(dir, false, { pi: true, agy: true, workbuddy: true, qoder: true });
@@ -460,6 +555,8 @@ test("upgrade 从子目录升级已安装的四种宿主，保留项目定制，
     "替换 handoff.totalBytes", "新增 runtime.retainDays", "新增 worktree.setupTimeoutSeconds", "更新 SessionStart", "新增 UserPromptSubmit", "更新 PreToolUse"]) {
     assert.ok(result.stdout.includes(label), label);
   }
+  assert.ok(result.stdout.includes(listed("已保留用户自定义角色（与当前内置模板不同）",
+    [".knit/agents/implement.md", ".knit/agents/review.md"]).join("\n")));
   const backup = result.stdout.match(/^备份目录 (.+)\/$/m)[1];
   assert.ok(result.stdout.includes(`原件 ${backup}/.knit/config.json`));
   assert.deepEqual(filesUnder(join(dir, backup)), Object.keys(changed).sort());
