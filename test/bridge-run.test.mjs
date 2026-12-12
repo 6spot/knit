@@ -547,6 +547,12 @@ test("连续推进进入审查后只核对当前成员，旧批次回调和已�
     const [first, second] = runs();
     assert.equal(first.stage, "implement");
     assert.equal(second.stage, "review");
+    const folder = join(dir, RUNS_DIR, second.id);
+    await waitUntil(() => {
+      const attempt = readFileSync(join(folder, "current-attempt"), "utf8");
+      const file = join(folder, `activity-${attempt}.json`);
+      return existsSync(file) && JSON.parse(readFileSync(file, "utf8")).last === "input";
+    }, "审查成员已登记本次输入");
     const future = Date.now() + 700_000;
     const clock = t.mock.method(Date, "now", () => future);
     check();

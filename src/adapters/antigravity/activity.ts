@@ -72,9 +72,8 @@ export class AgyActivity {
 
   dedicatedLog(temp: string) {
     this.log = tail(join(temp, "cli.log"), 0, (line) => {
-      if (/^E\d{4} \d{2}:\d{2}:\d{2}\.\d{6} +\d+ \w+\.go:\d+\] (?:agent executor error: )?generating and executing: transport error \(InvalidArgument, HTTP 400\): User location is not supported for the API use\.: FAILED_PRECONDITION$/.test(line)) {
-        this.record.regionBlocked();
-      }
+      const error = /^E\d{4} \d{2}:\d{2}:\d{2}\.\d{6} +\d+ executor\.go:\d+\] (?:agent executor error: )?generating and executing: transport error \(\w+, HTTP ([45]\d{2})\): .+$/.exec(line);
+      if (error) this.record.serviceError(Number(error[1]));
     });
   }
 
@@ -90,7 +89,7 @@ export class AgyActivity {
   }
 
   poll() {
-    // 两个来源同一次读到阻断和新进展时，优先保留恢复证据。
+    // 两个来源同一次读到服务错误和新进展时，优先保留恢复证据。
     this.log?.();
     this.transcript?.();
   }

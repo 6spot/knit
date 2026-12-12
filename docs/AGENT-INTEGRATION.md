@@ -30,7 +30,7 @@
 3. **连接任务选择与交付。** Pi 通过 `knit_task`、`knit_run`、`knit_deliver` 调用 Knit。命令型宿主通过共享命令检查为 `knit context --use <id>`、`knit context --unuse` 和 `knit task new` 绑定当前会话。交付预览直接放行。实际交付前，主会话须取得用户明确授权，用 `--authorization` 记录同意交付的依据或原话，选项卡片的确认同样有效。CLI 检查说明非空，并写入归档任务的 `record.json`。[共享命令处理](../src/application/host-command.ts) · [主会话验收记录](VALIDATION.md#multi-host-main-session)
 4. **确定派发后如何继续。** `knit run start` 默认连续推进工种流程直到停机条件（`--step` 仅运行下一个环节），首环节准备好后立即返回，最终结果由发起会话通过等待链路读取。Pi 将本轮推进结果（含经过的环节链、结论、报告路径或等待错误）作为 `[KNIT WAKE]` 卡片送回发起会话，会话空闲时自动开启一轮，忙时在当前工具批次返回后处理。Antigravity 主会话在派发成功后启动后台 `knit run wait <id>` 等待停机唤醒。只接入主会话的宿主按实测能力决定是否派发外部执行者：WorkBuddy 桌面沙箱会拦截外部执行者子进程（实测 `Brokered program policy check unavailable`），因此全程降级为使用自身工具与原生子 Agent 完成实现和检查，`PreToolUse` 直接拒绝 `knit run start` 并提示改用原生流程或外部终端。新宿主按实测能力写明采用哪种方式。[Pi 通知卡规范](design/DESIGN.md#91-pi-通知标题) · [WorkBuddy 宿主指引](../src/adapters/workbuddy/host-hook.ts)
 
-Pi 还会在等待期间发送独立的 `knit.run-stalled` 唤醒。某个成员连续 10 分钟无有效进展，或本次尝试的 Antigravity 专属日志明确报告地区限制且 30 秒未恢复时，向用户说明所见事实和核查位置。每段停滞只提醒一次，空闲时可能额外开启一轮模型调用。保留原等待，不自动输入、重试、切换模型或取消。接入新执行者时只从当前尝试的可靠来源提取脱敏活动事实，观察失败仍须正常完成和结算。见[中途提醒](design/DESIGN.md#92-等待期间的中途提醒)。
+Pi 还会在等待期间发送独立的 `knit.run-stalled` 唤醒。某个成员连续 10 分钟无有效进展，或本次尝试的 Antigravity 专属日志明确报告执行请求服务错误且 30 秒未恢复时，向用户说明所见事实和核查位置。每段停滞只提醒一次，空闲时可能额外开启一轮模型调用。保留原等待，不自动输入、重试、切换模型或取消。接入新执行者时只从当前尝试的可靠来源提取脱敏活动事实，观察失败仍须正常完成和结算。见[中途提醒](design/DESIGN.md#92-等待期间的中途提醒)。
 
 | 钩子宿主 | 配置与上下文事件 | 命令协议要点 |
 | --- | --- | --- |

@@ -191,6 +191,10 @@ if (interactive) {
     while (!existsSync(script.wait)) await sleep(30);
     turn("追加输入：继续审查");
   }
+  if (script.executionError) {
+    hook("Stop", { fullyIdle: true, executionNum: 1, terminationReason: "ERROR", error: script.executionError });
+    process.exit(0);
+  }
   if (script.limit) {
     hook("Stop", { fullyIdle: true, executionNum: 1, terminationReason: "max_steps_exceeded" });
     process.exit(0);
@@ -229,5 +233,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     response: script.responses?.[messages.length - 1] ?? (script.denied ? "必要的工具操作被拒绝" :
       script.retry && (messages.length === 1 || script.invalidAgain) ? "KNIT_AGY_SUBMIT\n缺少结论" : submit),
     ...(script.denied ? { error: "Tool permission denied", denied_actions: [{ action: "write_file", display_name: "Edit" }] } : {}),
+    ...(script.executionError && { status: "ERROR", num_turns: 1, finished_reason: "error", error: script.executionError }),
   } });
 }

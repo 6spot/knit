@@ -1,0 +1,73 @@
+{
+  "confirmedDigest": "61d75ee4b4f4f8cb01b95f840a29ae54db67f7be50640b707491cfd8885ab3fe",
+  "worktreeEnabled": true,
+  "changedPaths": [],
+  "runs": [
+    {
+      "id": "r-64fc3153860c",
+      "stage": "implement",
+      "agent": "pi",
+      "startedAt": "2026-12-12T17:48:34.173Z",
+      "endedAt": "2026-12-12T18:06:21.721Z",
+      "verdict": null,
+      "failure": null,
+      "requirementDigest": "61d75ee4b4f4f8cb01b95f840a29ae54db67f7be50640b707491cfd8885ab3fe",
+      "changedPaths": [
+        "docs/AGENT-INTEGRATION.md",
+        "docs/design/DESIGN.md",
+        "src/adapters/antigravity/activity.ts",
+        "src/adapters/antigravity/execution.ts",
+        "src/adapters/antigravity/protocol.ts",
+        "src/application/run-activity.ts",
+        "test/antigravity.test.mjs",
+        "test/bridge-run.test.mjs",
+        "test/helpers/fake-agy.mjs"
+      ],
+      "sessionFile": ".knit/.runtime/runs/r-64fc3153860c/session/2026-12-12T17-48-34-566Z_eda472f0-e0d4-4de0-bb14-a3470342909f.jsonl",
+      "resumeId": "/Users/me/IdeaProjects/knit/.knit/.runtime/runs/r-64fc3153860c/session/2026-12-12T17-48-34-566Z_eda472f0-e0d4-4de0-bb14-a3470342909f.jsonl",
+      "usage": [
+        {
+          "provider": "magpie",
+          "model": "remote/group/astra",
+          "usage": {
+            "input": 656206,
+            "output": 19121,
+            "cacheRead": 3263616,
+            "cacheWrite": 0,
+            "reasoning": 1446,
+            "totalTokens": 3938943,
+            "cost": {
+              "input": 5.249648,
+              "output": 0.7648399999999999,
+              "cacheRead": 1.3054463999999992,
+              "cacheWrite": 0,
+              "total": 7.319934399999998,
+              "totalFromProvider": false
+            }
+          }
+        },
+        {
+          "provider": "Tools",
+          "model": "summaries",
+          "usage": {
+            "input": 58181,
+            "output": 19377,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 5579,
+            "totalTokens": 77558,
+            "cost": {
+              "input": 0.00872715,
+              "output": 0.0116262,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0.02035335,
+              "totalFromProvider": false
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "authorization": "用户对这组修复明确表示“开始修复，逐个实施，全权授权给你，你去实施就行了”。依照整组授权逐项本地交付，合并并清理本项 Worktree，不推送。"
+}

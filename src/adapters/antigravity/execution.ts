@@ -18,7 +18,7 @@ import { resolveWithMissingTail } from "../../infrastructure/paths.js";
 import { AgyBroker } from "./broker.js";
 import { errorText } from "../../contracts/primitives.js";
 import { AGY_HOME_DIR, AGY_SETTINGS, agyExecutable, COMMAND_TEMP_PREFIX, commandScope, handoffReadPaths, HOOKS, permits, SANDBOX, sandboxProfile, stopCommandProcesses } from "./isolation.js";
-import { type AgyObject, hasProtocolMarker, protocolErrorText, object, permissionError, resultOf, SUBMIT, transcriptRows, transcriptTurn, TURN_INSTRUCTIONS } from "./protocol.js";
+import { type AgyObject, executionFailure, hasProtocolMarker, protocolErrorText, object, resultOf, SUBMIT, transcriptRows, transcriptTurn, TURN_INSTRUCTIONS } from "./protocol.js";
 
 const HOOK_TARGET = "agy-hooks.json";
 export const agyWorkspaceCopies = { [HOOKS]: HOOK_TARGET };
@@ -532,16 +532,15 @@ class AgySession implements AgentSession {
     if (event?.event === "step_update" && step?.step_type === "agent_response") this.recordBackgroundResponse(step);
     if (event.event !== "result") return;
     if (this.input.resume && !this.conversationId && !ranBeforeFailure) return this.startupError(error || "Antigravity 未确认原生对话 ID");
+    if (failedResult) return this.turn.resolve(executionFailure(error || String(result.status ?? "缺少后台状态")));
     const streamResponse = this.takeBackgroundResponse();
     const denied = Array.isArray(result.denied_actions) ? result.denied_actions : [];
     const currentDenied = denied.slice(this.denied.every((entry, index) => JSON.stringify(entry) === JSON.stringify(denied[index])) ? this.denied.length : 0);
     this.denied = denied;
     const errors = this.backgroundErrors.splice(0);
-    if (result.status === "SUCCESS" && error) errors.push(error);
-    const failure = result.status === "SUCCESS" ? "" : error || String(result.status ?? "缺少后台状态");
-    const response = result.status === "SUCCESS" && !hasProtocolMarker(result.response) && streamResponse !== undefined
-      ? streamResponse : result.response;
-    const outcome = resultOf(response, errors, currentDenied, failure);
+    if (error) errors.push(error);
+    const response = !hasProtocolMarker(result.response) && streamResponse !== undefined ? streamResponse : result.response;
+    const outcome = resultOf(response, errors, currentDenied);
     if (outcome !== null) return this.turn.resolve(outcome);
     if (this.requestedSubmit) return this.turn.resolve({ report: null, failure: `Antigravity 后台追问后仍未以 ${SUBMIT} 提交报告` });
     this.requestedSubmit = true;
@@ -597,17 +596,19 @@ class AgySession implements AgentSession {
     }
     if (event === "PreToolUse") this.activity.record.progress("tool");
     if (!this.pane || event !== "Stop" || payload.fullyIdle !== true) return {};
-    const reason = protocolErrorText(payload.error);
     const termination = typeof payload.terminationReason === "string" ? payload.terminationReason : "";
     if (/abort|cancel|interrupt/i.test(termination)) return {};
-    const file = this.nativeFile;
-    const turn = file && existsSync(file) ? transcriptTurn(file, this.transcriptCursor) :
-      { response: undefined, errors: [], denied: [], cursor: 0 };
-    this.transcriptCursor = turn.cursor;
-    const errors = permissionError(reason) ? [...turn.errors, reason] : turn.errors;
-    const failure = permissionError(reason) ? "" : reason || (/error|max_steps_exceeded|terminal_custom_hook/i.test(termination) ? termination : "");
-    const outcome = resultOf(turn.response, errors, turn.denied, failure);
-    if (outcome === null) return {};
+    const failure = protocolErrorText(payload.error) || (/error|max_steps_exceeded|terminal_custom_hook/i.test(termination) ? termination : "");
+    let outcome;
+    if (failure) {
+      outcome = executionFailure(failure);
+    } else {
+      if (!this.nativeFile || !existsSync(this.nativeFile)) return {};
+      const turn = transcriptTurn(this.nativeFile, this.transcriptCursor);
+      this.transcriptCursor = turn.cursor;
+      outcome = resultOf(turn.response, turn.errors, turn.denied);
+      if (outcome === null) return {};
+    }
     this.stopReply = Promise.withResolvers<AgyObject>();
     this.turn.resolve(outcome);
     return this.stopReply.promise;

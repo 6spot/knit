@@ -9,7 +9,7 @@ type Progress = keyof typeof labels;
 interface Activity {
   since: number;
   last: Progress;
-  blocked?: number;
+  serviceError?: { since: number; status: number };
   command?: boolean;
 }
 
@@ -40,11 +40,11 @@ export function activityRecorder(dir: string, attempt?: string) {
   return {
     progress(last: Progress) {
       const since = Date.now();
-      if (state.last === last && state.blocked === undefined && since - state.since < 1000) return;
+      if (state.last === last && !state.serviceError && since - state.since < 1000) return;
       publish({ last, since, command: state.command });
     },
-    regionBlocked() {
-      if (state.blocked === undefined) publish({ ...state, blocked: Date.now() });
+    serviceError(status: number) {
+      if (!state.serviceError) publish({ ...state, serviceError: { since: Date.now(), status } });
     },
     command(active: boolean) {
       if (!!state.command !== active) publish({ command: active, since: Date.now(), last: active ? "tool" : "result" });
@@ -70,10 +70,11 @@ export function readActivity(dir: string, now = Date.now()) {
   if (!text) return;
   const activity = JSON.parse(text) as Activity;
   if (!Number.isFinite(activity?.since) || typeof activity.last !== "string" || !Object.hasOwn(labels, activity.last)) return;
-  const { since, blocked, command, last } = activity;
+  const { since, serviceError, command, last } = activity;
   const seconds = Math.floor((now - since) / 1000);
-  const reason = Number.isFinite(blocked) && blocked !== undefined
-    ? now - blocked >= 30_000 && "Antigravity 执行器收到 HTTP 400，服务不支持当前地区，30 秒内未观察到恢复。"
+  const reason = serviceError && Number.isFinite(serviceError.since) && serviceError.since >= since &&
+      Number.isInteger(serviceError.status) && serviceError.status >= 400 && serviceError.status < 600
+    ? now - serviceError.since >= 30_000 && `Antigravity 执行请求发生服务错误（HTTP ${serviceError.status}），30 秒内未观察到恢复。`
     : !command && seconds >= 600 && `已连续 ${seconds} 秒未观察到有效进展，最后观测到${labels[last]}。`;
   return { segment: `${attempt}/${since}/${last}`, reason };
 }

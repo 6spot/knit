@@ -436,6 +436,9 @@ test("窗格续聊经 PreInvocation 确认恢复 ID、拒绝不匹配 ID 并在 
       source: "MODEL", type: "PLANNER_RESPONSE", content: 'KNIT_AGY_SUBMIT\n本轮新报告\n```json\n{"verdict":"pass"}\n```',
       model: "test-model", input_tokens: 200, output_tokens: 40, cache_read_tokens: 0,
     }));
+    const interrupted = { conversationId: "conv-resume-1", transcriptPath: transcript, error: "access denied" };
+    assert.deepEqual(await session.hook("Stop", { ...interrupted, fullyIdle: false, terminationReason: "ERROR" }), {});
+    assert.deepEqual(await session.hook("Stop", { ...interrupted, fullyIdle: true, terminationReason: "CANCELLED" }), {});
     const stopPending = session.hook("Stop", { conversationId: "conv-resume-1", transcriptPath: transcript, fullyIdle: true, terminationReason: "NO_TOOL_CALL" });
     const outcome = await session.turn.promise;
     session.stopReply?.resolve({});
@@ -1118,7 +1121,8 @@ test("Broker 回收未结束时仍能答复钩子，命令等待回收且可提�
   }
 });
 
-const regionError = "E1209 20:30:02.079873     347 executor.go:355] agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): User location is not supported for the API use.: FAILED_PRECONDITION";
+const sample400 = "E1209 20:30:02.079873     347 executor.go:355] agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): User location is not supported for the API use.: FAILED_PRECONDITION";
+const requestError = (code, status) => `E1209 20:30:02.079873     347 executor.go:355] agent executor error: generating and executing: transport error (${code}, HTTP ${status}): private-message private-token`;
 const configWarning = "W1209 20:30:39.605187     347 config.go:358] AICode request for fetch_config failed (PERMISSION_DENIED (code 403))";
 
 function activityState(dir) {
@@ -1145,50 +1149,60 @@ test("中途提醒只观察本次尝试的完整记录，恢复、旧转录、�
   let old;
   await observeAttempt(dir, async (attempt) => {
     old = watch(attempt);
-    writeFileSync(log, [configWarning, "HandleUserInput called with text: " + regionError, "private-token", ""].join("\n"));
-    fs.appendFileSync(file, row("USER_INPUT", "无关输入", "other") + row("HEARTBEAT", regionError));
+    old.poll();
+    assert.match(readActivity(dir, Date.now() + 600_000).reason, /600 秒.*启动执行/);
+    writeFileSync(log, [configWarning, "HandleUserInput called with text: " + sample400, "private-token",
+      sample400.replace("executor.go", "config.go"), sample400.replace("agent executor error:", "tool output:"),
+      sample400.replace("HTTP 400", "HTTP 200"), "transport error (Unavailable, HTTP 503): private-token", ""].join("\n"));
+    fs.appendFileSync(file, row("USER_INPUT", "无关输入", "other") + row("HEARTBEAT", sample400));
     t.mock.timers.tick(318_800);
     old.poll();
     assert.deepEqual(activityState(dir), { last: "start", since: 100_000 });
     assert.ok(!readActivity(dir).reason);
-    fs.appendFileSync(log, regionError);
+    assert.match(readActivity(dir, 700_000).reason, /600 秒.*启动执行/);
+    fs.appendFileSync(log, sample400);
     old.poll();
-    assert.equal(activityState(dir).blocked, undefined);
+    assert.equal(activityState(dir).serviceError, undefined);
     fs.appendFileSync(log, "\n");
     old.poll();
     t.mock.timers.tick(29_999);
-    fs.appendFileSync(log, regionError + "\n" + configWarning + "\n");
+    fs.appendFileSync(log, requestError("PermissionDenied", 403) + "\n" + configWarning + "\n");
     old.poll();
     assert.ok(!readActivity(dir).reason);
     t.mock.timers.tick(1);
-    assert.match(readActivity(dir).reason, /HTTP 400/);
-    fs.appendFileSync(file, row("USER_INPUT", "继续"));
+    assert.deepEqual(activityState(dir).serviceError, { since: 418_800, status: 400 });
+    assert.match(readActivity(dir).reason, /服务错误.*HTTP 400/);
+    fs.appendFileSync(file, row("USER_INPUT", sample400) + row("TOOL_RESULT", sample400));
     old.poll();
-    assert.deepEqual(activityState(dir), { last: "input", since: Date.now() });
-    fs.appendFileSync(log, regionError + "\n");
+    assert.deepEqual(activityState(dir), { last: "result", since: Date.now() });
+    t.mock.timers.tick(30_000);
+    assert.ok(!readActivity(dir).reason);
+    fs.appendFileSync(log, requestError("PermissionDenied", 403) + "\n");
     old.poll();
+    assert.deepEqual(activityState(dir).serviceError, { since: Date.now(), status: 403 });
     t.mock.timers.tick(20_000);
     fs.appendFileSync(file, JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", content: "private-message" }) + "\n");
     old.poll();
     t.mock.timers.tick(316_500);
     assert.deepEqual(activityState(dir), { last: "model", since: Date.now() - 316_500 });
     assert.ok(!readActivity(dir).reason);
-    fs.appendFileSync(log, regionError + "\n");
+    fs.appendFileSync(log, sample400 + "\n");
     fs.appendFileSync(file, row("USER_INPUT", "恢复"));
     old.poll();
     t.mock.timers.tick(31_000);
     assert.ok(!readActivity(dir).reason, "同次检查已有恢复证据，不发送迟到的阻断提醒");
     renameSync(log, log + ".old");
-    writeFileSync(log, regionError + "\n");
+    writeFileSync(log, sample400 + "\n");
     old.poll();
-    assert.equal(activityState(dir).blocked, undefined, "不读取被替换的专属日志");
+    assert.equal(activityState(dir).serviceError, undefined, "不读取被替换的专属日志");
   });
   assert.equal(existsSync(join(dir, "current-attempt")), false);
   await observeAttempt(dir, async (attempt) => {
     const fresh = new AgyActivity(dir, attempt);
     fresh.step({ step_type: "agent_response", step_index: 4, text_delta: "private-message" });
-    t.mock.timers.tick(600_000);
     old.record.progress("input");
+    old.record.serviceError(503);
+    t.mock.timers.tick(600_000);
     assert.match(readActivity(dir).reason, /600 秒.*模型响应/);
     fresh.record.command(true);
     t.mock.timers.tick(610_000);
@@ -1201,7 +1215,7 @@ test("中途提醒只观察本次尝试的完整记录，恢复、旧转录、�
   });
 });
 
-test("Pi 等待 Rex 中的 agy，重复地区限制只唤醒一次，恢复后按原等待交回修改意见和用量", isolated, async (t) => {
+test("Pi 等待 Rex 中的 agy，每段服务错误只唤醒一次，按原等待交回修改意见和用量", isolated, async (t) => {
   const f = agyFixture(t, t, { rex: true });
   const bridge = await loadBridge(t, f.root, { withUsage: true });
   f.configure();
@@ -1219,9 +1233,12 @@ test("Pi 等待 Rex 中的 agy，重复地区限制只唤醒一次，恢复后�
   try {
     await until(() => existsSync(join(dir, "current-attempt")) && activityState(dir)?.last === "model");
     const temp = readFileSync(join(dir, "agy-temp-path"), "utf8");
-    fs.appendFileSync(join(temp, "cli.log"), [regionError, regionError, configWarning, "private-token", ""].join("\n"));
-    const blocked = await until(() => activityState(dir).blocked);
-    let now = blocked + 29_999;
+    const log = join(temp, "cli.log");
+    const error = requestError("ResourceExhausted", 429);
+    fs.appendFileSync(log, [error, error, configWarning, "private-token", ""].join("\n"));
+    const first = await until(() => activityState(dir).serviceError);
+    assert.equal(first.status, 429);
+    let now = first.since + 29_999;
     const clock = t.mock.method(Date, "now", () => now);
     check();
     assert.deepEqual(bridge.messages, []);
@@ -1242,14 +1259,63 @@ test("Pi 等待 Rex 中的 agy，重复地区限制只唤醒一次，恢复后�
     await bridge.fire("session_compact", { reason: "manual" });
     assert.equal(bridge.messages.length, 1);
     clock.mock.restore();
+
+    const transcript = readFileSync(join(dir, "session-file.txt"), "utf8");
+    fs.appendFileSync(transcript, JSON.stringify({ type: "USER_INPUT", content: error }) + "\n");
+    await until(() => activityState(dir).last === "input");
+    assert.equal(activityState(dir).serviceError, undefined);
+    check();
+    fs.appendFileSync(log, requestError("Unavailable", 503) + "\n");
+    const second = await until(() => activityState(dir).serviceError);
+    now = second.since + 29_999;
+    const nextClock = t.mock.method(Date, "now", () => now);
+    check();
+    assert.equal(bridge.messages.length, 1);
+    now++;
+    check();
+    check();
+    assert.equal(bridge.messages.length, 2);
+    assert.equal(bridge.messages[1].message.content, message.content.replace("HTTP 429", "HTTP 503"));
+    assert.notEqual(bridge.messages[1].message.details.notificationId, message.details.notificationId);
+    assert.equal(lastRun(f.root, f.task).endedAt, null);
+    nextClock.mock.restore();
   } finally { writeFileSync(gate, ""); }
   const finished = await f.ended();
   assert.equal(finished.verdict, "changes_requested", finished.failure);
   assert.equal(existsSync(join(dir, "current-attempt")), false);
-  await until(() => bridge.messages.length === 2);
+  await until(() => bridge.messages.length === 3);
   check();
-  assert.deepEqual(bridge.messages.map(({ message }) => message.customType), ["knit.run-stalled", "knit.run-ended"]);
+  assert.deepEqual(bridge.messages.map(({ message }) => message.customType), ["knit.run-stalled", "knit.run-stalled", "knit.run-ended"]);
   assert.equal(bridge.entries.filter((e) => e.type === "usage").length, 1);
+});
+
+test("后台服务错误在提醒窗口内结束，Pi 只收到结束通知", isolated, async (t) => {
+  const f = agyFixture(t, t);
+  const bridge = await loadBridge(t, f.root);
+  f.configure();
+  const gate = join(worktreeOf(f.root, f.task), "release");
+  const executionError = "PERMISSION_DENIED (code 403): access denied by service";
+  process.env.KNIT_FAKE_AGY = JSON.stringify({ streamStep: true, wait: gate, executionError });
+  const intervals = t.mock.method(globalThis, "setInterval");
+  const start = await bridge.tool("knit_run", { action: "start", taskId: f.task.id });
+  assert.equal(start.isError, undefined, start.content[0].text);
+  const dir = runDir(f.root, lastRun(f.root, f.task));
+  const check = intervals.mock.calls.find(({ arguments: args }) => args[1] === 5000).arguments[0];
+  try {
+    await until(() => existsSync(join(dir, "current-attempt")) && activityState(dir)?.last === "model");
+    const temp = readFileSync(join(dir, "agy-temp-path"), "utf8");
+    fs.appendFileSync(join(temp, "cli.log"), requestError("PermissionDenied", 403) + "\n");
+    await until(() => activityState(dir).serviceError?.status === 403);
+    check();
+    assert.deepEqual(bridge.messages, []);
+  } finally { writeFileSync(gate, ""); }
+  const run = await f.ended();
+  assert.equal(run.failure, "Antigravity 执行出错：" + executionError);
+  await until(() => bridge.messages.length > 0);
+  const future = Date.now() + 600_000;
+  t.mock.method(Date, "now", () => future);
+  check();
+  assert.deepEqual(bridge.messages.map(({ message }) => message.customType), ["knit.run-ended"]);
 });
 
 test("agy 后台 stream-json 进展传给 Pi，未知错误只报静默，取消后不再补发", isolated, async (t) => {
@@ -1270,7 +1336,7 @@ test("agy 后台 stream-json 进展传给 Pi，未知错误只报静默，取消
   check();
   assert.equal(bridge.messages.length, 1);
   assert.match(bridge.messages[0].message.content, /600 秒.*模型响应/);
-  assert.doesNotMatch(bridge.messages[0].message.content, /HTTP|地区|private-message/);
+  assert.doesNotMatch(bridge.messages[0].message.content, /HTTP|服务错误|private-message/);
   clock.mock.restore();
   const cancelled = await bridge.tool("knit_run", { action: "cancel", taskId: f.task.id });
   assert.equal(cancelled.isError, undefined, cancelled.content[0].text);
@@ -1944,6 +2010,31 @@ async function independentRuns(suite) {
       if (runs().some((run) => run.endedAt === null)) await f.run("run", "cancel", f.task.id);
     }
   });
+
+  for (const [status, error, expected] of [
+    [400, "FAILED_PRECONDITION (code 400): User location is not supported for the API use."],
+    [403, { code: 403, message: "PERMISSION_DENIED: access denied by service", token: "private-token" }, "403: PERMISSION_DENIED: access denied by service"],
+    [429, { code: "RESOURCE_EXHAUSTED", message: "HTTP 429: too many requests" }, "RESOURCE_EXHAUSTED: HTTP 429: too many requests"],
+    [503, "UNAVAILABLE (code 503): service unavailable"],
+  ]) {
+    for (const rex of [false, true]) {
+      check(`${rex ? "Rex Stop" : "后台 result"} 服务错误 ${status} 直接保留原始码和消息，排除工具明细`, isolated, async (t) => {
+        const f = fixture(t, { rex });
+        await f.start({ executionError: error, denied: true, tools: [{ name: "search_web", args: {} }] });
+        const run = await f.ended();
+        assert.equal(run.failure, "Antigravity 执行出错：" + (expected ?? error));
+        assert.equal(run.verdict, null);
+        const dir = runDir(f.root, run);
+        assert.equal(existsSync(join(dir, "current-attempt")), false);
+        if (rex) {
+          assert.match(readRows(run.sessionFile).find((row) => row.status === "ERROR").error.message, /需要 network/);
+        } else {
+          const results = readRows(join(dir, "session/agy.jsonl")).filter((row) => row.event === "result");
+          assert.deepEqual(results.map((row) => row.result.error), [error]);
+        }
+      });
+    }
+  }
 
   check("后台明确报告权限阻塞时保留模型与工具的原因", isolated, async (t) => {
     const f = fixture(t, { tools: "[]" });

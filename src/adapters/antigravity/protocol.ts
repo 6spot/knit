@@ -16,12 +16,18 @@ export function object(value: unknown): AgyObject | null {
 }
 
 export function protocolErrorText(value: unknown): string {
-  const message = object(value)?.message;
-  if (typeof message === "string") return message;
-  return typeof value === "string" ? value : "";
+  const error = object(value);
+  if (!error) return typeof value === "string" ? value : "";
+  const code = typeof error.code === "string" || typeof error.code === "number" ? String(error.code) : "";
+  const message = typeof error.message === "string" ? error.message : "";
+  return [code, message].filter(Boolean).join(": ");
 }
 
-export function permissionError(message: string): boolean {
+export function executionFailure(reason: string): AgentResult {
+  return { report: null, failure: `Antigravity 执行出错：${reason}` };
+}
+
+function permissionError(message: string): boolean {
   return /permission|access denied|denied by|deny rule|user declined|not authorized|operation not permitted|权限|Knit：/i.test(message);
 }
 
@@ -31,11 +37,10 @@ export function hasProtocolMarker(response: unknown): boolean {
   return marker === SUBMIT || marker === WAITING || marker === BLOCKED;
 }
 
-export function resultOf(response: unknown, errors: readonly string[], denied: readonly unknown[], failure = ""): AgentResult | null {
+export function resultOf(response: unknown, errors: readonly string[], denied: readonly unknown[]): AgentResult | null {
   const text = typeof response === "string" ? response.trim() : "";
   const marker = text.split(/\r?\n/, 1)[0];
   const denial = denied.length === 0 ? [] : [`denied_actions: ${JSON.stringify(denied)}`];
-  if (failure) return { report: null, failure: `Antigravity 执行出错：${[failure, ...errors, ...denial].join("；")}` };
   if (marker === SUBMIT) return { report: text.slice(SUBMIT.length).trimStart(), failure: null };
   if (marker === WAITING) return null;
   if (marker === BLOCKED || errors.some(permissionError) || denial.length > 0) {
