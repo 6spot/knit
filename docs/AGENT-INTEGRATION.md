@@ -74,6 +74,8 @@ workflows:
 
 ### 已有接入的验收记录
 
+- **Antigravity 1.5.31** 在 macOS 上基于本地构建产物完成了后台 `stream-json`、Rex 1.0.1 窗格交互执行、`PreToolUse` `auto_approve` + `overwrite` 命令转发、新增外部定制文本源（`workflows.json`、`global_workflows`、`~/.gemini/{GEMINI,AGENTS}.md`）隔离、续聊与缺失回退，以及主会话插件去重与原生子 Agent 跳过注入的真实模型复验。[Antigravity 1.5.31 复验](VALIDATION.md#2026-12-17-antigravity-1531-兼容复验)
+
 - **Pi 1.8.0 与 Antigravity 1.5.22** 在 macOS 上实测了 Pi 后台和 Rex 窗格派发、运行提示、唤醒与用量，以及 Antigravity 的工具门禁、技能发现、后台续聊回退和原生子 Agent 钩子。用 `edde044` 安装版实测时，Pi 后台执行者继承了宿主的 `PI_TELEMETRY`。修复后，本地子进程验证了后台 RPC 与 Rex 窗格启动命令都会移除该变量。[升级复验与修复验证](VALIDATION.md#pi-180-与-antigravity-1522)
 
 - **Pi** 有真实 Pi 和模型从派发到交付、取消的记录，另有 Rex 窗格回退和 Pi 原生会话失效后重新交接的演练。[全流程演练](VALIDATION.md#slim-h1-2026-11) · [Rex 演练](VALIDATION.md#slim-rex-2026-11) · [原生续聊与回退](VALIDATION.md#adversarial-review-resume)

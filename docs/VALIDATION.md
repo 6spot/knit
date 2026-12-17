@@ -2,6 +2,18 @@
 
 每节列出实测环境、观察结果和当次验收的边界。可用 `git ls-tree -r --name-only <提交号>` 查找含该节名称的原始记录目录，再用 `git show <提交号>:<文件路径>` 阅读原文。
 
+## 2026-12-17 Antigravity 1.5.31 兼容复验
+
+2026-12-17，macOS 27.3 arm64，Node v26.3.0，Git 2.54.0，Rex 1.0.1，Antigravity CLI 1.5.31，模型 `gemini-4-neon-high`（`thinking: high`）。在隔离临时 Git 项目中，通过临时 `PATH` 包装调用完成「修复 Antigravity 1.5.31 兼容缺口」（`k-c11affe36321`）后的本地构建产物 `dist/cli/knit.js`（未执行全局 `pack:install`）。
+
+**观察结果。**
+- **后台 `stream-json` 与门禁/隔离**：受限能力 `[read, write, exec]` 下（`r-823cb6bba9b1`），`update_steps` 返回 `OK`，普通 `run_command` 经 `PreToolUse` `auto_approve` + `overwrite` 转发正常执行，`IsDaemon: true` 与越界 `read_file` 被门禁拒绝，启动上下文未加载临时放入的 `~/.gemini/GEMINI.md`、`~/.gemini/AGENTS.md` 与 `~/.agents/skills/` 样本，`record.json` 用量 `66,524` tokens 与原生转录（6 步）逐 token 一致。开放 `[read, write, exec, external, network]` 后（`r-84ec775474d9`），在工作区 `.agents/workflows.json` 与用户主目录 `workflows.json`、`global_workflows/`、`GEMINI.md`、`AGENTS.md`、`skills/` 并存下通过 `checkExternal` 预检，模型直接从启动上下文读出三项随机标记，且 `write_file` 覆盖 `~/.gemini/GEMINI.md` 被拒、原文件未变。
+- **后台续聊与缺失回退**：同会话续聊（`r-39608f5387ba` → `r-1972d0232489`）复用同一 `resumeId`，`knit run status` 报“续聊原会话”，第二轮准确复述首轮四位回执码 `8429` 且仅计本轮增量（`11,401` tokens）。删除临时对话 `.db` 后再派发（`r-e58b3f56399b` → `r-8d44777b2128`），状态报“已自动回退新会话（Antigravity 原生对话不存在或文件无效）”，切换新 `resumeId` 并携带完整需求与首轮报告完成任务。
+- **Rex 窗格交互执行者**：在真实 Rex 1.0.1（`run.mode: auto`）下派发（`r-328ba6622a85`），等待 `experiment_manager.go` 刷新就绪后首次提交、激活钩子通道并在窗格内执行 `run_command` 后正常交报关窗，无 `.agents/hooks.json` 残留，`record.json` 用量 `20,516` tokens 与原生转录（2 步）逐 token 一致。
+- **主会话插件与原生子 Agent**：真实 `agy -p` 追踪确认主会话 `SessionStart` 注入 `1` 条、后续 `PreInvocation` 去重为 `0`，`invoke_subagent` 创建的独立子会话在 `SessionStart` 与 `PreInvocation` 均跳过注入（`0`）；当前 `agy 1.5.31` 主会话调用 `knit` 命令时 `PreToolUse` 改写 `CommandLine` 生效。
+
+**附带发现与未覆盖边界。** 实测确认 `agy 1.5.31` 强制校验带后缀模型 ID 与 `--effort` 一致性（如 `--model gemini-4-neon-high --effort low` 会被直接拒绝）。本次复验基于本地构建产物而非全局安装版，未在真实服务端触发持续 30 秒 4xx/5xx 重试提醒、窗格 `MAX_INVOCATIONS`/`MAX_TOKEN_BUDGET_EXCEEDED` 上限及数据库内容损坏（非缺失）变体。脱敏记录见「Antigravity 1.5.31 真实模型端到端复验」（`k-62757657b92f`）任务目录的 `evidence.md`。
+
 ## 2026-12-09 面向智能体规范文本的多模型对抗盲法消融
 
 2026-12-09，macOS 27.2.1 arm64，Node v26.3.0，Git 2.54.0，基线提交 `0d44bfa`，Pi 1.8.0，Antigravity CLI 1.5.25。
