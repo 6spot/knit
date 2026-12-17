@@ -22,7 +22,7 @@ const CUSTOMIZATION_DIRS = [CUSTOMIZATION_DIR, ...COMPAT_CUSTOMIZATION_DIRS];
 export const HOOKS = join(CUSTOMIZATION_DIR, "hooks.json");
 const WORKSPACE_PLUGINS = join(CUSTOMIZATION_DIR, "plugins");
 const KNIT_PLUGIN = join(WORKSPACE_PLUGINS, "knit");
-const TEXT_SOURCES = new Set(["skills", "skills.json", "workflows", "agents", "agents.json", "rules", "rules.json"]);
+const TEXT_SOURCES = new Set(["skills", "skills.json", "workflows", "workflows.json", "agents", "agents.json", "rules", "rules.json"]);
 const SOURCE_NAMES = ["mcp_config.json", "plugins", "plugins.json", "hooks.json", ...TEXT_SOURCES];
 const WORKSPACE_EXTERNAL = [
   ...CUSTOMIZATION_DIRS.flatMap((dir) => SOURCE_NAMES.map((name) => join(dir, name))).filter((path) => path !== HOOKS),
@@ -31,11 +31,17 @@ const WORKSPACE_EXTERNAL = [
 export const MIN_AGY_VERSION = [1, 5, 13] as const;
 export const MIN_AGY_VERSION_TEXT = MIN_AGY_VERSION.join(".");
 export const AGY_HOME_DIR = ".gemini/antigravity-cli";
+const HOME_TEXT_SOURCES = [
+  ".agents/skills", join(AGY_HOME_DIR, "skills"), ".gemini/skills",
+  ".gemini/config/global_workflows", ".gemini/GEMINI.md", ".gemini/AGENTS.md",
+  ".gemini/config/GEMINI.md", ".gemini/config/AGENTS.md",
+];
 const HOME_EXTERNAL = [
   ...SOURCE_NAMES.map((name) => join(".gemini/config", name)),
-  ".agents/skills", join(AGY_HOME_DIR, "skills"), ".gemini/skills",
+  ...HOME_TEXT_SOURCES,
 ];
-const startupSource = (path: string) => !TEXT_SOURCES.has(basename(path));
+const TEXT_SOURCE_NAMES = new Set([...TEXT_SOURCES, ...HOME_TEXT_SOURCES.map((path) => basename(path))]);
+const startupSource = (path: string) => !TEXT_SOURCE_NAMES.has(basename(path));
 const WORKSPACE_STARTUP = WORKSPACE_EXTERNAL.filter(startupSource);
 const HOME_STARTUP = HOME_EXTERNAL.filter(startupSource);
 export const WORKSPACE_CONTROL = [...new Set([

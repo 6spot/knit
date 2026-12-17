@@ -598,7 +598,7 @@ class AgySession implements AgentSession {
     if (!this.pane || event !== "Stop" || payload.fullyIdle !== true) return {};
     const termination = typeof payload.terminationReason === "string" ? payload.terminationReason : "";
     if (/abort|cancel|interrupt/i.test(termination)) return {};
-    const failure = protocolErrorText(payload.error) || (/error|max_steps_exceeded|terminal_custom_hook/i.test(termination) ? termination : "");
+    const failure = protocolErrorText(payload.error) || (/error|max_steps_exceeded|max_(?:forced_)?invocations|max_token_budget_exceeded|terminal_custom_hook/i.test(termination) ? termination : "");
     let outcome;
     if (failure) {
       outcome = executionFailure(failure);

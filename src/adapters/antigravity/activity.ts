@@ -72,7 +72,7 @@ export class AgyActivity {
 
   dedicatedLog(temp: string) {
     this.log = tail(join(temp, "cli.log"), 0, (line) => {
-      const error = /^E\d{4} \d{2}:\d{2}:\d{2}\.\d{6} +\d+ executor\.go:\d+\] (?:agent executor error: )?generating and executing: transport error \(\w+, HTTP ([45]\d{2})\): .+$/.exec(line);
+      const error = /^E\d{4} \d{2}:\d{2}:\d{2}\.\d{6} +\d+ (?:executor|errorreport)\.go:\d+\] (?:agent executor error: )?generating and executing: transport error \(\w+, HTTP ([45]\d{2})\): .+$/.exec(line);
       if (error) this.record.serviceError(Number(error[1]));
     });
   }

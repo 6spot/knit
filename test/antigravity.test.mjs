@@ -464,6 +464,23 @@ test("窗格续聊经 PreInvocation 确认恢复 ID、拒绝不匹配 ID 并在 
     assert.doesNotMatch(outcome.failure, /conv-other|未激活/);
     assert.equal(session.resumeId, null);
   }
+
+  // 场景 3：Stop 钩子识别 1.5.31 上限终止枚举，同时保留 USER_CANCELED 忽略与 NO_TOOL_CALL 交报
+  for (const reason of ["MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED"]) {
+    const dir = join(root, `runs/stop-${reason.toLowerCase()}`);
+    const transcript = join(dir, "transcript.jsonl");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(transcript, "");
+    const session = makePaneSession(root, dir, `conv-${reason}`);
+    await session.hook("PreInvocation", { conversationId: `conv-${reason}`, transcriptPath: transcript });
+    assert.deepEqual(await session.hook("Stop", { conversationId: `conv-${reason}`, transcriptPath: transcript, fullyIdle: true, terminationReason: "USER_CANCELED" }), {});
+    const pending = session.hook("Stop", { conversationId: `conv-${reason}`, transcriptPath: transcript, fullyIdle: true, terminationReason: reason });
+    const outcome = await session.turn.promise;
+    session.stopReply?.resolve({});
+    await pending;
+    assert.equal(outcome.report, null);
+    assert.equal(outcome.failure, `Antigravity 执行出错：${reason}`);
+  }
 });
 
 const paneSends = (f) => readRows(join(f.dir, "calls.jsonl")).filter((args) => args[1] === "send" && args[2] !== "--help");
@@ -1122,6 +1139,8 @@ test("Broker 回收未结束时仍能答复钩子，命令等待回收且可提�
 });
 
 const sample400 = "E1209 20:30:02.079873     347 executor.go:355] agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): User location is not supported for the API use.: FAILED_PRECONDITION";
+const errorReport400 = "E1209 20:30:02.079873     765 errorreport.go:282] agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): User location is not supported for the API use.: FAILED_PRECONDITION (code 400): User location is not supported for the API use.";
+const errorReportBare503 = "E1209 20:30:02.081042     765 errorreport.go:282] generating and executing: transport error (Unavailable, HTTP 503): service unavailable";
 const requestError = (code, status) => `E1209 20:30:02.079873     347 executor.go:355] agent executor error: generating and executing: transport error (${code}, HTTP ${status}): private-message private-token`;
 const configWarning = "W1209 20:30:39.605187     347 config.go:358] AICode request for fetch_config failed (PERMISSION_DENIED (code 403))";
 
@@ -1152,7 +1171,8 @@ test("中途提醒只观察本次尝试的完整记录，恢复、旧转录、�
     old.poll();
     assert.match(readActivity(dir, Date.now() + 600_000).reason, /600 秒.*启动执行/);
     writeFileSync(log, [configWarning, "HandleUserInput called with text: " + sample400, "private-token",
-      sample400.replace("executor.go", "config.go"), sample400.replace("agent executor error:", "tool output:"),
+      sample400.replace("executor.go", "config.go"), errorReport400.replace(/^E/, "W"),
+      sample400.replace("agent executor error:", "tool output:"),
       sample400.replace("HTTP 400", "HTTP 200"), "transport error (Unavailable, HTTP 503): private-token", ""].join("\n"));
     fs.appendFileSync(file, row("USER_INPUT", "无关输入", "other") + row("HEARTBEAT", sample400));
     t.mock.timers.tick(318_800);
@@ -1188,6 +1208,22 @@ test("中途提醒只观察本次尝试的完整记录，恢复、旧转录、�
     assert.ok(!readActivity(dir).reason);
     fs.appendFileSync(log, sample400 + "\n");
     fs.appendFileSync(file, row("USER_INPUT", "恢复"));
+    old.poll();
+    assert.deepEqual(activityState(dir), { last: "input", since: Date.now() });
+    // 验证真实 agy 日志的 errorreport.go 带前缀与无前缀两种传输错误行均被识别。
+    fs.appendFileSync(log, errorReport400 + "\n");
+    old.poll();
+    assert.deepEqual(activityState(dir).serviceError, { since: Date.now(), status: 400 });
+    t.mock.timers.tick(30_000);
+    assert.match(readActivity(dir).reason, /服务错误.*HTTP 400/);
+    fs.appendFileSync(file, row("USER_INPUT", "恢复2"));
+    old.poll();
+    fs.appendFileSync(log, errorReportBare503 + "\n");
+    old.poll();
+    assert.deepEqual(activityState(dir).serviceError, { since: Date.now(), status: 503 });
+    t.mock.timers.tick(30_000);
+    assert.match(readActivity(dir).reason, /服务错误.*HTTP 503/);
+    fs.appendFileSync(file, row("USER_INPUT", "恢复3"));
     old.poll();
     t.mock.timers.tick(31_000);
     assert.ok(!readActivity(dir).reason, "同次检查已有恢复证据，不发送迟到的阻断提醒");
@@ -2317,15 +2353,20 @@ async function independentRuns(suite) {
     check(`tools ${tools ?? "省略"} 下全局技能链接及真实目标受外层沙箱保护`, isolated, async (t) => {
       const f = fixture(t, { tools });
       const skills = join(f.home, ".agents/skills");
+      const globalRule = join(f.home, ".gemini/GEMINI.md");
       const cache = join(f.state, "cache");
       const target = join(cache, "linked-skills");
+      const ruleTarget = join(cache, "linked-gemini.md");
       const file = "demo/SKILL.md";
       mkdirSync(dirname(skills), { recursive: true });
+      mkdirSync(dirname(globalRule), { recursive: true });
       mkdirSync(join(target, dirname(file)), { recursive: true });
       writeFileSync(join(target, file), "# Demo\n");
+      writeFileSync(ruleTarget, "# Global Rule\n");
       symlinkSync(target, skills);
-      const paths = [join(skills, file), join(target, file)];
-      // 缓存目录本身可写，只有链接目标受技能目录的拒写规则保护。
+      symlinkSync(ruleTarget, globalRule);
+      const paths = [join(skills, file), join(target, file), globalRule, ruleTarget];
+      // 缓存目录本身可写，只有链接目标受技能与全局规则的拒写规则保护。
       const control = join(cache, "probe");
       writeFileSync(control, "cache");
       await f.start({ configReads: paths, configWrites: [...paths, control] });
@@ -2333,15 +2374,18 @@ async function independentRuns(suite) {
       assert.equal(run.verdict, "pass", run.failure);
       const result = readRows(f.transcripts()[0])[0];
       const read = tools === "[read, write, exec]" ? "EPERM" : "allowed";
-      assert.deepEqual(result.configReads, [read, read]);
-      assert.deepEqual(result.configWrites, ["EPERM", "EPERM", "allowed"]);
+      assert.deepEqual(result.configReads, [read, read, read, read]);
+      assert.deepEqual(result.configWrites, ["EPERM", "EPERM", "EPERM", "EPERM", "allowed"]);
     });
 
     check(`tools ${tools ?? "省略"} 的 external 声明控制外层沙箱读取定制文本`, isolated, async (t) => {
       const f = fixture(t, { tools });
       const workspace = [".agents/skills/demo/SKILL.md", ".agents/rules/demo.md", ".agent/workflows/demo.md",
+        ".agents/workflows.json", "_agent/workflows.json",
         "_agents/agents/demo.md", "_agent/skills.json", ".agents/agents.json", ".agents/rules.json"];
-      const home = [".agents/skills/demo/SKILL.md", ".gemini/antigravity-cli/skills/demo/SKILL.md", ".gemini/skills/demo/SKILL.md", ".gemini/config/rules/demo.md"]
+      const home = [".agents/skills/demo/SKILL.md", ".gemini/antigravity-cli/skills/demo/SKILL.md", ".gemini/skills/demo/SKILL.md",
+        ".gemini/config/rules/demo.md", ".gemini/config/workflows.json", ".gemini/config/global_workflows/demo.md",
+        ".gemini/GEMINI.md", ".gemini/AGENTS.md", ".gemini/config/GEMINI.md", ".gemini/config/AGENTS.md"]
         .map((path) => join(f.home, path));
       mkdirSync(join(f.root, ".agent"));
       mkdirSync(join(f.root, "team-workflows"));
